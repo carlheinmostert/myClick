@@ -22,10 +22,18 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { renderFlowBar, flowStateNote } from "../../web/console/views.js";
+import { renderFlowBar, flowWords, flowStateNote } from "../../web/console/views.js";
 import { MEMBER, PHOTOGRAPHER } from "./fixtures.mjs";
 
 const bar = (over) => renderFlowBar({ ...PHOTOGRAPHER, ...over });
+
+// A30 SPLIT THE DRAWING FROM THE WORDS. renderFlowBar draws the 6px track and the
+// one figure beside it; flowWords returns the sentences, which now live in the
+// licence cell's hint, because a sentence under the bar was the second line of text
+// this table is no longer allowed to have. So the arithmetic cases below still read
+// the markup and the copy cases read the sentences -- and a copy case left reading
+// the markup would pass by asserting the absence of a string that merely moved.
+const words = (over) => flowWords({ ...PHOTOGRAPHER, ...over }).join(" | ");
 
 // The three widths, pulled straight back out of the markup, so a test says what a
 // browser would actually draw rather than what the source hoped it would.
@@ -81,13 +89,27 @@ test("past their own 200 GB, the divider moves and the pack draw is drawn beyond
 });
 
 test("the words name their own allowance and the shared pack separately", () => {
-  const html = bar({ flow_consumed_gb: 250, flow_pack_drawn_gb: 50, flow_state: "grace" });
-  assert.ok(html.includes("250 GB of their own 200 GB"));
-  assert.ok(html.includes("50 GB of the shared pack"));
+  const said = words({ flow_consumed_gb: 250, flow_pack_drawn_gb: 50, flow_state: "grace" });
+  assert.ok(said.includes("250 GB of their own 200 GB"));
+  assert.ok(said.includes("50 GB of the shared pack"));
+});
+
+test("A FIGURE SURVIVES BESIDE THE BAR, because a bare bar is unreadable at a glance", () => {
+  // The sentences moved into a hint, and a shape with no number at all would leave
+  // the Licence cell saying "somewhere along a track" and nothing more. It sits
+  // BESIDE the 6px track rather than under it, so it costs no line of text.
+  assert.match(bar({ flow_consumed_gb: 40 }), /<span class="flowfigure">40\/200 GB<\/span>/);
+});
+
+test("the figure refuses a zero denominator, exactly as the sentence does", () => {
+  // "250/0 GB" is the same useless fraction in four characters instead of forty.
+  const html = bar({ flow_bundled_gb: 0, flow_consumed_gb: 250, flow_pack_drawn_gb: 60 });
+  assert.match(html, /<span class="flowfigure">250 GB<\/span>/);
+  assert.ok(!/\/0 GB/.test(html), "the figure printed a zero denominator");
 });
 
 test("a photographer drawing nothing is not told about a pack they have not touched", () => {
-  assert.ok(!bar({ flow_consumed_gb: 40, flow_pack_drawn_gb: 0 }).includes("shared pack"));
+  assert.ok(!words({ flow_consumed_gb: 40, flow_pack_drawn_gb: 0 }).includes("shared pack"));
 });
 
 test("consuming MORE than bundle plus pack share fills the bar and does not overflow it", () => {
@@ -112,7 +134,7 @@ test("the bar reads the bundle off the row rather than assuming the literal 200"
   // them -- and under the seat rule the server hands out 0 as readily as 200.
   const w = widths(bar({ flow_bundled_gb: 50, flow_consumed_gb: 25, flow_pack_drawn_gb: 0 }));
   assert.equal(w.own, 50, "25 of 50 is half the track, whatever the literal 200 would say");
-  assert.ok(bar({ flow_bundled_gb: 50, flow_consumed_gb: 25 }).includes("of their own 50 GB"));
+  assert.ok(words({ flow_bundled_gb: 50, flow_consumed_gb: 25 }).includes("of their own 50 GB"));
 });
 
 test("a photographer metered against a SPENT seat is told why their denominator is zero", () => {
@@ -125,33 +147,37 @@ test("a photographer metered against a SPENT seat is told why their denominator 
   // zero. "250 GB of their own 0 GB" is true and useless -- it reads as a broken row
   // rather than as the thing the administrator can act on, which is a second seat or
   // a pack top-up.
-  const html = bar({
+  const said = words({
     licence_product: "photographer",
     flow_bundled_gb: 0,
     flow_consumed_gb: 250,
     flow_pack_drawn_gb: 60,
     flow_state: "critical",
   });
-  assert.ok(!html.includes("of their own 0 GB"), `still printing a bare zero denominator:\n${html}`);
-  assert.ok(html.includes("this seat's 200 GB for this month was already used"), html);
+  assert.ok(!said.includes("of their own 0 GB"), `still printing a bare zero denominator:\n${said}`);
+  assert.ok(said.includes("this seat's 200 GB for this month was already used"), said);
   // The pack draw is still named: it is the only allowance they actually had.
-  assert.ok(html.includes("60 GB of the shared pack"), html);
+  assert.ok(said.includes("60 GB of the shared pack"), said);
   // And the numbers are unchanged -- this is copy, not arithmetic.
-  assert.ok(html.includes("250 GB"));
-  assert.ok(!html.includes("NaN"));
+  assert.ok(said.includes("250 GB"));
+  assert.ok(!said.includes("NaN"));
 });
 
 test("a zero bundle on a NON-photographer row never reaches the seat copy", () => {
-  // renderFlowBar returns "" for a member with no photographer seat, so the branch is
-  // unreachable there -- but the guard is on licence_product as well as on the
+  // Both halves return nothing for a member with no photographer seat, so the branch
+  // is unreachable there -- but the guard is on licence_product as well as on the
   // bundle, because a streaming seat with a zero bundle must never be told its
   // photographer allowance was spent.
   assert.equal(
     renderFlowBar({ ...MEMBER, licence_product: "streaming", flow_bundled_gb: null }),
     "",
   );
-  const html = bar({ licence_product: "streaming", flow_bundled_gb: 0, flow_consumed_gb: 0 });
-  assert.ok(!html.includes("already used"), `a streaming row was given photographer copy:\n${html}`);
+  assert.deepEqual(
+    flowWords({ ...MEMBER, licence_product: "streaming", flow_bundled_gb: null }),
+    [],
+  );
+  const said = words({ licence_product: "streaming", flow_bundled_gb: 0, flow_consumed_gb: 0 });
+  assert.ok(!said.includes("already used"), `a streaming row was given photographer copy:\n${said}`);
 });
 
 test("a zero bundle does not divide by zero -- NaN must never reach a style attribute", () => {
@@ -191,13 +217,15 @@ test("a zero bundle does not divide by zero -- NaN must never reach a style attr
 // ---------------------------------------------------------------------------
 
 test("a negative consumption is floored, so the sentence never prints a negative", () => {
-  const html = bar({ flow_consumed_gb: -5, flow_pack_drawn_gb: null });
+  const said = words({ flow_consumed_gb: -5, flow_pack_drawn_gb: null });
   assert.ok(
-    html.includes("0 GB of their own 200 GB"),
-    `a negative consumption reached the copy:\n${html}`,
+    said.includes("0 GB of their own 200 GB"),
+    `a negative consumption reached the copy:\n${said}`,
   );
-  assert.ok(!/-\d/.test(html), "a negative number reached the screen");
-  assert.ok(!html.includes("NaN"));
+  assert.ok(!/-\d/.test(said), "a negative number reached the screen");
+  assert.ok(!said.includes("NaN"));
+  // And not into the figure beside the bar either, which reads the same floor.
+  assert.ok(!/-\d/.test(bar({ flow_consumed_gb: -5, flow_pack_drawn_gb: null })));
 });
 
 test("a negative bundle is floored, so the denominator is never printed as a negative", () => {
@@ -206,13 +234,13 @@ test("a negative bundle is floored, so the denominator is never printed as a neg
   // tell a floored bundle from an unfloored one -- that is the half of this case that
   // was guarding nothing until 2026-08-12. A row on any other product renders
   // "of their own N GB" straight from the number, which is where the floor shows.
-  const other = renderFlowBar({
+  const other = flowWords({
     ...PHOTOGRAPHER,
     licence_product: "streaming",
     flow_bundled_gb: -200,
     flow_consumed_gb: 10,
     flow_pack_drawn_gb: 0,
-  });
+  }).join(" | ");
   assert.ok(
     other.includes("10 GB of their own 0 GB"),
     `a negative bundle reached the denominator unfloored:\n${other}`,
@@ -223,14 +251,14 @@ test("a negative bundle is floored, so the denominator is never printed as a neg
   // 2026-08-12 -- it names the reason (this seat's month is already spent) instead of
   // a bare "of their own 0 GB", which reads as a broken row -- but no denominator is
   // printed as a negative either way, which is the whole case.
-  const html = bar({ flow_bundled_gb: -200, flow_consumed_gb: 10, flow_pack_drawn_gb: 0 });
+  const said = words({ flow_bundled_gb: -200, flow_consumed_gb: 10, flow_pack_drawn_gb: 0 });
   assert.ok(
-    html.includes("with none of their own"),
-    `a negative bundle reached the copy unfloored:\n${html}`,
+    said.includes("with none of their own"),
+    `a negative bundle reached the copy unfloored:\n${said}`,
   );
-  assert.ok(!html.includes("-200"), `a negative bundle reached the copy:\n${html}`);
-  assert.ok(!/-\d/.test(html), "a negative number reached the screen");
-  assert.ok(!html.includes("NaN"));
+  assert.ok(!said.includes("-200"), `a negative bundle reached the copy:\n${said}`);
+  assert.ok(!/-\d/.test(said), "a negative number reached the screen");
+  assert.ok(!said.includes("NaN"));
 });
 
 test("a negative pack draw does not stretch their own usage across the track", () => {
@@ -245,8 +273,10 @@ test("a negative pack draw does not stretch their own usage across the track", (
 });
 
 test("a whole number of GB is shown without a trailing decimal, and a fraction keeps one", () => {
-  assert.ok(bar({ flow_consumed_gb: 40 }).includes("40 GB"));
-  assert.ok(bar({ flow_consumed_gb: 40.25 }).includes("40.3 GB"));
+  assert.ok(words({ flow_consumed_gb: 40 }).includes("40 GB"));
+  assert.ok(words({ flow_consumed_gb: 40.25 }).includes("40.3 GB"));
+  // The figure beside the bar rounds through the same helper.
+  assert.ok(bar({ flow_consumed_gb: 40.25 }).includes("40.3/200 GB"));
 });
 
 // ---------------------------------------------------------------------------
@@ -277,10 +307,12 @@ test("each Flow state says what it means for THAT photographer, and only for the
 // and critical. grace and paused never carried it.
 // ---------------------------------------------------------------------------
 
-// The two <span class="sub"> lines the bar renders, in order: the numbers, then the
-// state note. Read back out of the markup so this measures what a browser shows.
-function subLines(html) {
-  return [...html.matchAll(/<span class="sub">([\s\S]*?)<\/span>/g)].map((m) => m[1]);
+// The two sentences a photographer's row carries, in order: the numbers, then the
+// state note. Since A30 they are the licence cell's hint rather than two sub-lines
+// under the bar, and flowWords is the one place both are produced -- so this reads
+// them from there, which is still exactly the pair a reader is shown together.
+function subLines(row) {
+  return flowWords(row);
 }
 
 test("THE STATE NOTE AND THE 'X of their own Y' LINE ON THE SAME BAR CANNOT CONTRADICT", () => {
@@ -304,9 +336,11 @@ test("THE STATE NOTE AND THE 'X of their own Y' LINE ON THE SAME BAR CANNOT CONT
 
   let sawOver = 0;
   for (const row of rows) {
-    const html = renderFlowBar({ ...PHOTOGRAPHER, ...row });
-    const [numbers, note] = subLines(html);
-    assert.ok(numbers && note !== undefined, `the bar did not render both sub-lines:\n${html}`);
+    const [numbers, note] = subLines({ ...PHOTOGRAPHER, ...row });
+    assert.ok(
+      numbers && note !== undefined,
+      `the row did not produce both sentences:\n${JSON.stringify(row)}`,
+    );
 
     const pair = /([\d.]+) GB of their own ([\d.]+) GB/.exec(numbers);
     assert.ok(pair, `the numbers line changed shape, so this pin measures nothing:\n${numbers}`);

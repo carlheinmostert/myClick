@@ -455,6 +455,33 @@ async function afterSignIn() {
 // tables are repainted after every write and per-row listeners would have to be
 // rebound each time.
 el("admin-region").addEventListener("click", async (event) => {
+  // THE HINTS FIRST, AND THEY ARE NOT ACTS. A hint mark carries data-tip rather than
+  // data-act deliberately: it must not reach runAction, which clears the notice slot
+  // on the way in -- reading an explanation would then erase a write failure that is
+  // still true.
+  //
+  // Any other press inside this region closes whatever is open, which is what stands
+  // in for a document-level listener. There is no listener on the document because
+  // one open popover is not worth a handler that fires on every click on the page.
+  const mark = event.target.closest?.("button[data-tip]");
+  const wasOpen = mark?.getAttribute?.("aria-expanded") === "true";
+  closeHints();
+  if (mark) {
+    // Written explicitly rather than left to closeHints above. A second tap on the
+    // SAME mark has to shut it, and leaving that to the sweep makes the toggle
+    // depend on the sweep having reached this particular node -- which it does
+    // today and need not tomorrow, for a mark that has just been repainted.
+    mark.setAttribute("aria-expanded", String(!wasOpen));
+    return;
+  }
+  // A PRESS ON THE LICENCE PANEL ARMS THE COMMIT. It does not perform it -- the
+  // `change` that follows does, which is where the write has always been issued.
+  // See "THE LICENCE PANEL COMMITS ON A PRESS" below.
+  const option = licenceOption(event.target);
+  if (option) {
+    licenceArmedBy = isPointerPress(event) ? option : null;
+    return;
+  }
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const act = button.dataset.act;
@@ -476,25 +503,251 @@ el("admin-region").addEventListener("click", async (event) => {
     adjustBasket(act, button);
     return;
   }
+  // Copying a link touches no database either, so it does not go through runAction
+  // for the same reason the steppers do not.
+  if (act === "copy-invite") {
+    await copyInviteLink(button);
+    return;
+  }
   await runAction(button, act);
 });
 
-// The licence column is a <select>, so it fires on change rather than on click.
-// Same delegation, same region, for the same reason.
+// Every hint in the admin region, shut. Written through the region rather than the
+// document so it cannot reach a hint on a screen this one does not own.
+function closeHints() {
+  for (const open of el("admin-region").querySelectorAll?.(`button[data-tip]`) ?? []) {
+    open.setAttribute("aria-expanded", "false");
+  }
+}
+
+// THE COPY BUTTON ON AN INVITATION ROW. The link is what an administrator falls
+// back to when the email does not arrive, so a copy that silently fails is worse
+// than no button: the failure puts the URL itself into the members notice, where it
+// can still be read and selected by hand.
+async function copyInviteLink(button) {
+  const link = button.dataset.link ?? "";
+  const say = (text) => {
+    const line = button.parentElement?.querySelector?.(".tip-line");
+    if (!line) return;
+    line.textContent = text;
+    setTimeout(() => {
+      line.textContent = "Copy the invitation link";
+    }, 3000);
+  };
+  try {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard?.writeText) throw new Error("this browser offers no clipboard to write to.");
+    await clipboard.writeText(link);
+    say("Link copied");
+  } catch (e) {
+    noticeInto(
+      "members-notice",
+      "We could not copy that link.",
+      `${e.message} The link is ${link} - select it here and copy it by hand.`,
+    );
+  }
+}
+
+// THE LICENCE PANEL COMMITS ON A PRESS, NOT ON AN ARROW KEY (A34).
+//
+// It used to commit on `change`, on the stated grounds that a radio group fires
+// change "exactly where the <select> fired it". That is false, and it was the
+// defect. A <select> fires change on COMMIT -- the popup opens on ArrowDown, arrows
+// move inside it without committing, and one event ends the whole traversal. A radio
+// group fires change on EVERY ARROW KEY. Wired to the write, one ArrowRight on an
+// admin's panel sent None -> Streaming, which setMemberLicence classes as neither a
+// reduction nor a photographer grant, so it took no confirmation and allocated a
+// billed streaming seat out of the Organisation pool in silence. And it could not be
+// recovered from: the write repaints the tbody, focus went to <body>, and the second
+// arrow press that would have reached Photographer went nowhere.
+//
+// So the trigger is a PRESS -- and `click` is NOT the same thing as a press on a
+// radio, which is the trap the first draft of this fix walked into. Measured in
+// Chromium against the shipped markup (tests/console/preview/members-table.html):
+// one ArrowRight on a licence panel produces keydown, then a PointerEvent `click`
+// with detail 0 and pointerType "", then `change`. The arrow key synthesises the
+// click as part of the radio's activation behaviour, so a handler on plain `click`
+// writes on an arrow key exactly as the `change` handler did. A real mouse press on
+// the same control is detail 1, pointerType "mouse".
+//
+// So a pointer press is `click` with a click COUNT. The press ARMS the commit and
+// the `change` that follows it performs one -- rather than the press performing it
+// -- and that split is not tidiness, it is the second half of the fix.
+//
+// THE WRITE STAYS EXACTLY WHERE IT WAS ISSUED FROM, and it has to. `change` on a
+// radio is fired by its ACTIVATION BEHAVIOUR, which runs after the click event has
+// finished dispatching (measured: click, then change). Issuing the write from the
+// click instead put the confirmation's modal <dialog> in front of the rest of the
+// press, and the Members case in tests/portal caught it against a real browser: the
+// confirmation rendered its sentences and was then not open, and the write that
+// followed was refused by the server. Arming from the click and writing from the
+// change moves WHICH events may write without moving WHEN a write happens, so the
+// arrow key is shut out and the dialog keeps the ordering it always had.
+//
+// The keyboard is handled explicitly below, on keydown, because neither of its two
+// commit keys produces a change at all. Arrow keys move the dot and write nothing.
 //
 // TWO ACTS, ONE HANDLER. A member's row writes through
 // set_organisation_member_licence and names an ACCOUNT; an invited row writes through
 // set_organisation_invitation_licence and names an INVITATION. The control looks
 // identical because it IS the same decision -- which seat this person gets -- so the
-// selector takes both and runSelectAction branches once, rather than two near-copies
+// selector takes both and runLicenceChange branches once, rather than two near-copies
 // of the same disable / confirm / re-read dance.
-el("admin-region").addEventListener("change", async (event) => {
-  const select = event.target.closest(
-    `select[data-act="licence"], select[data-act="invitation-licence"]`,
+
+// Any radio in the licence panel, blocked or wired. Blocked first, because a blocked
+// panel carries no data-act at all.
+function licenceOption(target) {
+  return (
+    target?.closest?.(`input[data-blocked]`) ??
+    target?.closest?.(`input[data-act="licence"], input[data-act="invitation-licence"]`) ??
+    null
   );
-  if (!select) return;
-  await runSelectAction(select);
+}
+
+// A press from a pointing device, as opposed to the click a radio synthesises when
+// an arrow key moves the dot. `detail` on a MouseEvent is the click COUNT: 1 or more
+// from a mouse, a pen or a tap, and 0 on the keyboard-synthesised one. It is also 0
+// on a click dispatched by a script, which is the behaviour we want -- nothing on
+// this page should be able to allocate a billed seat without a person pressing it.
+function isPointerPress(event) {
+  return Number(event?.detail) > 0;
+}
+
+const LICENCE_UNCOMMITTED = "Nothing is written yet. Press Enter or Space to choose this.";
+
+// WHICH OPTION A PRESS ARMED, or null. It is the option NODE rather than a flag, so
+// a press that produces no change of its own -- pressing the option a row already
+// holds -- cannot leave an arming standing for whatever changes next, on this row or
+// the one below it. Spent by the first change that matches it.
+let licenceArmedBy = null;
+
+// The dot moved. It is a write only if a press armed THIS option.
+//
+// An unarmed one is an arrow key, and the panel says so -- into the cell's aria-live
+// region, which is the same sentence a screen-reader user hears and a sighted
+// keyboard user reads. Without it, arrowing across the panel would look exactly like
+// a control that does nothing.
+el("admin-region").addEventListener("change", async (event) => {
+  const option = licenceOption(event.target);
+  if (!option) return;
+  const armed = licenceArmedBy === option;
+  licenceArmedBy = null;
+  if (!armed) {
+    sayTransient(option.name, LICENCE_UNCOMMITTED, { sticky: true });
+    return;
+  }
+  await commitLicence(option);
 });
+
+// THE KEYBOARD'S COMMIT, which nothing else can provide. Enter does nothing at all
+// to a radio outside a <form>. Space's activation only re-checks an option the arrow
+// keys have already checked, so it fires no change either -- and its own synthesised
+// click is the same detail-0 shape the arrow key produces, which isPointerPress
+// refuses and could not tell apart anyway.
+//
+// preventDefault stops Space scrolling the page out from under the table. A double
+// commit is impossible: nothing here arms the flag, so any click or change the
+// platform still manages to fire behind us writes nothing.
+const COMMIT_KEYS = new Set(["Enter", " ", "Spacebar"]);
+el("admin-region").addEventListener("keydown", async (event) => {
+  if (!COMMIT_KEYS.has(event.key)) return;
+  const option = licenceOption(event.target);
+  if (!option) return;
+  event.preventDefault?.();
+  await commitLicence(option);
+});
+
+async function commitLicence(option) {
+  // Pressing the option this row already holds writes nothing. `defaultChecked` is
+  // the `checked` attribute the renderer emitted, so it stays the truth however far
+  // the arrow keys have moved the dot.
+  if (option.defaultChecked) {
+    clearTransient(option.name);
+    return;
+  }
+  // A BLOCKED PANEL IS LIVE AND SAYS WHY, rather than dead and silent. When the seat
+  // totals could not be read the radios carry no write wiring at all, so nothing can
+  // reach either RPC -- and this is what stops the press being a no-op the
+  // administrator has to guess at.
+  //
+  // IT RESTORES RATHER THAN REPAINTS, and that is the whole of the fix. The repaint
+  // that used to sit here replaced every node in the tbody, which minted the
+  // aria-live region microseconds before the message was written into it (a live
+  // region populated in the same task as its insertion is not reliably announced)
+  // and threw the keyboard user's focus to <body>. Restoring from the inputs' own
+  // `checked` attributes puts the panel back to exactly the same truth, leaves the
+  // live region where it has been since the last paint, and leaves focus alone.
+  if (option.dataset.blocked) {
+    restoreLicenceGroup(option);
+    sayTransient(option.name, option.dataset.blocked);
+    return;
+  }
+  await runLicenceChange(option);
+}
+
+// Every licence radio currently painted. Nothing here builds a selector out of a
+// group name: a group name is derived from an id the database returned, and
+// interpolating that into querySelector would be the same class of injection
+// escapeHtml exists to prevent, one language over.
+function licenceRadios() {
+  return el("member-rows").querySelectorAll?.(`input[type="radio"]`) ?? [];
+}
+
+// Put a panel back to what the server last told us, without a repaint. The `checked`
+// ATTRIBUTE (defaultChecked) is untouched by anything the user does, so it is still
+// the row's real product however far the dot has been arrowed.
+function restoreLicenceGroup(option) {
+  for (const input of licenceRadios()) {
+    if (input.name === option.name) input.checked = input.defaultChecked;
+  }
+}
+
+// A panel left mid-arrow when focus leaves it is a panel showing a seat nobody was
+// given. Tabbing away puts it back.
+//
+// A write in flight is exempt: runLicenceChange disables the control (which blurs
+// it) and the confirmation dialog takes focus, and restoring under either would snap
+// the dot back off the option the administrator is being asked about.
+el("admin-region").addEventListener("focusout", (event) => {
+  const option = licenceOption(event.target);
+  if (!option) return;
+  if (committingGroup === option.name) return;
+  if (licenceOption(event.relatedTarget)?.name === option.name) return;
+  restoreLicenceGroup(option);
+  clearTransient(option.name);
+});
+
+// Said only when it is needed, and then it goes away. It is positioned out of the
+// table's flow, so a row that says something is not a row that changes height.
+//
+// STICKY for the uncommitted-dot sentence, which must stand until the press it is
+// asking for; timed for everything else. The slot is found by walking the painted
+// inputs and comparing names, for licenceRadios' reason.
+let transientTimer = null;
+function transientSlot(group) {
+  for (const input of licenceRadios()) {
+    if (input.name !== group) continue;
+    return input.closest?.(".lic-cell")?.querySelector?.(".transient") ?? null;
+  }
+  return null;
+}
+
+function sayTransient(group, message, { sticky = false } = {}) {
+  const slot = transientSlot(group);
+  if (!slot) return;
+  slot.textContent = message ?? "";
+  slot.classList?.add("show");
+  clearTimeout(transientTimer);
+  if (!sticky) transientTimer = setTimeout(() => slot.classList?.remove("show"), 4000);
+}
+
+function clearTransient(group) {
+  const slot = transientSlot(group);
+  if (!slot) return;
+  clearTimeout(transientTimer);
+  slot.classList?.remove("show");
+  slot.textContent = "";
+}
 
 function goOverview() {
   showAdminRoom("overview");
@@ -608,8 +861,18 @@ async function runAction(button, act) {
   }
 }
 
-async function runSelectAction(select) {
-  select.disabled = true;
+// Which licence group has a write in flight, so focusout does not undo a panel the
+// administrator is being asked a question about. null when nothing is being written.
+let committingGroup = null;
+
+async function runLicenceChange(control) {
+  // Where to put the keyboard back. Every exit from here either repaints the tbody
+  // (which detaches this very input) or disables and re-enables the control (which
+  // blurs it either way), so without this a licence press dumps a keyboard user at
+  // the top of the document and the next arrow key goes nowhere.
+  const place = { group: control.name, value: control.value };
+  committingGroup = control.name;
+  control.disabled = true;
   const standing = el("members-notice").innerHTML;
   try {
     // Same reason as runAction: the licence write re-reads the Members region, and
@@ -632,20 +895,21 @@ async function runSelectAction(select) {
     clearNotice("members-notice");
     // "" is the None end of the three-state control and is a CHOSEN value, not an
     // absence, so it is mapped to null rather than passed through as a blank.
-    const to = select.value === "" ? null : select.value;
+    const to = control.value === "" ? null : control.value;
     const result =
-      select.dataset.act === "invitation-licence"
-        ? await invitationLicenceChange(select, to)
-        : await memberLicenceChange(select, to);
+      control.dataset.act === "invitation-licence"
+        ? await invitationLicenceChange(control, to)
+        : await memberLicenceChange(control, to);
     if (result?.cancelled) {
-      // A refused confirmation leaves the menu showing what was chosen and not
-      // written. Repaint from what we actually hold, so the screen and the
-      // database agree again -- and put back whatever the slot was explaining,
-      // for runAction's reason exactly: no RPC was issued and no region was
-      // re-read, so a still-true failure from an earlier write must not be erased
-      // by somebody opening a menu and changing their mind. Reachable in one
-      // sitting: a role change fails and lands here, the administrator then opens
-      // a licence menu, picks None, and presses Escape.
+      // A refused confirmation leaves the panel showing the option that was
+      // pressed and not written -- the browser moves the dot before we are asked.
+      // Repaint from what we actually hold, so the screen and the database agree
+      // again -- and put back whatever the slot was explaining, for runAction's
+      // reason exactly: no RPC was issued and no region was re-read, so a
+      // still-true failure from an earlier write must not be erased by somebody
+      // pressing a licence option and changing their mind. Reachable in one
+      // sitting: a role change fails and lands here, the administrator then
+      // presses None on a licence panel and escapes the confirmation.
       el("members-notice").innerHTML = standing;
       paintMembers();
       return;
@@ -654,7 +918,22 @@ async function runSelectAction(select) {
     if (result.ok) return;
     noticeInto("members-notice", result.failure.title, result.failure.body);
   } finally {
-    select.disabled = false;
+    control.disabled = false;
+    committingGroup = null;
+    clearTransient(place.group);
+    refocusLicence(place);
+  }
+}
+
+// Put the keyboard back on the option that was pressed, after whatever repainted the
+// table has finished. Matched on group name and value rather than kept as a node
+// reference, because the node the administrator pressed no longer exists.
+function refocusLicence({ group, value }) {
+  for (const input of licenceRadios()) {
+    if (input.name === group && input.value === value) {
+      input.focus?.();
+      return;
+    }
   }
 }
 
@@ -793,14 +1072,11 @@ async function dispatch(button, act) {
       // null, not zero, when the members list could not be read -- the dialog says
       // "we cannot tell you" rather than the reassuring lie.
       seatsHeld: current.rows ? seatsHeldBy(accountId) : null,
-    });
-  }
-
-  if (act === "reinstate") {
-    return actions.reinstateMember({
-      organisationId: row.organisation_id,
-      accountId,
-      memberLabel: labelFor(accountId),
+      // Same discipline: FALSE only when the row positively says no address is on
+      // record, undefined when we could not read the row at all. A29's removal
+      // cancels live invitations by matching that address, so an absent one is a gap
+      // the dialog names -- and naming it on a guess would be the reverse failure.
+      addressOnRecord: addressOnRecordFor(accountId),
     });
   }
 
@@ -824,6 +1100,18 @@ function seatsHeldBy(accountId) {
   const row = (current.rows ?? []).find((r) => r.account_id === accountId);
   if (!row) return 0;
   return (row.licence_id ? 1 : 0) + (Number(row.extra_licence_count) || 0);
+}
+
+// Does this Organisation hold an address for them? TRUE / FALSE when the row says
+// so, UNDEFINED when there is no row to ask -- the members list failed to read, or
+// the row went between the render and the press. The removal dialog only adds its
+// "we cannot cancel an invitation we cannot find" sentence on an explicit FALSE, so
+// undefined must never collapse into it.
+function addressOnRecordFor(accountId) {
+  if (!current.rows) return undefined;
+  const row = current.rows.find((r) => r.account_id === accountId);
+  if (!row) return undefined;
+  return Boolean(row.address);
 }
 
 // ---------------------------------------------------------------------------

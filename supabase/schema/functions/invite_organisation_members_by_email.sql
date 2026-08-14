@@ -24,10 +24,16 @@
 --
 --   invited              a fresh invitation was minted; invitation_id is it
 --   already_a_member     that account already holds an ACTIVE membership here
---   previously_removed   that account was removed from this Organisation. Removal is
---                        TERMINAL at accept (founder decision, 2026-07-27), so an
---                        invitation would be refused on presentation; detail names
---                        reinstatement as the only way back
+--   previously_removed   VESTIGIAL since A29 (2026-08-14). Removal used to leave a
+--                        'removed' membership row standing, and this outcome refused
+--                        the invitation because accept would refuse it anyway.
+--                        Removal now DELETES the row (ADR-0059), so a removed
+--                        account has no membership state here at all and takes the
+--                        ordinary 'invited' path — re-inviting somebody is exactly
+--                        how they come back. Migration 0128 deleted the last rows
+--                        that could reach this arm, and nothing writes a new one.
+--                        It is kept, with honest copy, because a branch that reads
+--                        state must handle every value the enum still carries
 --   already_invited      a live unredeemed addressed invitation already exists for
 --                        this address here; returns the EXISTING id and mints nothing
 --   duplicate_in_request the same normalised address appeared earlier in this array
@@ -43,9 +49,13 @@
 -- oracle that no_account_yet was (ADR-0058 §4) dies with it — the admin can no
 -- longer learn from a refusal whether an address holds an account.
 --
--- WHEN AN ACCOUNT DOES EXIST, membership state is still checked. An active or
--- removed member is refused with the same words as before; only the "no account"
--- branch changed.
+-- WHEN AN ACCOUNT DOES EXIST, membership state is still checked. An ACTIVE member is
+-- refused with the same words as before; only the "no account" branch changed.
+--
+-- A29 (2026-08-14) — A PREVIOUSLY REMOVED PERSON IS NOW SIMPLY INVITED. Removal
+-- deletes the membership row (ADR-0059), so there is no state left to refuse on and
+-- re-inviting is the whole of the way back. The previously_removed arm survives for
+-- rows that predate the change; migration 0128 deleted the last of them.
 --
 -- THE ORGANISATION ROW IS LOCKED FIRST, which makes the whole batch's
 -- check-then-insert atomic against a concurrent admin doing the same thing. This
@@ -168,7 +178,7 @@ begin
 
             if v_state = 'removed' then
                 outcome := 'previously_removed';
-                detail  := 'This account was removed from this Organisation. Removal is final for every invitation, so an invitation would be refused - reinstate them from their row instead.';
+                detail  := 'This account still carries an old removal marker from before removals deleted the record. Nothing was sent. Tell us and we will clear it.';
                 return next;
                 continue;
             end if;
@@ -242,7 +252,7 @@ end;
 $$;
 
 comment on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) is
-    'Register decision 3 / A20 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address. A bad address is never a raise and never a silent drop. A20 mints for addresses with no myClick account yet and queues the invitation email on the row (email_state = pending); no_account_yet is retired. Locks the organisation row so a concurrent admin cannot create a duplicate. Writes ONE audit row for the batch, carrying no address, because audit_log is not erasable.';
+    'Register decision 3 / A20 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address. previously_removed is VESTIGIAL since A29: removal deletes the membership row, so a previously removed person is simply INVITED, which is the whole of the way back. A bad address is never a raise and never a silent drop. A20 mints for addresses with no myClick account yet and queues the invitation email on the row (email_state = pending); no_account_yet is retired. Locks the organisation row so a concurrent admin cannot create a duplicate. Writes ONE audit row for the batch, carrying no address, because audit_log is not erasable.';
 
 revoke execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) from public, anon;
 grant  execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz) to authenticated;

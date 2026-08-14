@@ -160,30 +160,186 @@ export function contactNote(row) {
 
 // ---------------------------------------------------------------------------
 // The Members table
+//
+// ONE ROW OF TEXT PER LICENCE. Every row is the same height and that height is one
+// line, because an administrator reads this table by scanning a column, and a table
+// whose rows are four, six and nine lines tall cannot be scanned at all. Everything
+// this table used to print UNDER an address -- four notes, a Flow sentence, a
+// held-seat sentence and the whole invitation URL -- now lives in a hint, a short
+// word in Status, or a control's own label.
+//
+// AND NOTHING IS TRUNCATED THAT IDENTIFIES A PERSON. There are no display names in
+// this console: accountLabel falls back address, then raw id, so the ADDRESS IS THE
+// PERSON, and "marketing.departmen..." collides with "marketing.director...". The
+// room for it was found by shortening the status vocabulary and widening the page,
+// not by clipping the one column that says who somebody is.
 // ---------------------------------------------------------------------------
+
+// A SMALL ROUND "i" THAT OPENS A SHORT EXPLANATION, and the only place a sentence
+// this table used to print is allowed to live.
+//
+// IT IS NOT CALLED .hint. console.css already ships a .hint -- the muted paragraph
+// under the sign-in form -- and reusing the name would silently restyle a screen
+// this change is not about.
+//
+// IT ANSWERS TO TAP AS WELL AS HOVER. aria-expanded is toggled by main.js and the
+// stylesheet opens the body on either, so a phone is not locked out of every
+// explanation on the page.
+//
+// IT MAY NEVER HOLD THE ONLY NOTICE THAT SOMETHING IS WRONG (founder rule,
+// 2026-08-14). A fault gets a WORD in the Status column and its explanation in
+// here. A hint carrying the fault alone would leave a broken row looking exactly
+// like a healthy one -- one small mark among eleven -- and an administrator
+// scanning for a person would never see it.
+//
+// EVERY LINE IS ESCAPED HERE rather than at the call sites, because these lines
+// carry addresses an administrator typed and dates the database returned.
+export function tip(lines, label) {
+  const items = (Array.isArray(lines) ? lines : [lines]).filter(Boolean);
+  if (items.length === 0) return "";
+  const body = items.map((line) => `<span class="tip-line">${escapeHtml(line)}</span>`).join("");
+  return `<span class="tip"><button type="button" class="tip-mark" data-tip aria-expanded="false" aria-label="${escapeHtml(
+    label,
+  )}">i</button><span class="tip-body" role="tooltip">${body}</span></span>`;
+}
+
+// ---------------------------------------------------------------------------
+// The glyphs
+// ---------------------------------------------------------------------------
+
+// PORTED FROM THE APP, NOT REDRAWN BY EYE. Streaming is StreamMatrixGlyph's own
+// still frame: the app draws exactly this frame -- one draw, no clock -- whenever
+// the rain is inactive, so the console and the camera show the same mark rather
+// than two drawings of the same idea. The constants are its canvas: three
+// dot-columns at 1/22, 8/22 and 15/22 of the width, twelve cells, and a repeating
+// opacity cadence of 0.25 / 0.9 / 0.55 on a 22x38 box.
+const STREAM_PERIOD = 2.6;
+const STREAM_DELAYS = [0.2, 0.65, 1.0];
+const STREAM_COLUMNS = [1 / 22, 8 / 22, 15 / 22];
+const STREAM_CELLS = 12;
+
+export function streamGlyph(px) {
+  const w = px * (22 / 38);
+  const h = px;
+  const dot = Math.max((1.5 * px) / 38, w * (3 / 22));
+  const gap = h * (3 / 38);
+  const step = dot + gap;
+  const startY = -h * (42 / 38);
+  const travel = h * (58 / 38);
+  let out = `<svg class="glyph" width="${w.toFixed(1)}" height="${h}" viewBox="0 0 ${w.toFixed(
+    2,
+  )} ${h}" aria-hidden="true">`;
+  for (let c = 0; c < 3; c += 1) {
+    /* now = 0, which is the still frame the app itself draws. */
+    const cycles = STREAM_DELAYS[c] / STREAM_PERIOD;
+    const progress = cycles - Math.floor(cycles);
+    const colY = startY + progress * travel;
+    const x = w * STREAM_COLUMNS[c];
+    for (let cell = 0; cell < STREAM_CELLS; cell += 1) {
+      const y = colY + cell * step;
+      if (y < -dot || y > h + dot) continue;
+      const ordinal = cell + 1;
+      const opacity = ordinal % 3 === 0 ? 0.55 : ordinal % 2 === 0 ? 0.9 : 0.25;
+      out += `<circle cx="${(x + dot / 2).toFixed(2)}" cy="${(y + dot / 2).toFixed(2)}" r="${(
+        dot / 2
+      ).toFixed(2)}" fill="currentColor" opacity="${opacity}"/>`;
+    }
+  }
+  return `${out}</svg>`;
+}
+
+// Photographer is the app's viewfinder mark -- four corner brackets -- redrawn as
+// SVG, because SF Symbols cannot ship on a web page.
+export function viewfinderGlyph(px) {
+  const s = px;
+  const k = px * 0.28;
+  const i = px * 0.12;
+  const sw = Math.max(1, px * 0.075);
+  return `<svg class="glyph" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true">
+    <g fill="none" stroke="currentColor" stroke-width="${sw.toFixed(
+      2,
+    )}" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M${i} ${i + k} V${i} H${i + k}"/>
+    <path d="M${s - i - k} ${i} H${s - i} V${i + k}"/>
+    <path d="M${s - i} ${s - i - k} V${s - i} H${s - i - k}"/>
+    <path d="M${i + k} ${s - i} H${i} V${s - i - k}"/>
+    </g></svg>`;
+}
+
+// THE CHANGE COLUMN'S MARKS. Line drawings on a 22x20 box, monochrome, inheriting
+// the button's colour so hover and focus move them with everything else.
+//
+// THE ROLE BUTTON IS ONE CONTROL WHOSE MEANING INVERTS PER ROW, and that is the
+// hard one to draw. It is not two acts: it is one axis -- Member below, Seat Admin
+// above -- so the PERSON stays put and only the arrow flips. Two unrelated icons
+// would make one row's button look like a different control from the next row's,
+// which is exactly what an admin scanning a column must not have to re-read. The
+// words are still said: aria-label and the hint both carry "Make a Seat Admin" or
+// "Make a Member" verbatim.
+const ICON_PERSON = `<circle cx="8" cy="6.5" r="3.2"/><path d="M2.5 17c0-3 2.5-4.6 5.5-4.6 1 0 1.9.2 2.7.5"/>`;
+const ICONS = {
+  promote: `${ICON_PERSON}<path d="M16 17.5V9.5"/><path d="M13 12.5l3-3 3 3"/>`,
+  demote: `${ICON_PERSON}<path d="M16 9.5v8"/><path d="M13 14.5l3 3 3-3"/>`,
+  remove: `${ICON_PERSON}<path d="M13 13.5h6"/>`,
+  cancel: `<path d="M6 6l10 10"/><path d="M16 6L6 16"/>`,
+  resend: `<rect x="2.5" y="4.5" width="17" height="12" rx="2.5"/><path d="M2.8 6.6l8.2 5.4 8.2-5.4"/>`,
+  copy: `<rect x="8" y="8" width="9.5" height="9.5" rx="2"/><path d="M13 4.5H5a2 2 0 0 0-2 2v8"/>`,
+};
+
+function strokeIcon(name) {
+  return `<svg class="glyph" width="22" height="20" viewBox="0 0 22 20" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${ICONS[name]}</g></svg>`;
+}
+
+// A glyph button and the words for it, in one piece: the mark for the eye, the
+// aria-label for assistive technology, and a hint on hover and focus for anybody
+// who does not recognise the mark. The hint here does NOT answer to tap, and
+// cannot: a tap on this control performs the act. That is why the two destructive
+// ones both stop for a confirmation dialog that names the act in full sentences.
+function iconButton({ act, data, label, icon }) {
+  const attrs = Object.entries(data)
+    .map(([key, value]) => ` data-${key}="${escapeHtml(value)}"`)
+    .join("");
+  return `<span class="tip tip-act"><button type="button" class="iconbtn" data-act="${act}"${attrs} aria-label="${escapeHtml(
+    label,
+  )}">${strokeIcon(icon)}</button><span class="tip-body" role="tooltip"><span class="tip-line">${escapeHtml(
+    label,
+  )}</span></span></span>`;
+}
 
 // THE JOINING LADDER, IN WORDS. The vocabulary is the server's -- nothing about
 // the ladder is stored, and list_organisation_member_rows derives every word from
 // columns that already exist -- so this maps and never infers.
 //
+// THE WORDS ARE SHORT, AND THAT IS THE POINT. "Awaiting email verification" is 27
+// characters under white-space: nowrap and cost this column about 185px -- more
+// than the address column it sat beside. The detail did not disappear: the date and
+// the journey it names moved into the Comment column and the Status hint, which are
+// where a reader goes for detail rather than where they scan for state.
+//
 // An unrecognised status renders VERBATIM, and a missing one says so rather than
 // leaving the cell blank: a status nobody can read is a fault worth seeing.
 const MEMBER_STATUS_LABELS = {
   active: "Active",
-  // A20: live addressed invitations await the email journey (was "Invited").
-  awaiting_email_verification: "Awaiting email verification",
-  invitation_expired: "Invitation expired",
+  awaiting_email_verification: "Invited",
+  invitation_expired: "Expired",
   invitation_cancelled: "Cancelled",
 };
 
 export function memberStatusLabel(row) {
   const status = row.member_status;
-  if (status === "removed") {
-    const when = asDate(row.removed_at);
-    return when ? `Removed ${when}` : "Removed";
-  }
-  if (status === null || status === undefined || status === "") return "No standing recorded";
+  if (status === "removed") return "Removed";
+  if (status === null || status === undefined || status === "") return "No status recorded";
   return MEMBER_STATUS_LABELS[status] ?? String(status);
+}
+
+// The date behind a status word, for the Status hint. A word alone is the state; a
+// reader who wants to know WHEN asks for it.
+export function memberStatusDetail(row) {
+  if (row.member_status === "removed") {
+    const when = asDate(row.removed_at);
+    return when ? `Removed ${when}.` : null;
+  }
+  return null;
 }
 
 // HOW MANY OF EACH SEAT TYPE ARE SPARE. The two types run out SEPARATELY --
@@ -237,6 +393,9 @@ export function licenceAvailability(dash) {
 // row is deliberately empty, and a reader looking at a Photographer seat with no Flow
 // bar beside it deserves the reason rather than a blank cell.
 //
+// IT IS A SENTENCE, NOT MARKUP, since A30: it goes into the licence control's hint
+// rather than onto a sub-line of its own, and the hint escapes what it is given.
+//
 // AND IT NAMES THE SEAT'S 200 GB RATHER THAN THE PERSON'S (ADR-0055 section 2.3,
 // corrected 2026-08-12). This line used to promise "their own 200 GB of Flow starts
 // when they arrive, not now", which was the pre-correction reading -- the allowance as
@@ -250,29 +409,83 @@ export function licenceAvailability(dash) {
 // not brought with it. It says the seat's rule and the arrival's share, which is true
 // whether the seat is fresh or spent.
 export function heldSeatNote(product) {
-  if (product === null || product === undefined) {
-    return `<span class="sub">No seat held for them yet.</span>`;
-  }
+  if (product === null || product === undefined) return "No seat held for them yet.";
   const tail =
     product === "photographer"
       ? "The seat carries 200 GB of Flow a month. They get what is left of this month's when they arrive, and a full 200 GB from next month."
       : "It goes live when they arrive.";
-  return `<span class="sub">${escapeHtml(
-    productLabel(product),
-  )} seat held for them. It is out of the pool already. ${tail}</span>`;
+  return `${productLabel(product)} seat held for them. It is out of the pool already. ${tail}`;
 }
 
-// THE LICENCE COLUMN. A three-state control -- None / Streaming / Photographer --
-// and an unavailable option is DISABLED rather than refused after the press.
-// Framework-first: `disabled` on an <option> is what the platform already gives us,
-// so the keyboard and assistive technology behave without us reimplementing them.
+// WHETHER THE SERVER WOULD ACCEPT A LICENCE WRITE ON THIS ROW AT ALL. Asked in one
+// place, because the licence control and the Status column's fault words have to
+// agree about it: a row that can never take a seat must not be marked "seats
+// unknown" when the totals fail to read, because nothing was going to be changed
+// on it either way.
 //
-// An option is available when it is this row's CURRENT product (keeping it costs
-// no spare seat) or when that product has a spare seat. None is always available.
+// set_organisation_invitation_licence refuses a cancelled, expired or already
+// redeemed invitation, because holding a seat for somebody who can no longer arrive
+// is the pool leak the whole design exists to avoid. Those are exactly the rows
+// whose member_status is not 'awaiting_email_verification': the server's status CASE
+// and _organisation_invitation_is_live ask the same three questions of the same row
+// in the same transaction, and the list already filters used_count = 0.
 //
-// WHEN WE CANNOT TELL, WE DO NOT OFFER. A failed dashboard read leaves availability
-// unknown, and a control that might silently promise a seat that does not exist is
-// worse than no control -- so the whole select is disabled and the row says why.
+// set_organisation_member_licence requires an ACTIVE membership. A29 made that arm
+// residue rather than deleting it: removal now deletes the membership row, so a
+// removed person is not on this table at all, and a row that somehow reaches here is
+// residue that must not be handed a control the server would refuse.
+export function licenceIsWritable(row) {
+  return row.row_kind === "invitation"
+    ? row.member_status === "awaiting_email_verification"
+    : row.member_status === "active";
+}
+
+export const SEAT_TOTALS_UNREAD =
+  "We could not read your seat totals, so this cannot be changed until that read works.";
+
+// THE LICENCE COLUMN (A33). A three-state panel -- None / Streaming / Photographer
+// -- built from RADIO INPUTS rather than from buttons of our own. Arrow-key
+// navigation, the roving tab stop and every assistive-technology behaviour come with
+// the input for free, and the project rule is framework-first: never hand-roll what
+// the platform gives you.
+//
+// A RADIO GROUP'S `change` IS NOT A COMMIT, AND THE FIRST DRAFT OF THIS COMMENT SAID
+// IT WAS ("change still fires exactly where the <select> fired it"). It does not. A
+// <select> fires change when the popup CLOSES -- one event for a three-state
+// traversal -- while a radio group fires change on every ARROW KEY, before the
+// person has chosen anything. Wired straight to the write, one ArrowRight on an
+// admin's panel allocated a billed streaming seat from the Organisation pool with no
+// confirmation, and the repaint that followed threw the keyboard user's focus to
+// <body> so the second arrow press went nowhere. main.js now commits on a POINTER
+// PRESS, or on Enter or Space, and treats change as the dot moving and nothing more.
+// Not on plain `click` either: an arrow key synthesises one of those too, which was
+// measured. See "THE LICENCE PANEL COMMITS ON A PRESS" in main.js.
+//
+// THE SELECTED STATE IS FILLED, NOT BLUE (founder answer, 2026-08-14). The licence
+// somebody holds is DATA. Blue on this console means "this is the thing you press",
+// and a blue mark on every row would make eleven settled facts look like eleven
+// pending actions.
+//
+// AN UNAVAILABLE OPTION IS DISABLED rather than refused after the press, which is
+// exactly what `disabled` on an <option> used to do -- same meaning, same
+// framework-first reason, on the input instead. An option is available when it is
+// this row's CURRENT product (keeping it costs no spare seat) or when that product
+// has a spare seat. None is always available: a seat can always be handed back.
+// The REASON is not left to the grey alone: the option's own aria-label says it,
+// and the cell's hint says it in words that answer to tap.
+//
+// A21: photographer includes streaming (ADR-0042) -- holding BOTH Organisation
+// seats is forbidden. That is not the same as refusing a downgrade. Photographer to
+// Streaming is a replace (set_organisation_member_licence drops photographer, then
+// assigns streaming), so Streaming stays choosable whenever a streaming seat is
+// spare; only "none spare" greys it.
+//
+// WHEN WE CANNOT TELL, THE CONTROL STAYS LIVE AND SAYS SO ON PRESS. A failed
+// dashboard read leaves availability unknown, and a control that might silently
+// promise a seat that does not exist must not write -- but a control that is dead
+// and silent teaches an administrator that the console is broken. So the panel
+// keeps its radios, carries no write wiring at all, and every option carries the
+// sentence main.js flashes under the cell when one is pressed.
 //
 // A SEAT IS ASSIGNABLE IN EVERY JOINING STATE (founder decision, 2026-08-09):
 // "The license should be assignable to a user in any state." An admin inviting forty
@@ -285,30 +498,13 @@ export function heldSeatNote(product) {
 export function licenceControl(row, dash) {
   const invitation = row.row_kind === "invitation";
 
-  // WHICH ROWS CANNOT TAKE ONE, AND WHY NOT. The rule is the same on both kinds and
-  // it is the rule this control has always followed: if the write would be refused,
-  // the control is not offered -- a refusal after the press is not how an
-  // administrator should find out.
-  if (invitation) {
-    // set_organisation_invitation_licence refuses a cancelled, expired or already
-    // redeemed invitation, because holding a seat for somebody who can no longer
-    // arrive is the pool leak the whole design exists to avoid. Those rows are
-    // exactly the ones whose member_status is not 'awaiting_email_verification': the server's status CASE
-    // and _organisation_invitation_is_live ask the same three questions of the same
-    // row in the same transaction, and the list already filters used_count = 0.
-    //
-    // Their licence_product is null here too, and correctly so -- the server's `held`
-    // CTE is gated on the same liveness predicate, so a cancelled invitation's seat
-    // has already gone back to the pool and naming a product beside "Cancelled" would
-    // promise a seat nobody holds.
-    if (row.member_status !== "awaiting_email_verification") {
-      return `<span class="muted">None - this invitation is no longer live</span>`;
-    }
-  } else if (row.member_status !== "active") {
-    // A REMOVED member is not an active member, and set_organisation_member_licence
-    // refuses anybody who is not. Removal already swept whatever they held.
-    return `<span class="muted">None - reinstate them first</span>`;
-  }
+  // A ROW THAT CANNOT TAKE ONE SAYS "None" AND EXPLAINS ITSELF IN THE HINT. The
+  // sentence is unchanged and is still on the row -- it was simply the widest thing
+  // in this column and wrapped to two lines on every dead invitation, which is the
+  // objective lost to a state nobody acts on. What is written in a hint here is an
+  // EXPLANATION and not a notice of a fault: the Status column already says
+  // Cancelled, Expired or Removed in its own words.
+  if (!licenceIsWritable(row)) return `<span class="muted">None</span>`;
 
   // An invitation names an ADDRESS and has no account, so accountLabel would fall all
   // the way through to null on it. The label also says HELD rather than "Licence
@@ -316,55 +512,98 @@ export function licenceControl(row, dash) {
   const who = invitation
     ? row.address || "this invitation"
     : accountLabel(row.account_id, null, [row]) ?? "this member";
-  const label = escapeHtml(`${invitation ? "Seat held for" : "Licence for"} ${who}`);
+  const label = `${invitation ? "Seat held for" : "Licence for"} ${who}`;
   const spare = licenceAvailability(dash);
   const current = row.licence_product ?? null;
-
-  if (!spare) {
-    // The held framing survives the failed read. Without it an invited row would show
-    // a bare "Photographer" with no control and no context, which reads as a live
-    // seat -- the one thing this row must never imply about somebody who has not
-    // arrived.
-    const heldWhenUnknown = invitation ? heldSeatNote(current) : "";
-    return `<select class="licence" disabled aria-label="${label}"><option selected>${escapeHtml(
-      productLabel(current),
-    )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>${heldWhenUnknown}`;
-  }
-
-  // A21: photographer includes streaming (ADR-0042) — holding BOTH Organisation
-  // seats is forbidden. That is not the same as refusing a downgrade. Photographer
-  // → Streaming is a replace (set_organisation_member_licence drops photographer,
-  // then assigns streaming). Keep Streaming choosable when a streaming seat is
-  // spare; only "none spare" greys it. The server still refuses add-on-top paths
-  // that would leave both seats assigned.
-  const option = (value, spareCount) => {
-    const selected = current === value ? " selected" : "";
-    const available = current === value || value === null || spareCount > 0;
-    const suffix = available ? "" : " - none spare";
-    return `<option value="${escapeHtml(value ?? "")}"${selected}${
-      available ? "" : " disabled"
-    }>${escapeHtml(productLabel(value))}${suffix}</option>`;
-  };
 
   // TWO DIFFERENT WRITES BEHIND ONE CONTROL, so the row says which one it is and what
   // it acts on. A member's seat is resolved by ACCOUNT; a reservation by INVITATION.
   // They are separate RPCs server-side for the same reason they are separate acts
   // here -- one takes an account and is entirely about a member's active state.
-  const wiring = invitation
-    ? `data-act="invitation-licence" data-invitation="${escapeHtml(row.invitation_id)}"`
-    : `data-act="licence" data-account="${escapeHtml(row.account_id)}"`;
+  //
+  // WITH THE TOTALS UNREAD THERE IS NO WIRING AT ALL, so a press cannot reach either
+  // write. data-blocked is what main.js reads instead, to say why and put the panel
+  // back to the truth -- from the inputs' own `checked` attributes rather than by
+  // repainting the table, so the sentence lands in a live region that was already on
+  // the page and the keyboard user keeps their place.
+  const wiring = !spare
+    ? ` data-blocked="${escapeHtml(SEAT_TOTALS_UNREAD)}"`
+    : invitation
+      ? ` data-act="invitation-licence" data-invitation="${escapeHtml(row.invitation_id)}"`
+      : ` data-act="licence" data-account="${escapeHtml(row.account_id)}"`;
 
-  // Only an invited row explains itself. On a member's row the seat simply IS what
-  // it says, and a sentence saying so would be noise on every line of the table.
-  const heldNote = invitation ? heldSeatNote(current) : "";
+  // The radios of one row are one group, so the arrow keys move within the row and
+  // never wander into the row above.
+  const group = escapeHtml(`licence-${invitation ? row.invitation_id : row.account_id}`);
 
-  return `<select class="licence" ${wiring} aria-label="${label}">${option(
+  const cell = (value, spareCount, mark) => {
+    const available = !spare || current === value || value === null || spareCount > 0;
+    const optionLabel = available
+      ? `${productLabel(value)} for ${who}`
+      : `${productLabel(value)} for ${who} - no seat is spare`;
+    // THE MARK IS NOT SELF-EXPLANATORY AND IS NOT ASKED TO BE. `title` is the
+    // platform's own tooltip -- no CSS, no layout, no second popover competing with
+    // the cell's hint -- and it names the product for anybody who does not know the
+    // rain from the viewfinder. aria-label says the same thing to a screen reader,
+    // where a title is not reliably announced.
+    return `<label class="lic${available ? "" : " out"}" title="${escapeHtml(
+      optionLabel,
+    )}"><input type="radio" name="${group}" value="${escapeHtml(value ?? "")}"${current === value ? " checked" : ""}${available ? "" : " disabled"}${wiring} aria-label="${escapeHtml(
+      optionLabel,
+    )}"><span class="cell">${mark}</span></label>`;
+  };
+
+  return `<span class="licence" role="radiogroup" aria-label="${escapeHtml(label)}">${cell(
     null,
     Infinity,
-  )}${option("streaming", spare.streaming)}${option(
+    `<span class="none">None</span>`,
+  )}${cell("streaming", spare?.streaming ?? 0, streamGlyph(22))}${cell(
     "photographer",
-    spare.photographer,
-  )}</select>${heldNote}`;
+    spare?.photographer ?? 0,
+    viewfinderGlyph(18),
+  )}</span>`;
+}
+
+// WHAT THE LICENCE CELL'S HINT SAYS, in the order a reader needs it: what this seat
+// IS on this row, then why it cannot be changed if it cannot, then this
+// photographer's Flow position, then anything that is greyed out and why.
+//
+// Every sentence that used to print under the licence column is in here. A cell
+// with nothing to add renders no hint at all rather than an empty one.
+export function licenceWords(row, dash) {
+  const words = [];
+  if (!licenceIsWritable(row)) {
+    return [
+      row.row_kind === "invitation"
+        ? "None - this invitation is no longer live, so no seat can be held against it."
+        : "None - this person is no longer a member, so no seat can be assigned to them.",
+    ];
+  }
+  const spare = licenceAvailability(dash);
+
+  // Only an INVITED row explains its seat. On a member's row the seat simply IS what
+  // the control says, and a sentence saying so would be noise on every line.
+  //
+  // The held framing survives a failed read, and has to: without it an invited row
+  // shows a filled Photographer mark with no context, which reads as a live seat --
+  // the one thing this row must never imply about somebody who has not arrived.
+  if (row.row_kind === "invitation") words.push(heldSeatNote(row.licence_product ?? null));
+  if (!spare) {
+    words.push(SEAT_TOTALS_UNREAD);
+    return words;
+  }
+  words.push(...flowWords(row));
+
+  const current = row.licence_product ?? null;
+  for (const [value, count] of [
+    ["streaming", spare.streaming],
+    ["photographer", spare.photographer],
+  ]) {
+    if (current !== value && count <= 0) {
+      words.push(`${productLabel(value)} cannot be chosen: no seat of that kind is spare.`);
+    }
+  }
+  return words;
 }
 
 // A member holding more than one Organisation seat is legal in the schema and
@@ -400,11 +639,19 @@ export function extraLicenceNote(row) {
 //
 // It returns "" for a member with NO photographer seat. The six Flow columns are
 // null there, and a zero-width bar would read as "used nothing" rather than "does
-// not apply".
+// not apply". The cell reserves the strip's height on EVERY row all the same, so a
+// table of eleven people is eleven identical heights whether or not they hold one.
 //
 // The scale is bundle + what they have ACTUALLY drawn from the pack, not bundle
 // plus what they could reach: the pack share moves when anybody else publishes, and
 // a track whose width changed every time a colleague uploaded would be unreadable.
+//
+// A30: THE BAR KEEPS A FIGURE AND LOSES ITS SENTENCES. It renders UNDER the licence
+// control in the same cell, and at 6px it adds no line of text -- but a bar with no
+// number is a shape nobody can read, so the one number that says where they stand
+// sits BESIDE it on the same strip rather than under it, where it would be the
+// second line this table is not allowed. The three sentences that used to sit under
+// the bar are in the cell's hint, through flowWords.
 export function renderFlowBar(row) {
   if (row.flow_bundled_gb === null || row.flow_bundled_gb === undefined) return "";
   const bundle = Math.max(0, num(row.flow_bundled_gb));
@@ -419,8 +666,33 @@ export function renderFlowBar(row) {
   const dividerPercent = scale > 0 ? clampPercent((bundle / scale) * 100) : 100;
   const packPercent = scale > 0 ? clampPercent((drawn / scale) * 100) : 0;
 
-  const packWords =
-    drawn > 0 ? ` and ${escapeHtml(gb(drawn))} GB of the shared pack` : "";
+  // THE FIGURE BESIDE THE BAR. Consumed against their own allowance, and consumed
+  // ALONE where the allowance is zero -- "250/0 GB" is the same useless denominator
+  // the sentence below refuses to print, in four characters instead of forty.
+  const figure =
+    bundle > 0 ? `${gb(consumed)}/${gb(bundle)} GB` : `${gb(consumed)} GB`;
+
+  return `<div class="flowbar">
+      <div class="own" style="width: ${ownPercent}%"></div>
+      <div class="pack" style="left: ${dividerPercent}%; width: ${packPercent}%"></div>
+      <div class="divider" style="left: ${dividerPercent}%"></div>
+    </div><span class="flowfigure">${escapeHtml(figure)}</span>`;
+}
+
+// THE BAR'S SENTENCES, WHICH NOW LIVE IN THE LICENCE CELL'S HINT (A30). They are
+// returned as plain strings rather than markup, because the hint escapes what it is
+// handed -- and one of them interpolates figures the database produced.
+//
+// It returns nothing at all for a row with no bar, for renderFlowBar's reason
+// exactly: the six Flow columns are null on a member with no photographer seat, and
+// a Flow sentence about somebody who cannot publish would be an invention.
+export function flowWords(row) {
+  if (row.flow_bundled_gb === null || row.flow_bundled_gb === undefined) return [];
+  const bundle = Math.max(0, num(row.flow_bundled_gb));
+  const consumed = Math.max(0, num(row.flow_consumed_gb));
+  const drawn = Math.max(0, num(row.flow_pack_drawn_gb));
+
+  const packWords = drawn > 0 ? ` and ${gb(drawn)} GB of the shared pack` : "";
 
   // A ZERO DENOMINATOR IS NOT A BUG AND MUST NOT READ AS ONE (ADR-0055 section 2.3,
   // corrected 2026-08-12). A photographer licence funds 200 GB per calendar month IN
@@ -447,17 +719,11 @@ export function renderFlowBar(row) {
   // it is recorded here rather than guessed at.
   const ownWords =
     bundle <= 0 && row.licence_product === "photographer"
-      ? `${escapeHtml(gb(consumed))} GB${packWords}, with none of their own: ` +
+      ? `${gb(consumed)} GB${packWords}, with none of their own: ` +
         `this seat's 200 GB for this month was already used`
-      : `${escapeHtml(gb(consumed))} GB of their own ${escapeHtml(gb(bundle))} GB${packWords}`;
+      : `${gb(consumed)} GB of their own ${gb(bundle)} GB${packWords}`;
 
-  return `<div class="flowbar">
-      <div class="own" style="width: ${ownPercent}%"></div>
-      <div class="pack" style="left: ${dividerPercent}%; width: ${packPercent}%"></div>
-      <div class="divider" style="left: ${dividerPercent}%"></div>
-    </div>
-    <span class="sub">${ownWords}</span>
-    <span class="sub">${escapeHtml(flowStateNote(row))}</span>`;
+  return [ownWords, flowStateNote(row)];
 }
 
 // The state word, in a sentence. grace and paused are keyed on exhausted_at rather
@@ -529,8 +795,34 @@ export function consoleInvitationLink(invitationId) {
   return `https://myclick.camera/console?invite=${encodeURIComponent(invitationId ?? "")}`;
 }
 
+// THE INVITE-OUTCOME REPORT'S COPY OF THE LINK, in the invite modal. It is a block
+// of selectable text there because that report is a list of results an admin reads
+// once, immediately after pasting, and there is room for it.
+//
+// THE MEMBERS TABLE NO LONGER RENDERS THIS. One invitation URL wrapped to four or
+// six monospace lines and was by a distance the largest single cause of row height;
+// on that table the link is a COPY BUTTON in the Change column, with the URL in its
+// hint. See inviteCopyButton.
 export function renderInviteLink(invitationId) {
   return `<code class="joinlink">${escapeHtml(invitationLink(invitationId))}</code>`;
+}
+
+// COPY, RATHER THAN A BLOCK OF TEXT TO SELECT BY HAND. `user-select: all` was only
+// ever a workaround for not having this button.
+//
+// AND THE LINK IS NOT DROPPED, WHICH IS THE POINT. Deliverability to iCloud is
+// what two recent commits were fighting, and this is the out-of-band recovery path
+// when a mail bounces: the admin copies the link and sends it themselves. The URL
+// is in the hint so it can still be read without being copied.
+export function inviteCopyButton(invitationId) {
+  const link = invitationLink(invitationId);
+  return `<span class="tip tip-act"><button type="button" class="iconbtn" data-act="copy-invite" data-invitation="${escapeHtml(
+    invitationId,
+  )}" data-link="${escapeHtml(link)}" aria-label="Copy the invitation link">${strokeIcon(
+    "copy",
+  )}</button><span class="tip-body" role="tooltip"><span class="tip-line">Copy the invitation link</span><span class="tip-line link">${escapeHtml(
+    link,
+  )}</span></span></span>`;
 }
 
 // ONE TABLE. Seats and people were two tables and are now one: a member is
@@ -541,12 +833,23 @@ export function renderInviteLink(invitationId) {
 //   * the account id stays on every member row as a title, because the audit trail
 //     speaks in ids and an admin has to be able to cross the two;
 //   * every row says where its address came from, or why there is none -- an empty
-//     cell reads as a rendering fault rather than as the truth;
-//   * REMOVED rows are shown, not filtered, because reinstatement is only reachable
-//     from here;
+//     cell reads as a rendering fault rather than as the truth. Since A30 that
+//     sentence is the first note in the Comment column rather than a sub-line under
+//     the address, and it is still said on every row;
 //   * NOTHING DESTRUCTIVE is offered on your own row. The database refuses to strand
 //     an Organisation with no admin, but one admin of two can remove themselves out
 //     of the console with a single press and there is no self-service way back.
+//
+// A30 — SIX COLUMNS: Member, Status, Comment, Licence, Role, Change. "Their Flow"
+// is gone as a column of its own and lives under the licence control in the Licence
+// cell; Comment is new and holds the notes that used to hang under the address.
+//
+// A29 — THERE ARE NO REMOVED ROWS ON THIS TABLE. This list used to carry them, shown
+// rather than filtered, because Reinstate was only reachable from a removed row.
+// Removal now DELETES the membership record, so a removed person leaves the table
+// entirely, there is no Reinstate control, and bringing somebody back is an ordinary
+// invitation typed into the panel above. Nothing is filtered client-side to achieve
+// that: list_organisation_member_rows simply has nothing to return.
 //
 // A PLAIN MEMBER HAS NO SURFACE ANYWHERE showing the address their Organisation
 // holds for them. list_organisation_member_rows is admin-gated and main.js hides
@@ -634,6 +937,152 @@ function strandedInvitationNote(row, rows) {
   return "Somebody with this address is already a member here, so this invitation can no longer let anybody in. It holds no seat. Cancelling it marks this row Cancelled; it does not remove it.";
 }
 
+// EVERY NOTE THIS ROW HAS, IN THE ORDER IT WAS CREATED (founder answer,
+// 2026-08-14: not sorted by severity). That order is exactly why a fault also gets a
+// WORD in Status -- a fault will not reliably be the note the Comment column has
+// room to show, so the Comment column can never be where a fault is announced.
+export function memberNotes(row, rows, viewerAccountId) {
+  const isYou = Boolean(viewerAccountId) && row.account_id === viewerAccountId;
+  const notes = [];
+  if (row.row_kind === "invitation") {
+    const invited = asDate(row.invited_at);
+    const expires = asDate(row.invitation_expiry);
+    notes.push(
+      expires ? `Invited ${invited}, the invitation runs out ${expires}` : `Invited ${invited}`,
+    );
+    const stranded = strandedInvitationNote(row, rows);
+    if (stranded) notes.push(stranded);
+    return notes;
+  }
+  // On YOUR OWN row the Member column is taken by "You", so the recorded address
+  // comes in here. Without that it would appear nowhere, and the one drift case this
+  // console can detect would be the one case it refuses to show.
+  notes.push(isYou && row.address ? `${row.address} - ${contactNote(row)}` : contactNote(row));
+  if (row.member_status === "active" && row.has_identity_key === false) {
+    notes.push("No device yet - nothing will reach them.");
+  }
+  const extra = extraLicenceNote(row);
+  if (extra) notes.push(extra);
+  // The removal date is NOT here. It is detail behind a status word, so it belongs to
+  // the Status hint; putting it in both would print one fact twice on one row.
+  return notes;
+}
+
+// THE FAULT-SHAPED NOTES, AND THE SHORT WORD EACH ONE PUTS IN STATUS.
+//
+// A hint may hold an EXPLANATION. It may never hold the only notice that something
+// is wrong (founder rule, 2026-08-14). Without a word in the Status column a broken
+// row looks exactly like a healthy one -- one small mark among eleven -- and an
+// administrator scanning for a person never sees it.
+//
+// There are seven, not one:
+//
+//   seat stuck           a live addressed invitation whose addressee is already a
+//                        member. Nothing an admin can press makes this row disappear,
+//                        and the seat stays billed and unassignable for up to
+//                        fourteen days.
+//   no device            an ACTIVE member with no identity key. They receive nothing,
+//                        and nothing about the rest of the row says so.
+//   extra seat(s)        a second Organisation seat this one-seat-per-row table
+//                        cannot show -- a billed seat nobody can find.
+//   over Flow            a photographer past their allowance and inside the grace
+//                        window. Publishing stops for them on a date the hint names.
+//   paused               a photographer whose grace window has run out. They cannot
+//                        publish at all.
+//   Flow unknown         a photographer row whose flow_state is null, blank or a word
+//                        this console does not know. The server cannot produce it
+//                        (list_organisation_member_rows returns a state for every
+//                        photographer seat), which is exactly why it is a fault
+//                        rather than a silent fallback.
+//   seats unknown        the seat-totals read failed, so the licence control cannot
+//                        be used. The sentence saying why moved into a hint, and a
+//                        hint is not allowed to be the only notice.
+//
+// THE THREE FLOW WORDS WERE ADDED ON 2026-08-14, and they are here for the reason
+// the other four are. The Flow sentences moved out of the visible Flow cell and into
+// the licence cell's hint when the bar lost its two lines of text -- so a
+// photographer who cannot publish at all rendered with Status reading "Active" and
+// nothing else on the row saying otherwise. The 6px bar carries no state class, so
+// paused, grace and ok draw identically; the only other notice is the org-level
+// count in the Licenses room, which names no person and which an administrator
+// standing in the Members room never sees.
+//
+// warning and critical are NOT faults. They are a photographer using what they were
+// given, the bar and its figure show exactly where they stand, and a word on every
+// busy photographer's row is a word worth nothing.
+//
+// AND THEY ARE SHORT, BECAUSE THIS COLUMN IS PAID FOR IN PIXELS. td.status is
+// nowrap, so every character is table width. "publishing paused" was the first draft
+// and took the worst realistic row -- a paused photographer holding a hidden second
+// seat, beside the longest address the bench carries -- to a natural 1270px against
+// a 1232px region: a sideways scrollbar, which is the failure this whole change was
+// written to remove. "paused" is 1211. The word is the NOTICE and the hint is the
+// explanation ("Publishing is paused for them. Their colleagues are unaffected."),
+// which is the division the fault rule already sets out.
+//
+// The order is the order the notes are created in, so Status and Comment tell the
+// same story in the same sequence. "seats unknown" comes last because it is a fact
+// about this render rather than about this person.
+export function memberFaults(row, rows, options = {}) {
+  const { dash = null, canAdmin = false } = options;
+  const faults = [];
+  if (row.row_kind === "invitation") {
+    const stranded = strandedInvitationNote(row, rows);
+    if (stranded) faults.push({ word: "seat stuck", why: stranded });
+  } else {
+    if (row.member_status === "active" && row.has_identity_key === false) {
+      faults.push({ word: "no device", why: "No device yet - nothing will reach them." });
+    }
+    const extra = extraLicenceNote(row);
+    if (extra) {
+      faults.push({ word: num(row.extra_licence_count) === 1 ? "extra seat" : "extra seats", why: extra });
+    }
+    const flow = flowFault(row);
+    if (flow) faults.push(flow);
+  }
+  if (canAdmin && !dash && licenceIsWritable(row)) {
+    faults.push({ word: "seats unknown", why: SEAT_TOTALS_UNREAD });
+  }
+  return faults;
+}
+
+// The Flow states that are faults, gated on the row HAVING a Flow position at all.
+//
+// The gate is flow_bundled_gb, exactly as renderFlowBar and flowWords gate: all six
+// Flow columns are null for a member with no photographer seat, and a Flow word
+// about somebody who cannot publish in the first place would be an invention.
+export function flowFault(row) {
+  if (row.flow_bundled_gb === null || row.flow_bundled_gb === undefined) return null;
+  switch (row.flow_state) {
+    case "ok":
+    case "warning":
+    case "critical":
+      return null;
+    case "grace":
+      return { word: "over Flow", why: flowStateNote(row) };
+    case "paused":
+      return { word: "paused", why: flowStateNote(row) };
+    default:
+      // Null, blank, or a state added server-side that this console has never heard
+      // of. member_status gets a visible "No status recorded" for the identical
+      // condition (memberStatusLabel); the Flow state is owed the same, or the one
+      // row whose state we cannot read is the one row that looks healthy.
+      return { word: "Flow unknown", why: flowStateNote(row) };
+  }
+}
+
+// The Status cell: the state word, then every fault word, then a hint carrying the
+// explanations. A row with nothing wrong and nothing to add is a single word.
+function statusCell(row, rows, options) {
+  const faults = memberFaults(row, rows, options);
+  const words = [memberStatusLabel(row), ...faults.map((f) => f.word)];
+  const detail = [...faults.map((f) => f.why), memberStatusDetail(row)].filter(Boolean);
+  return `<td class="status">${escapeHtml(words.join(" - "))}${tip(
+    detail,
+    `Why this row says ${words.join(" - ")}`,
+  )}</td>`;
+}
+
 export function renderMemberRows(rows, viewerAccountId, options = {}) {
   const { canAdmin = false, dash = null } = options;
   return rows
@@ -644,70 +1093,99 @@ export function renderMemberRows(rows, viewerAccountId, options = {}) {
         ? row.address || "No address on the invitation"
         : accountLabel(row.account_id, viewerAccountId, rows);
       const whoClass = isYou ? "you" : row.address ? "email" : "id";
-      // On YOUR OWN row the primary slot is taken by "You", so the recorded address
-      // moves into the sub-line. Without that it would appear nowhere, and the one
-      // drift case this console can detect would be the one case it refuses to show.
-      const notes = [];
-      if (invitation) {
-        const invited = asDate(row.invited_at);
-        const expires = asDate(row.invitation_expiry);
-        notes.push(
-          expires
-            ? `Invited ${invited}, the invitation runs out ${expires}`
-            : `Invited ${invited}`,
-        );
-        const stranded = strandedInvitationNote(row, rows);
-        if (stranded) notes.push(stranded);
-      } else {
-        notes.push(isYou && row.address ? `${row.address} - ${contactNote(row)}` : contactNote(row));
-        if (row.member_status === "active" && row.has_identity_key === false) {
-          notes.push("No device yet - nothing will reach them.");
-        }
-        const extra = extraLicenceNote(row);
-        if (extra) notes.push(extra);
-      }
-      const sub = notes
-        .map((note) => `<span class="sub">${escapeHtml(note)}</span>`)
-        .join("");
+
+      // THE ADDRESS, ALONE, AND NEVER SHORTENED. Every sub-line this cell used to
+      // carry is in the Comment column or the Status hint now.
       const title = invitation ? "" : ` title="${escapeHtml(row.account_id)}"`;
-      const who = `<td class="${whoClass}"${title}>${escapeHtml(primary)}${sub}${
-        invitation ? renderInviteLink(row.invitation_id) : ""
+      const who = `<td class="${whoClass}"${title}>${escapeHtml(primary)}</td>`;
+
+      const status = statusCell(row, rows, { dash, canAdmin });
+
+      // ONE LINE, CLIPPED, WITH THE WHOLE OF IT IN THE HINT. The notes are joined
+      // rather than picked between: the first one is what there is room for, and a
+      // reader who wants the rest asks for it.
+      const notes = memberNotes(row, rows, viewerAccountId);
+      const comment = `<td class="comment">${
+        notes.length === 0
+          ? ""
+          : `<span class="line">${escapeHtml(notes.join(" · "))}</span>${tip(
+              notes,
+              "Everything recorded about this row",
+            )}`
       }</td>`;
 
-      const standing = `<td class="when">${escapeHtml(memberStatusLabel(row))}</td>`;
-      const licence = `<td>${canAdmin ? licenceControl(row, dash) : escapeHtml(
-        productLabel(row.licence_product ?? null),
-      )}</td>`;
-      const flow = `<td class="flow">${renderFlowBar(row)}</td>`;
-      const role = `<td>${escapeHtml(roleLabel(row.role))}</td>`;
-      const actions = canAdmin
-        ? `<td class="actions">${memberActions(row, isYou)}</td>`
-        : "";
-      return `<tr>${who}${standing}${licence}${flow}${role}${actions}</tr>`;
+      // THE LICENCE COLUMN ABSORBED "THEIR FLOW". The bar renders UNDER the control
+      // in the same cell, and the strip is reserved on every row -- including rows
+      // that have no bar -- so eleven rows are eleven identical heights.
+      const licence = `<td class="lic"><span class="lic-cell">${
+        canAdmin ? licenceControl(row, dash) : escapeHtml(productLabel(row.licence_product ?? null))
+      }${tip(licenceWords(row, dash), "About this licence")}<span class="flowstrip">${renderFlowBar(
+        row,
+      )}</span>${
+        canAdmin ? `<span class="transient" aria-live="polite"></span>` : ""
+      }</span></td>`;
+
+      // NOT class="role". console.css already ships a .role -- the uppercase muted
+      // badge beside the Organisation name -- and a table cell wearing that name
+      // would silently take its 12px uppercase treatment.
+      const role = `<td class="role-cell">${escapeHtml(roleLabel(row.role))}</td>`;
+      const actions = canAdmin ? `<td class="actions">${memberActions(row, isYou)}</td>` : "";
+      return `<tr>${who}${status}${comment}${licence}${role}${actions}</tr>`;
     })
     .join("");
 }
 
+// GLYPHS, WITH HINTS SAYING WHAT THEY DO (founder answer, 2026-08-14). Words in
+// this column cost about 240px of a budget that has none to spare, and every act
+// here is one an admin performs rarely and reads never.
+//
+// The data-act values are UNCHANGED and must stay so: the delegation in main.js
+// reads data-act and never the label, so the wiring did not move when the labels
+// became marks.
 function memberActions(row, isYou) {
   if (row.row_kind === "invitation") {
     // A cancelled or expired invitation has nothing left to do to it. Re-inviting
     // is done from the panel above, which is also where the address is typed.
-    if (row.member_status !== "awaiting_email_verification") return `<span class="muted">Nothing to do</span>`;
-    const token = escapeHtml(row.invitation_id);
-    return `<button type="button" class="btn small quiet" data-act="resend-invitation" data-invitation="${token}">Re-send invite</button>
-    <button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
+    if (row.member_status !== "awaiting_email_verification") {
+      return `<span class="muted">Nothing to do</span>`;
+    }
+    const token = row.invitation_id;
+    return `${inviteCopyButton(token)}${iconButton({
+      act: "resend-invitation",
+      data: { invitation: token },
+      label: "Re-send invite",
+      icon: "resend",
+    })}${iconButton({
+      act: "cancel-invitation",
+      data: { token },
+      label: "Cancel the invitation",
+      icon: "cancel",
+    })}`;
   }
-  const id = escapeHtml(row.account_id);
-  if (row.member_status === "removed") {
-    return `<button type="button" class="btn small" data-act="reinstate" data-account="${id}">Reinstate</button>`;
-  }
+  // A29: there is no Reinstate control, because there is nothing to reinstate.
+  // Removal deletes the membership row, so a removed person is not on this table at
+  // all and coming back is an ordinary invitation typed into the panel above.
   if (isYou) {
-    return `<span class="muted">Change your own role from another admin's account</span>`;
+    // The sentence is unchanged and now sits in a hint, because on the one row that
+    // offers nothing to press it was the widest thing in the column.
+    return `<span class="muted">&mdash;</span>${tip(
+      ["Change your own role from another admin's account."],
+      "Why there is nothing to press on your own row",
+    )}`;
   }
   const nextRole = row.role === "admin" ? "member" : "admin";
-  const buttonLabel = row.role === "admin" ? "Make a Member" : "Make a Seat Admin";
-  return `<button type="button" class="btn small quiet" data-act="role" data-account="${id}" data-role="${nextRole}">${buttonLabel}</button>
-    <button type="button" class="btn small quiet" data-act="remove" data-account="${id}">Remove</button>`;
+  const label = row.role === "admin" ? "Make a Member" : "Make a Seat Admin";
+  return `${iconButton({
+    act: "role",
+    data: { account: row.account_id, role: nextRole },
+    label,
+    icon: row.role === "admin" ? "demote" : "promote",
+  })}${iconButton({
+    act: "remove",
+    data: { account: row.account_id },
+    label: "Remove from the Organisation",
+    icon: "remove",
+  })}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1163,6 +1641,11 @@ const AUDIT_ACTION_LABELS = {
   "organisation.seat_change_fulfilled": "Basket request settled",
   "organisation.role_set": "Changed a role",
   "organisation.member_removed": "Removed a member",
+  // A29 retired reinstate_organisation_member, and this label deliberately stays.
+  // Historic rows still carry the action, and auditActionLabel falls through to the
+  // raw string for anything it does not know -- so deleting the entry would turn
+  // every one of those rows into "organisation.member_reinstated" on screen. An act
+  // nobody can perform any more is not an act that never happened.
   "organisation.member_reinstated": "Reinstated a member",
   "organisation.invitation_revoked": "Cancelled an invitation",
 };

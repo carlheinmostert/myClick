@@ -15,23 +15,27 @@
 --      raises; accept raises loudly.
 --   G. A non-admin can neither mint nor revoke.
 --   H. Accepting does not silently change an existing member's role.
---   I. REMOVAL IS TERMINAL. Removal stamps 'removed' and strips the admin
---      predicate, and a removed account is refused on ANY token — the one minted
---      before the removal AND one minted after it. No timestamp comparison
---      exists to satisfy, and a refused accept mutates nothing and counts nothing.
---   J. reinstate_organisation_member is the ONLY way back, it is admin-gated, and
---      it does NOT reset joined_at (founder decision D5): joined_at is original
---      tenure, so a readmitted member does not sort as a fresh joiner.
---   K. A removed ADMIN who is reinstated comes back as a plain MEMBER. Removal
---      does not reset role, so reinstatement is what normalises it; re-granting
---      admin is a separate, deliberate set_organisation_role call.
+--   I. REMOVAL DELETES THE RECORD (A29, ADR-0059) and cancels every live
+--      invitation addressed to the address on record — without which a departed
+--      member readmits themselves on a link they already hold. The guarantee is
+--      NOT total and I.2 asserts the gap: a member with no address on record has
+--      nothing to match on and their invitation survives. I.3 asserts the way
+--      back: re-inviting them returns 'invited', not 'previously_removed', and
+--      they rejoin as a fresh member — original tenure is gone with the row.
+--   J. reinstate_organisation_member is RETIRED and always raises, for an admin
+--      and for a stranger alike, and mints nothing.
+--   K. A removed ADMIN's record is DELETED, and re-inviting brings them back as a
+--      plain MEMBER, so a departed admin cannot recover governance by being let
+--      back in; re-granting admin is a separate, deliberate set_organisation_role
+--      call.
 --   L. Both admin reads are gated: a stranger gets zero rows, not an error.
 --   M. The last active admin cannot be demoted or removed.
 --   N. Neither governance write reports success for a write that did not happen:
---      set_organisation_role raises on an account with no membership row and on a
---      REMOVED member, remove_organisation_member raises on a non-member, and
---      neither writes an audit entry for a change that never landed. Re-removing
---      an already-removed member stays a silent no-op and audits nothing.
+--      set_organisation_role raises on an account with no membership row,
+--      remove_organisation_member raises on a non-member, and neither writes an
+--      audit entry for a change that never landed. A29: re-removing somebody
+--      already removed RAISES rather than returning silently, because the row is
+--      gone and that state is indistinguishable from a mistyped account id.
 --   O. Revoking an invitation is audited, the way minting one is.
 --   P. STRUCTURAL: the three governance writers and the accept path take a row
 --      lock before they act. A single-transaction test cannot exhibit write skew
@@ -285,149 +289,168 @@ begin
     perform pg_temp.become(v_staff);
     assert public.is_organisation_admin(v_org), 'H: promotion did not take effect';
 
-    -- I. REMOVAL IS TERMINAL. Both halves are asserted: the token that predates
-    --    the removal AND a token minted after it. There is deliberately no
-    --    timestamp comparison in accept_organisation_invitation to satisfy, and
-    --    there could not be one that works here: now() is transaction_timestamp()
-    --    and is frozen for this whole transaction, so v_token3.created_at is
-    --    bit-identical to v_late's removed_at. That is not a limitation of the
-    --    test — it is why the founder deleted the comparison rather than repairing
-    --    it, and why the rule is instead "removed means removed".
+    -- I. REMOVAL DELETES THE RECORD (founder decision A29, ADR-0059), and it
+    --    cancels every live invitation addressed to the address this Organisation
+    --    had on record for the member. That cancellation is what replaces the old
+    --    terminal-removal refusal: a deleted membership row cannot refuse an accept
+    --    the way a 'removed' one did, so if the link were left live a departed
+    --    member would readmit themselves with no admin act at all.
     --
-    --    BACKDATE v_late's joined_at FIRST, and the reason is the same frozen
-    --    clock. now() is transaction_timestamp() and does not advance inside this
-    --    transaction, so a reinstatement that wrongly wrote joined_at = now()
-    --    would write back the identical value the accept in case C wrote, and case
-    --    J's assertion would pass while the defect shipped. Ageing the row by 90
-    --    days is what makes that assertion mean something: a real membership has a
-    --    joined_at in the past, and this is the only way to express that in a
-    --    single-transaction test. It is a direct table write and it is the only
-    --    one in this file; everything else goes through an RPC.
+    --    THE GUARANTEE IS NOT TOTAL, and I.2 asserts the gap rather than leaving it
+    --    to be discovered. The match is on the RECORDED address; a member who joined
+    --    with none has nothing to match on, and their invitation survives.
+    --
+    --    BACKDATE v_other's joined_at FIRST. now() is transaction_timestamp() and
+    --    does not advance inside this transaction, so a re-join that stamped the
+    --    same value would be indistinguishable from a preserved one. Ageing the row
+    --    by 90 days is what lets I.3 assert the real cost of the delete: original
+    --    tenure is GONE, and a re-invited member sorts as a fresh joiner. It is a
+    --    direct table write and it is the only one in this file; everything else
+    --    goes through an RPC.
+
+    -- I.1 An address ON RECORD: the live invitation to it is cancelled by the removal.
+    --     The invitation is inserted directly because the RPC refuses to mint one for
+    --     an active member -- but the state is genuinely reachable, and the console
+    --     has a note for it: an invitation written before the person joined by some
+    --     other route stays live with used_count = 0 (strandedInvitationNote in
+    --     web/console/views.js).
     perform pg_temp.become(v_admin);
     update public.organisation_membership
        set joined_at = now() - interval '90 days'
-     where organisation_id = v_org and account_id = v_late;
-    select m.joined_at into v_joined0 from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
+     where organisation_id = v_org and account_id = v_other;
+    select m.joined_at, m.contact_email into v_joined0, v_msg
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_other;
+    assert v_msg = 'i-other@test.local',
+        'I: v_other joined on an ADDRESSED invitation and should carry that address, got ' || coalesce(v_msg, '<null>');
 
-    perform public.remove_organisation_member(v_org, v_late);
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'removed', 'I: removal did not stamp removed';
-    perform pg_temp.become(v_late);
-    assert not public.is_organisation_admin(v_org), 'I: removed member still admits';
-
-    -- I.1 The PRE-removal token. v_token2 is still live: reusable, unrevoked,
-    --     unexpired. Liveness is irrelevant; the membership state decides.
-    v_raised := false;
-    begin
-        perform public.accept_organisation_invitation(v_token2);
-    exception when others then v_raised := true;
-    end;
-    assert v_raised, 'I: a removed account self-rejoined on a pre-removal token';
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'removed', 'I: a refused rejoin still mutated the membership row';
-
-    -- I.2 A FRESH token, minted AFTER the removal. This is the case the old
-    --     design let through, and it is now refused too.
-    perform pg_temp.become(v_admin);
-    -- previously_removed addresses cannot be re-invited; insert a live row so
-    -- accept still has a token to refuse on.
     insert into public.organisation_invitation
         (organisation_id, created_by, role, expiry, max_uses, addressee_email)
-    values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'i-late@test.local')
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'i-other@test.local')
     returning id::text into v_token3;
-    perform pg_temp.become(v_late);
+
+    perform public.remove_organisation_member(v_org, v_other);
+
+    select count(*) into v_n from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_other;
+    assert v_n = 0, 'I: removal left a membership row standing; A29 deletes it';
+
+    select i.revoked_at into v_removed from public.organisation_invitation i
+      where i.id = v_token3::uuid;
+    assert v_removed is not null,
+        'I: removal left a live invitation to the removed member''s own address -- they can readmit themselves';
+
+    perform pg_temp.become(v_other);
+    assert not public.is_organisation_admin(v_org), 'I: a removed member still admits';
     v_raised := false;
     begin
         perform public.accept_organisation_invitation(v_token3);
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'I: a removed account rejoined on a POST-removal token';
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'removed', 'I: a refused post-removal rejoin mutated the membership row';
-    select i.used_count into v_used from public.organisation_invitation i where i.id = v_token3::uuid;
-    assert v_used = 0, 'I: a refused accept counted a redemption, used_count = ' || v_used;
+    assert v_raised, 'I: a removed account walked back in on the invitation the removal should have cancelled';
+    select count(*) into v_n from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_other;
+    assert v_n = 0, 'I: a refused accept minted a membership row';
 
-    -- J. reinstate_organisation_member is the ONLY way back, and it is admin-gated.
-    perform pg_temp.become(v_late);
-    v_raised := false;
-    begin
-        perform public.reinstate_organisation_member(v_org, v_late);   -- self-service
-    exception when others then v_raised := true;
-    end;
-    assert v_raised, 'J: a removed account reinstated itself';
-    perform pg_temp.become(v_other);
-    v_raised := false;
-    begin
-        perform public.reinstate_organisation_member(v_org, v_late);   -- a stranger
-    exception when others then v_raised := true;
-    end;
-    assert v_raised, 'J: a stranger reinstated a removed member';
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'removed', 'J: a refused reinstatement still changed the state';
-
+    -- I.2 NO address on record: there is nothing to match, and the invitation
+    --     SURVIVES. This is the gap the console copy names out loud rather than
+    --     implying the guarantee is total. v_late was admitted by a direct insert
+    --     with no contact_email, which is exactly the shape of a member who joined
+    --     before addresses were recorded.
     perform pg_temp.become(v_admin);
-    perform public.reinstate_organisation_member(v_org, v_late);
-    select m.state, m.role, m.removed_at, m.joined_at
-      into v_state, v_role, v_removed, v_joined
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'active', 'J: reinstatement did not reactivate the membership';
-    assert v_role  = 'member', 'J: reinstatement did not restore the member role';
-    assert v_removed is null, 'J: reinstatement left removed_at stamped';
-    -- Founder decision D5: joined_at is ORIGINAL tenure and reinstatement must not
-    -- rewrite it. v_joined0 is the backdated stamp taken in case I, 90 days behind
-    -- this transaction's frozen now(), so a reinstatement carrying
-    -- `joined_at = now()` fails this line loudly instead of silently writing back
-    -- the same value.
-    assert v_joined = v_joined0,
-        'J: reinstatement rewrote joined_at and destroyed the original tenure stamp';
-
-    -- Idempotent, and it never touches a member who is already active. That
-    -- second half matters: the UPDATE is filtered on state = 'removed', so
-    -- reinstating an ACTIVE ADMIN cannot silently demote them.
-    perform public.reinstate_organisation_member(v_org, v_late);
-    select m.state into v_state from public.organisation_membership m
+    select m.contact_email into v_msg from public.organisation_membership m
       where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'active', 'J: a repeat reinstatement disturbed an active membership';
-    perform public.reinstate_organisation_member(v_org, v_admin);
-    select m.state, m.role into v_state, v_role from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_admin;
-    assert v_state = 'active' and v_role = 'admin',
-        'J: reinstating an already-active admin demoted them';
+    assert v_msg is null, 'I: v_late was supposed to have no address on record';
 
-    -- It fails loud on somebody who was never a member, rather than minting one.
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'i-late@test.local')
+    returning id::text into v_dead;
+
+    perform public.remove_organisation_member(v_org, v_late);
+    select count(*) into v_n from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_late;
+    assert v_n = 0, 'I: removal left v_late''s membership row standing';
+    select i.revoked_at into v_removed from public.organisation_invitation i
+      where i.id = v_dead::uuid;
+    assert v_removed is null,
+        'I: the removal cancelled an invitation it cannot have matched -- there was no address on record';
+    perform public.revoke_organisation_invitation(v_dead);   -- tidy up: do not leave a way in
+
+    -- I.3 RE-INVITING IS THE WAY BACK, and the outcome word says so. Under the old
+    --     soft flag this returned previously_removed and pointed at a Reinstate
+    --     button; with the row deleted there is no state left to refuse on.
+    perform pg_temp.become(v_admin);
+    select i.outcome into v_msg
+      from public.invite_organisation_members_by_email(
+          v_org, array['i-other@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i;
+    assert v_msg = 'invited',
+        'I: re-inviting a removed person returned ' || coalesce(v_msg, '<null>') || ' rather than invited';
+    select i.id::text into v_token3 from public.organisation_invitation i
+     where i.organisation_id = v_org and i.addressee_email = 'i-other@test.local'
+       and i.revoked_at is null and i.used_count = 0
+     order by i.created_at desc limit 1;
+
+    perform pg_temp.become(v_other);
+    perform public.accept_organisation_invitation(v_token3);
+    select m.state, m.role, m.joined_at into v_state, v_role, v_joined
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_other;
+    assert v_state = 'active', 'I: a re-invited member did not come back active';
+    assert v_role  = 'member', 'I: a re-invited member did not take the offered role';
+    -- THE COST OF THE DELETE, ASSERTED RATHER THAN GLOSSED. The old design kept
+    -- joined_at as ORIGINAL tenure through a reinstatement (founder decision D5).
+    -- Deleting the row destroys that, and a re-invited member is a fresh joiner.
+    assert v_joined > v_joined0,
+        'I: a re-invited member kept the old tenure stamp -- the row was supposed to be gone';
+
+    -- J. reinstate_organisation_member IS RETIRED (A29) and always raises, for an
+    --    admin and for anybody else alike. It is kept in the schema so a stale
+    --    client gets a sentence rather than "function does not exist", and it must
+    --    still mint nothing.
+    perform pg_temp.become(v_admin);
+    v_raised := false; v_msg := null;
+    begin
+        perform public.reinstate_organisation_member(v_org, v_never);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'J: reinstate_organisation_member did not raise for an admin';
+    assert v_msg like '%we do not want this function%',
+        'J: retirement message missing: ' || coalesce(v_msg, '<null>');
+
+    perform pg_temp.become(v_never);
     v_raised := false;
     begin
         perform public.reinstate_organisation_member(v_org, v_never);
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'J: reinstatement minted a membership for a non-member';
+    assert v_raised, 'J: reinstate_organisation_member did not raise for a non-member';
     select count(*) into v_n from public.organisation_membership m
       where m.organisation_id = v_org and m.account_id = v_never;
-    assert v_n = 0, 'J: reinstatement created a membership row out of nothing';
+    assert v_n = 0, 'J: the retired stub created a membership row out of nothing';
 
-    -- K. A removed ADMIN comes back as a plain MEMBER. Removal deliberately does
-    --    not reset role, so without this the old timestamp design handed a
-    --    departed admin their governance rights back on any later cohort link.
+    -- K. A removed ADMIN's record is DELETED, and re-inviting brings them back as a
+    --    plain MEMBER. Removal still does not reset role -- there is no role left to
+    --    reset -- and the safe default now comes from the invitation's own role
+    --    rather than from a reinstatement verb. So a departed admin cannot recover
+    --    governance by being let back in.
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_staff);
-    select m.state, m.role into v_state, v_role from public.organisation_membership m
+    select count(*) into v_n from public.organisation_membership m
       where m.organisation_id = v_org and m.account_id = v_staff;
-    assert v_state = 'removed', 'K: removal did not stamp the admin removed';
-    assert v_role  = 'admin', 'K: removal reset the role, which reinstatement is supposed to do';
-
-    perform public.reinstate_organisation_member(v_org, v_staff);
-    select m.state, m.role into v_state, v_role from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_staff;
-    assert v_state = 'active', 'K: reinstatement did not reactivate the removed admin';
-    assert v_role  = 'member', 'K: a reinstated admin came back as an admin';
+    assert v_n = 0, 'K: removing an admin left their row standing';
     perform pg_temp.become(v_staff);
-    assert not public.is_organisation_admin(v_org), 'K: a reinstated admin still admits as admin';
+    assert not public.is_organisation_admin(v_org), 'K: a removed admin still admits as admin';
+
+    perform pg_temp.become(v_admin);
+    v_token3 := pg_temp.mint_addressed(v_org, 'i-staff@test.local');
+    perform pg_temp.become(v_staff);
+    perform public.accept_organisation_invitation(v_token3);
+    select m.state, m.role into v_state, v_role from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_staff;
+    assert v_state = 'active', 'K: the re-invited admin did not come back active';
+    assert v_role  = 'member', 'K: a re-invited admin came back as an admin';
+    assert not public.is_organisation_admin(v_org), 'K: a re-invited admin still admits as admin';
 
     -- Re-granting admin is a separate, deliberate act, and it works.
     perform pg_temp.become(v_admin);
@@ -478,7 +501,7 @@ begin
     assert v_raised, 'M: the last active admin was removed';
 
     -- N. No governance write reports success for a write that did not happen.
-    --    v_never has an account but has never joined this organisation (v_other joined in H).
+    --    v_never has an account but has never joined this organisation.
     perform pg_temp.become(v_admin);
     select count(*) into v_audit from public.audit_log a
      where a.action in ('organisation.role_set', 'organisation.member_removed')
@@ -501,32 +524,39 @@ begin
     end;
     assert v_raised, 'N: remove_organisation_member succeeded against a non-member';
 
-    --    A REMOVED member cannot be handed a role either: state='removed' with
-    --    role='admin' is the combination remove_organisation_member's comment
-    --    declares unreachable, and list_organisation_members would render it.
-    perform public.remove_organisation_member(v_org, v_late);
+    --    ONE genuine removal, and then the SECOND PRESS RAISES (A29). Under the soft
+    --    flag a re-removal was a silent no-op; with the row deleted, "already removed"
+    --    and "that id was never here" are the same state, and the honest answer to
+    --    both is that this call changed nothing. Reporting success would let a
+    --    mistyped account id record a removal that never happened, with a
+    --    corroborating audit entry.
+    perform public.remove_organisation_member(v_org, v_other);
+    select count(*) into v_n from public.organisation_membership m
+      where m.organisation_id = v_org and m.account_id = v_other;
+    assert v_n = 0, 'N: the genuine removal did not delete the row';
+
     v_raised := false;
     begin
-        perform public.set_organisation_role(v_org, v_late, 'admin'::public.organisation_role);
+        perform public.remove_organisation_member(v_org, v_other);
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'N: set_organisation_role stamped a role onto a REMOVED row';
-    select m.role into v_role from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_role = 'member', 'N: the refused role-set still wrote role, got ' || v_role;
+    assert v_raised, 'N: a SECOND removal of the same person reported success';
 
-    --    Re-removing an already-removed member stays a silent no-op.
-    perform public.remove_organisation_member(v_org, v_late);
-    select m.state into v_state from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_late;
-    assert v_state = 'removed', 'N: the idempotent re-removal disturbed the row';
+    --    And no role can be stamped onto somebody whose row is gone.
+    v_raised := false;
+    begin
+        perform public.set_organisation_role(v_org, v_other, 'admin'::public.organisation_role);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'N: set_organisation_role succeeded against a deleted membership';
 
     --    Exactly ONE new audit row across all five calls above: the single genuine
-    --    removal. The three raising calls contribute nothing because plpgsql's
-    --    BEGIN/EXCEPTION is a savepoint and rolls their writes back — so the row
-    --    that actually pins the defect down is the IDEMPOTENT RE-REMOVAL, which
-    --    returns success and must still audit nothing. That is the case an
-    --    unconditional _audit_append gets wrong, and it commits.
+    --    removal. The four raising calls contribute nothing because plpgsql's
+    --    BEGIN/EXCEPTION is a savepoint and rolls their writes back. Under the old
+    --    soft flag the row that pinned the defect down was the IDEMPOTENT
+    --    re-removal, which returned success and had to audit nothing; A29 replaces
+    --    that with a raise, and this count is what proves the raise happens BEFORE
+    --    the audit rather than after it.
     select count(*) - v_audit into v_n from public.audit_log a
      where a.action in ('organisation.role_set', 'organisation.member_removed')
        and a.target_id = v_org;
@@ -543,9 +573,11 @@ begin
     assert pg_get_functiondef(to_regprocedure('public.remove_organisation_member(uuid, uuid)'))
              like '%for update%',
         'P: remove_organisation_member does not lock the organisation row before counting admins';
+    -- A29 retired reinstate_organisation_member, so it takes no lock and must not:
+    -- an always-raise stub that opened a transaction would be a lock nobody needs.
     assert pg_get_functiondef(to_regprocedure('public.reinstate_organisation_member(uuid, uuid)'))
-             like '%for update%',
-        'P: reinstate_organisation_member does not lock the organisation row';
+             not like '%for update%',
+        'P: the retired reinstate stub still locks the organisation row';
     assert pg_get_functiondef(to_regprocedure('public.accept_organisation_invitation(text)'))
              like '%for update%',
         'P: accept_organisation_invitation redeems an unlocked invitation snapshot';

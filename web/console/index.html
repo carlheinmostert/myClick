@@ -120,7 +120,11 @@
           <div id="members-notice"></div>
           <div id="members-region">
             <table>
-              <thead><tr><th>Member</th><th>Standing</th><th>Licence</th><th>Their Flow</th><th>Role</th><th>Change</th></tr></thead>
+              <!-- A30: one row of text per licence. Standing became Status and got a
+                   short vocabulary; Comment is new and holds the notes that used to
+                   hang under the address; Their Flow is gone as a column of its own,
+                   because the bar now renders under the control in Licence. -->
+              <thead><tr><th>Member</th><th>Status</th><th>Comment</th><th>Licence</th><th>Role</th><th>Change</th></tr></thead>
               <tbody id="member-rows"></tbody>
             </table>
           </div>

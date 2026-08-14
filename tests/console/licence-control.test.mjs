@@ -10,7 +10,15 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { licenceControl, licenceAvailability, renderMemberRows } from "../../web/console/views.js";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+  licenceControl,
+  licenceWords,
+  licenceAvailability,
+  heldSeatNote,
+  renderMemberRows,
+} from "../../web/console/views.js";
 import {
   MEMBER,
   PHOTOGRAPHER,
@@ -45,19 +53,32 @@ const NO_PHOTOGRAPHER = dashWith({ photoOwned: 3, photoAssigned: 3, streamOwned:
 const NO_STREAMING = dashWith({ photoOwned: 8, photoAssigned: 3, streamOwned: 12, streamAssigned: 12 });
 const NEITHER = dashWith({ photoOwned: 3, photoAssigned: 3, streamOwned: 12, streamAssigned: 12 });
 
-// Whether a given option carries `disabled`, read out of the rendered markup.
+// A33: THE CONTROL IS THREE RADIO INPUTS, NOT A <select>. Arrow-key navigation, the
+// roving tab stop and every assistive-technology behaviour come with the input, and
+// `disabled` on an input means exactly what `disabled` on an <option> meant -- so
+// these two readers changed shape and nothing else did. Every case below is the case
+// it always was: which options can be chosen, and which one is showing.
 function optionDisabled(html, value) {
-  const pattern = new RegExp(`<option value="${value}"[^>]*>`, "i");
+  const pattern = new RegExp(`<input type="radio"[^>]*value="${value}"[^>]*>`, "i");
   const match = html.match(pattern);
-  assert.ok(match, `no option with value="${value}" in:\n${html}`);
+  assert.ok(match, `no radio with value="${value}" in:\n${html}`);
   return / disabled/.test(match[0]);
 }
 
 function optionSelected(html, value) {
-  const match = html.match(new RegExp(`<option value="${value}"[^>]*>`, "i"));
-  assert.ok(match, `no option with value="${value}"`);
-  return / selected/.test(match[0]);
+  const match = html.match(
+    new RegExp(`<input type="radio"[^>]*value="${value}"[^>]*>`, "i"),
+  );
+  assert.ok(match, `no radio with value="${value}"`);
+  return / checked/.test(match[0]);
 }
+
+// The sentences that used to hang under the control and now live in its hint. They
+// are asserted through licenceWords rather than through the rendered hint, because
+// the hint escapes what it is handed and an apostrophe is &#39; by the time it
+// reaches a browser -- a regex looking for "this month's" would fail for a reason
+// that has nothing to do with what the row says.
+const said = (row, dash) => licenceWords(row, dash).join(" | ");
 
 // ---------------------------------------------------------------------------
 // The spare counts themselves
@@ -108,7 +129,7 @@ test("held seats can exhaust a type ON THEIR OWN, with nothing assigned to anybo
   const html = licenceControl(MEMBER, allHeld);
   assert.equal(optionDisabled(html, "photographer"), true, "a held seat was offered to somebody else");
   assert.equal(optionDisabled(html, "streaming"), true);
-  assert.match(html, /Photographer - none spare/);
+  assert.match(said(MEMBER, allHeld), /Photographer cannot be chosen: no seat of that kind is spare/);
 });
 
 test("assigned plus held over owned is still floored at zero, never negative", () => {
@@ -194,7 +215,7 @@ test("a photographer row can choose Streaming when streaming is spare (downgrade
 test("a photographer row still greys Streaming only when no streaming seat is spare", () => {
   const html = licenceControl(PHOTOGRAPHER, NO_STREAMING);
   assert.equal(optionDisabled(html, "streaming"), true);
-  assert.match(html, /Streaming - none spare/);
+  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /Streaming cannot be chosen/);
 });
 
 test("a member holding a streaming seat keeps streaming selectable when streaming is exhausted", () => {
@@ -211,7 +232,23 @@ test("a member with no seat has None selected, so the control opens on the truth
 });
 
 test("an unavailable option says WHY it cannot be chosen, rather than just going grey", () => {
-  assert.match(licenceControl(MEMBER, NO_PHOTOGRAPHER), /Photographer - none spare/);
+  // Twice, because grey alone is not a reason and a hover-only reason is no reason
+  // on a phone: the input's OWN aria-label carries it, which is what assistive
+  // technology reads out, and the cell's hint carries it in words that answer to tap.
+  assert.match(
+    licenceControl(MEMBER, NO_PHOTOGRAPHER),
+    /aria-label="Photographer for [^"]*no seat is spare"/,
+  );
+  assert.match(
+    said(MEMBER, NO_PHOTOGRAPHER),
+    /Photographer cannot be chosen: no seat of that kind is spare/,
+  );
+});
+
+test("an option that CAN be chosen is not accused of having no seat", () => {
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  assert.ok(!/no seat is spare/.test(html), "a live option was labelled unavailable");
+  assert.ok(!/cannot be chosen/.test(said(MEMBER, BOTH_SPARE)));
 });
 
 // ---------------------------------------------------------------------------
@@ -219,22 +256,44 @@ test("an unavailable option says WHY it cannot be chosen, rather than just going
 // ---------------------------------------------------------------------------
 
 test("an invited row keeps the HELD framing even when the dashboard could not be read", () => {
-  // Without it the row shows a bare "Photographer" with no control and no context,
-  // which reads as a live seat -- the one thing this row must never imply about
-  // somebody who has not arrived.
-  const html = licenceControl(HELD_INVITATION, null);
-  assert.match(html, /<select[^>]* disabled/);
-  assert.match(html, /Photographer seat held for them/);
+  // Without it the row shows a filled Photographer mark with no context, which reads
+  // as a live seat -- the one thing this row must never imply about somebody who has
+  // not arrived.
+  assert.match(said(HELD_INVITATION, null), /Photographer seat held for them/);
+  assert.equal(optionSelected(licenceControl(HELD_INVITATION, null), "photographer"), true);
 });
 
-test("with the dashboard unread, the control is disabled outright rather than guessing", () => {
-  // A control that might silently promise a seat that does not exist is worse than
-  // no control. This is the one place the console refuses to offer a choice.
+test("with the dashboard unread, NOTHING IS WIRED UP -- but the control is not dead either", () => {
+  // A control that might silently promise a seat that does not exist must not write.
+  // A control that is dead and silent teaches an administrator that the console is
+  // broken. So the radios stay, they carry no write wiring at all, and every one of
+  // them carries the sentence main.js flashes under the cell when it is pressed.
   const html = licenceControl(PHOTOGRAPHER, null);
-  assert.match(html, /<select[^>]* disabled/);
-  assert.ok(!html.includes(`data-act="licence"`), "a disabled control must not still be wired up");
-  assert.match(html, /could not read your seat totals/);
-  assert.ok(html.includes("Photographer"), "it still shows what they actually hold");
+  assert.ok(!html.includes(`data-act="licence"`), "a blocked control was still wired up");
+  assert.ok(!html.includes(`data-act="invitation-licence"`));
+  assert.match(html, /<input type="radio"[^>]*data-blocked="[^"]*could not read your seat totals/);
+  assert.equal(optionSelected(html, "photographer"), true, "it still shows what they hold");
+  assert.equal(
+    optionDisabled(html, "streaming"),
+    false,
+    "an option was greyed on a read that could not tell whether it was spare",
+  );
+});
+
+test("and the reason is a FAULT WORD in Status, not a hint on its own", () => {
+  // A hint may hold an explanation. It may never hold the only notice that something
+  // is wrong: with the sentence in a hint and nothing else, a table whose licence
+  // column cannot be used looks exactly like a table whose licence column works.
+  const html = renderMemberRows([MEMBER], null, { canAdmin: true, dash: null });
+  assert.match(html, /<td class="status">Active - seats unknown/);
+  assert.match(said(MEMBER, null), /could not read your seat totals/);
+});
+
+test("a row that could never take a seat is not marked seats unknown", () => {
+  // Nothing was going to be written on it either way, so the word would be noise on
+  // the one row where the licence column is not a control at all.
+  const html = renderMemberRows([CANCELLED_INVITATION], null, { canAdmin: true, dash: null });
+  assert.ok(!/seats unknown/.test(html));
 });
 
 // ---------------------------------------------------------------------------
@@ -253,7 +312,7 @@ test("with the dashboard unread, the control is disabled outright rather than gu
 
 test("AN INVITED ROW GETS THE FULL CONTROL, so forty staff are allocated in one sitting", () => {
   const html = licenceControl(INVITATION, BOTH_SPARE);
-  assert.match(html, /<select class="licence"/);
+  assert.match(html, /<span class="licence" role="radiogroup"/);
   assert.ok(html.includes(`data-act="invitation-licence"`), "the invited row is not wired up");
   assert.equal(optionDisabled(html, ""), false);
   assert.equal(optionDisabled(html, "streaming"), false);
@@ -272,36 +331,37 @@ test("the invited row's write names the INVITATION, because there is no account 
 test("with nothing held yet, the invited row says so rather than leaving the cell bare", () => {
   const html = licenceControl(INVITATION, BOTH_SPARE);
   assert.equal(optionSelected(html, ""), true);
-  assert.match(html, /No seat held for them yet/);
+  assert.match(said(INVITATION, BOTH_SPARE), /No seat held for them yet/);
 });
 
 test("A HELD SEAT READS AS HELD, NAMES ITS TYPE, AND SAYS WHEN IT GOES LIVE", () => {
   const html = licenceControl(HELD_INVITATION, BOTH_SPARE);
   assert.equal(optionSelected(html, "photographer"), true, "the held product is not selected");
-  assert.match(html, /Photographer seat held for them/);
+  const words = said(HELD_INVITATION, BOTH_SPARE);
+  assert.match(words, /Photographer seat held for them/);
   // The reservation consumes from the pool the moment it is made. An admin
   // allocating forty seats is entitled to know they are spent, not pencilled in.
-  assert.match(html, /out of the pool already/);
+  assert.match(words, /out of the pool already/);
   // ADR-0055 section 2.3 as CORRECTED 2026-08-12: the 200 GB belongs to the SEAT for
   // a calendar month, not to whoever holds it, so this row promises the seat's rule
   // and the arrival's SHARE of it rather than a fresh 200 GB. It used to read "their
   // own 200 GB of Flow starts when they arrive", which is false of a seat already
   // spent by a departed colleague and then reserved -- measured at 200.00 GB granted
   // and 0.00 GB remaining. This is also what explains the empty Flow cell on the row.
-  assert.match(html, /The seat carries 200 GB of Flow a month/);
-  assert.match(html, /what is left of this month's when they arrive/);
+  assert.match(words, /The seat carries 200 GB of Flow a month/);
+  assert.match(heldSeatNote("photographer"), /what is left of this month's when they arrive/);
   assert.ok(
-    !/their own 200 GB of Flow starts when they arrive/i.test(html),
+    !/their own 200 GB of Flow starts when they arrive/i.test(words),
     "the held-seat row still promises the arrival a fresh 200 GB of their own",
   );
 });
 
 test("a held STREAMING seat says it goes live on arrival, and claims no Flow bundle", () => {
   const streaming = { ...HELD_INVITATION, licence_product: "streaming" };
-  const html = licenceControl(streaming, BOTH_SPARE);
-  assert.match(html, /Streaming seat held for them/);
-  assert.match(html, /goes live when they arrive/);
-  assert.ok(!/200 GB/.test(html), "a streaming seat was credited with a Flow bundle");
+  const words = said(streaming, BOTH_SPARE);
+  assert.match(words, /Streaming seat held for them/);
+  assert.match(words, /goes live when they arrive/);
+  assert.ok(!/200 GB/.test(words), "a streaming seat was credited with a Flow bundle");
 });
 
 test("the held product stays selectable even when that type is exhausted", () => {
@@ -319,9 +379,14 @@ test("A DEAD INVITATION GETS NO CONTROL, because the write would always refuse i
   // and as a removed member -- if it cannot be chosen, it is not offered.
   for (const status of ["invitation_cancelled", "invitation_expired"]) {
     const html = licenceControl({ ...INVITATION, member_status: status }, BOTH_SPARE);
-    assert.ok(!html.includes("<select"), `${status} was offered a live control`);
+    assert.ok(!html.includes("<input"), `${status} was offered a live control`);
     assert.ok(!html.includes("data-act="), `${status} was wired up`);
-    assert.match(html, /no longer live/);
+    assert.ok(!html.includes("data-blocked="), `${status} was offered a blocked control`);
+    // The word in the cell is short, because on a dead row it is a state nobody
+    // acts on and the sentence wrapped this column to two lines. The sentence
+    // itself is unchanged and is on the row, in the hint beside it.
+    assert.match(html, /<span class="muted">None<\/span>/);
+    assert.match(said({ ...INVITATION, member_status: status }, BOTH_SPARE), /no longer live/);
   }
 });
 
@@ -340,16 +405,25 @@ test("a hostile invitation id cannot break out of the invited row's attributes",
   assert.ok(html.includes("&quot;"));
 });
 
-test("a REMOVED member gets no control either, because the write would always refuse them", () => {
+test("a non-ACTIVE member gets no control either, because the write would always refuse them", () => {
   // set_organisation_member_licence requires an ACTIVE membership and raises for
   // anybody else. Offering the menu here would be offering a refusal -- the same
   // failure as leaving an exhausted seat type selectable, on the one row where the
   // reason is not about seats at all.
+  //
+  // A29 made this arm residue rather than a live state: removal deletes the
+  // membership row, so no such row reaches the console from the server any more. The
+  // arm stays, and so does this test, because the guard is what stops residue being
+  // handed a control the server would refuse -- and the copy no longer points at a
+  // Reinstate button that does not exist.
   const removed = { ...MEMBER, member_status: "removed", removed_at: "2026-07-20T00:00:00Z" };
   const html = licenceControl(removed, BOTH_SPARE);
-  assert.ok(!html.includes("<select"));
+  assert.ok(!html.includes("<input"));
   assert.ok(!html.includes("data-act="));
-  assert.match(html, /None - reinstate them first/);
+  const words = said(removed, BOTH_SPARE);
+  assert.match(words, /None - this person is no longer a member/);
+  assert.ok(!/reinstat/i.test(words), "the copy still points at a Reinstate control");
+  assert.ok(!/reinstat/i.test(html));
 });
 
 test("the whole Members table offers a licence control only on rows that can take one", () => {
@@ -363,14 +437,15 @@ test("the whole Members table offers a licence control only on rows that can tak
   ];
   const html = renderMemberRows(rows, null, { canAdmin: true, dash: BOTH_SPARE });
   assert.equal(
-    (html.match(/<select class="licence"/g) ?? []).length,
+    (html.match(/<span class="licence" role="radiogroup"/g) ?? []).length,
     3,
     "a licence control appeared on a row the database would refuse, or is missing " +
       "from one it would accept",
   );
-  // And each kind is wired to the write that can actually act on it.
-  assert.equal((html.match(/data-act="invitation-licence"/g) ?? []).length, 2);
-  assert.equal((html.match(/data-act="licence"/g) ?? []).length, 1);
+  // And each kind is wired to the write that can actually act on it -- three times
+  // each, because the wiring is on the radios and there are three of them.
+  assert.equal((html.match(/data-act="invitation-licence"/g) ?? []).length, 6);
+  assert.equal((html.match(/data-act="licence"/g) ?? []).length, 3);
 });
 
 // ---------------------------------------------------------------------------
@@ -388,12 +463,38 @@ test("a hostile account id cannot break out of the control's attributes or its l
   assert.ok(html.includes("&quot;"));
 });
 
-test("the control carries a label, because a bare select in a table row names nothing", () => {
-  assert.match(licenceControl(MEMBER, BOTH_SPARE), /aria-label="Licence for [^"]+"/);
+test("the group carries a label, because a bare panel in a table row names nothing", () => {
+  assert.match(licenceControl(MEMBER, BOTH_SPARE), /role="radiogroup" aria-label="Licence for [^"]+"/);
+});
+
+test("the three radios of one row are ONE group, so arrow keys stay on the row", () => {
+  // Radios sharing a name are one roving tab stop and one arrow-key cycle. Sharing a
+  // name ACROSS rows would make the whole table one group, and choosing a licence for
+  // one person would silently unset another's.
+  const html = renderMemberRows([MEMBER, { ...MEMBER, account_id: "acc-2" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.equal((html.match(/name="licence-acc-1"/g) ?? []).length, 3);
+  assert.equal((html.match(/name="licence-acc-2"/g) ?? []).length, 3);
+});
+
+test("the chosen licence is FILLED, and blue is left to mean the thing you press", () => {
+  // The licence somebody holds is data. A blue mark on every row would make eleven
+  // settled facts look like eleven pending actions.
+  const css = readFileSync(
+    fileURLToPath(new URL("../../web/console/console.css", import.meta.url)),
+    "utf8",
+  );
+  assert.match(css, /\.licence input:checked \+ \.cell \{[^}]*background: var\(--fill\)/);
+  assert.ok(
+    !/\.licence input:checked \+ \.cell \{[^}]*background: var\(--accent\)/.test(css),
+    "the selected licence is painted in the colour this console reserves for actions",
+  );
 });
 
 test("a plain member sees the licence as a word, not as a control they cannot use", () => {
   const html = renderMemberRows([PHOTOGRAPHER], null, { canAdmin: false, dash: DASH });
-  assert.ok(!html.includes("<select"));
+  assert.ok(!html.includes("<input"));
   assert.ok(html.includes("Photographer"));
 });

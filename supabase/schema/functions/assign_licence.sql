@@ -31,7 +31,8 @@
 --      decision D8, 2026-07-28). An organisation seat only ever reaches somebody
 --      the organisation has actually admitted, which is what makes D1's removal
 --      sweep an invariant rather than a one-shot: a removed member cannot be
---      re-seated until an admin reinstates them by name. THE PERSONAL ARM IS
+--      re-seated until an admin invites them back in by name (A29: removal deletes
+--      the membership row, so "back in" is an ordinary invitation). THE PERSONAL ARM IS
 --      UNTOUCHED — a personally-owned or free_personal seat has organisation_id
 --      null, so this branch cannot fire and that path behaves exactly as before.
 --
@@ -164,7 +165,7 @@ begin
                         where m.organisation_id = v_org
                           and m.account_id = p_assignee_account_id
                           and m.state = 'active') then
-            raise exception 'assign_licence: account % is not an active member of organisation %; invite or reinstate them first',
+            raise exception 'assign_licence: account % is not an active member of organisation %; invite them first',
                 p_assignee_account_id, v_org
                 using errcode = 'insufficient_privilege';
         end if;

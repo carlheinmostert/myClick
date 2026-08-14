@@ -18,10 +18,10 @@ Playwright-core automation for the Organisation console, fenced under `tests/por
 Cases under `cases/`:
 
 - **signin-overview** — test-door sign-in, open the test Organisation, assert three cards (Licenses / Members / Audit log), no cohort UI, dashboard RPC returns one row.
-- **invite-mint-revoke** — Members → Invite modal → mint bare address → standing awaiting email verification → cancel → DB `invitation_cancelled`.
-- **licence-allocate-return** — allocate Photographer to self and take it back (skips loud with `SKIP_NO_SEATS` until the test org has spare seats).
+- **invite-mint-revoke** — Members → Invite modal → mint bare address → status `Invited` (A32 shortened the vocabulary; the date moved into Comment) → cancel → DB `invitation_cancelled`.
+- **licence-allocate-return** — allocate Photographer to self and take it back. Skips loud on either of the two staging conditions it cannot fix: `SKIP_NO_SEATS` until the test org has spare seats, and `SKIP_HELD_ELSEWHERE` when the account already holds a photographer seat in ANOTHER Organisation — `assign_licence` refuses a second one whoever is paying for it, and `reset_test_organisation` only clears seats in the test Organisation. The skip names the Organisation and the product; take the seat back by hand and re-run.
 
-Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite standing).
+Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite status) and the A30 Members table (one row of text per licence: six columns, short status words, the licence column a three-state radio panel rather than a menu).
 
 ## 2. Auth
 
@@ -83,4 +83,4 @@ No production deploy from this workflow. Add new cases under `tests/portal/cases
 1. Add `cases/<name>.mjs` exporting `{ name, run }`.
 2. Register it in `run.mjs` `CASES`.
 3. Reset at the start of `run` via `ensureOrg` (already resets).
-4. Assert screen and at least one RPC/DB fact. Fail loud; no silent skip except the documented `SKIP_NO_SEATS` seat-mint gap.
+4. Assert screen and at least one RPC/DB fact. Fail loud; no silent skip. A case may skip ONLY on a staging condition it cannot fix and must not paper over, by throwing a message carrying a `SKIP_<REASON>` marker that says what an operator has to do — `run.mjs` matches any of them. There are two today: `SKIP_NO_SEATS` and `SKIP_HELD_ELSEWHERE`.

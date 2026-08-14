@@ -44,7 +44,6 @@ test("a SUCCESSFUL void write resolves, because PostgREST answers void with an e
   const api = makeApi(fakeClient(VOID_SUCCESS));
   await api.setOrganisationMemberLicence("org-1", "acc-1", "photographer");
   await api.removeOrganisationMember("org-1", "acc-1");
-  await api.reinstateOrganisationMember("org-1", "acc-1");
   await api.setOrganisationRole("org-1", "acc-1", "admin");
   await api.revokeOrganisationInvitation("tok-1");
   await api.withdrawOrganisationSeatChangeRequest("req-1");
@@ -337,12 +336,11 @@ test("removeOrganisationMember names p_organisation_id and p_account_id", async 
   ]);
 });
 
-test("reinstateOrganisationMember names p_organisation_id and p_account_id", async () => {
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).reinstateOrganisationMember("org-1", "acc-2");
-  assert.deepEqual(client.calls, [
-    { name: "reinstate_organisation_member", args: { p_organisation_id: "org-1", p_account_id: "acc-2" } },
-  ]);
+test("there is NO reinstateOrganisationMember binding any more (A29)", () => {
+  // reinstate_organisation_member is a retired always-raise stub server-side. A
+  // binding left in place would be a call whose only possible outcome is a raise,
+  // and it is the shape a later reader restores a control from.
+  assert.equal(makeApi(fakeClient(VOID_SUCCESS)).reinstateOrganisationMember, undefined);
 });
 
 test("setOrganisationRole names p_organisation_id, p_account_id and p_role", async () => {

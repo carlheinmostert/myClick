@@ -8,9 +8,15 @@
 -- SEATS AND PEOPLE ARE ONE TABLE NOW. There is no seat-versus-person split at the
 -- UI level any more: a member is identified by their ADDRESS, and a seat stops
 -- being a row and becomes a COLUMN on the row that holds it. This function is what
--- makes that possible in one round trip — active members, removed members, and live
--- or dead addressed invitations, as one ordered list, each carrying its licence and
--- (for a photographer) its own Flow position.
+-- makes that possible in one round trip — active members and live or dead addressed
+-- invitations, as one ordered list, each carrying its licence and (for a
+-- photographer) its own Flow position.
+--
+-- A29 (2026-08-14) — THERE ARE NO REMOVED ROWS TO LIST. Removal deletes the
+-- membership row (ADR-0059), so a removed person leaves this table entirely rather
+-- than sitting on it forever behind a Reinstate button. The 'removed' arm of the
+-- status CASE is vestigial, kept because the enum still carries the value; migration
+-- 0128 deleted the last rows that could reach it.
 --
 -- WHY IT IS A NEW FUNCTION AND NOT A WIDENING OF list_organisation_members. Changing
 -- a return type needs a drop and a create, and 0112's header spends a page on why
@@ -40,7 +46,12 @@
 --   invitation_expired   ... expiry < now()
 --   invitation_cancelled ... revoked_at is not null
 --   active               organisation_membership.state = 'active'
---   removed              organisation_membership.state = 'removed'
+--   removed              organisation_membership.state = 'removed'. VESTIGIAL since
+--                        A29 — removal deletes the row, so nothing produces this any
+--                        more. It stays in the vocabulary because the enum still
+--                        carries the value and a status CASE must be total, and
+--                        because dropping a word from a CLOSED vocabulary is a
+--                        breaking change to every reader of it.
 --
 -- A REDEEMED ADDRESSED INVITATION IS NOT RETURNED AT ALL. used_count > 0 means the
 -- person is now a member, and they are already on this list as a member row. Showing
@@ -239,6 +250,10 @@ as $$
                    else 'none_recorded'
                end                                               as address_status,
                m.role,
+               -- A29: no writer produces 'removed' any more (removal deletes the
+               -- row). The CASE stays total against the enum rather than assuming
+               -- 'active', because a status word inferred from an assumption is how a
+               -- closed vocabulary starts lying.
                case when m.state = 'removed' then 'removed' else 'active' end as member_status,
                m.joined_at,
                m.removed_at,
@@ -378,7 +393,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, and A29 made ''removed'' vestigial — removal deletes the membership row, so a removed person leaves this table rather than sitting on it behind a Reinstate button, and the word survives only because the enum does. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;
