@@ -254,18 +254,26 @@ test("a MISSING standing says so rather than leaving the cell blank", () => {
   assert.equal(memberStatusLabel({}), "No standing recorded");
 });
 
-test("a REMOVED member is shown, not hidden, because reinstatement is only reachable from here", () => {
+test("there is NO Reinstate control anywhere (A29)", () => {
+  // Removal DELETES the membership row, so a removed person is not on this list at
+  // all and there is nothing to reinstate. The server-side function is a retired
+  // always-raise stub, so a button still wired to it would be a control whose only
+  // outcome is a raise. Asserted against a row the list can no longer produce,
+  // because that is the row the deleted branch used to render.
   const html = renderMemberRows(
     [{ ...MEMBER, member_status: "removed", removed_at: "2026-07-20T00:00:00Z" }],
     null,
     { canAdmin: true, dash: DASH },
   );
-  assert.ok(html.includes("Removed 2026-07-20"));
-  assert.ok(html.includes(`data-act="reinstate"`));
-  assert.ok(!html.includes(`data-act="remove"`), "a removed member cannot be removed again");
+  assert.ok(!html.includes(`data-act="reinstate"`));
+  assert.ok(!/Reinstate/.test(html));
 });
 
-test("a REMOVED member still reads as their address, so an admin can tell who left", () => {
+test("a residual REMOVED row still reads as their address rather than a bare id", () => {
+  // list_organisation_member_rows cannot produce this row any more (A29 deletes the
+  // membership), but the renderer must not fall apart if one ever arrives: an admin
+  // looking at residue needs to know WHO it is, and a UUID beside "No address on
+  // record" would be a lie about a row that has one.
   const html = renderMemberRows(
     [{ ...MEMBER, member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }],
     null,
@@ -273,6 +281,14 @@ test("a REMOVED member still reads as their address, so an admin can tell who le
   );
   assert.ok(html.includes("parent@greenfield.test"));
   assert.ok(!html.includes("No address on record"));
+});
+
+test("the reinstated AUDIT LABEL survives the retirement, because historic rows still carry it", () => {
+  // auditActionLabel falls through to the raw action string for anything it does not
+  // know, so deleting this entry would turn every historic row into
+  // "organisation.member_reinstated" on screen. An act nobody can perform any more
+  // is not an act that never happened.
+  assert.equal(auditActionLabel("organisation.member_reinstated"), "Reinstated a member");
 });
 
 test("nothing destructive is offered on your own row", () => {
@@ -460,9 +476,11 @@ test("an ORDINARY invitation to somebody who is not a member says nothing about 
 });
 
 test("a REMOVED member's address does not strand a fresh invitation", () => {
-  // Removal frees the seat and the row stays on the table for reinstatement. An
-  // invitation to that address is not holding a seat hostage on their behalf, so
-  // the note would be false.
+  // Removal frees the seat, and since A29 it deletes the row as well -- so this pair
+  // cannot arise from the server any more. The guard stays because the note is
+  // keyed on member_status === "active": an invitation to a departed person's
+  // address is not holding a seat hostage on their behalf, so the note would be
+  // false, and residue must not make it fire.
   const html = renderMemberRows(
     [{ ...STRANDED_MEMBER, member_status: "removed" }, STRANDED_INVITATION],
     null,

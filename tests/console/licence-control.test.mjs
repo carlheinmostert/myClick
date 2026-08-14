@@ -340,16 +340,23 @@ test("a hostile invitation id cannot break out of the invited row's attributes",
   assert.ok(html.includes("&quot;"));
 });
 
-test("a REMOVED member gets no control either, because the write would always refuse them", () => {
+test("a non-ACTIVE member gets no control either, because the write would always refuse them", () => {
   // set_organisation_member_licence requires an ACTIVE membership and raises for
   // anybody else. Offering the menu here would be offering a refusal -- the same
   // failure as leaving an exhausted seat type selectable, on the one row where the
   // reason is not about seats at all.
+  //
+  // A29 made this arm residue rather than a live state: removal deletes the
+  // membership row, so no such row reaches the console from the server any more. The
+  // arm stays, and so does this test, because the guard is what stops residue being
+  // handed a control the server would refuse -- and the copy no longer points at a
+  // Reinstate button that does not exist.
   const removed = { ...MEMBER, member_status: "removed", removed_at: "2026-07-20T00:00:00Z" };
   const html = licenceControl(removed, BOTH_SPARE);
   assert.ok(!html.includes("<select"));
   assert.ok(!html.includes("data-act="));
-  assert.match(html, /None - reinstate them first/);
+  assert.match(html, /None - this person is no longer a member/);
+  assert.ok(!/reinstat/i.test(html), "the copy still points at a Reinstate control");
 });
 
 test("the whole Members table offers a licence control only on rows that can take one", () => {

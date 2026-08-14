@@ -14,7 +14,6 @@ const WRITES = [
   "revokeOrganisationInvitation",
   "acceptOrganisationInvitation",
   "removeOrganisationMember",
-  "reinstateOrganisationMember",
   "setOrganisationRole",
 ];
 
@@ -647,13 +646,62 @@ test("withdrawing a request fires without a confirmation -- it takes nothing awa
 // Members
 // ---------------------------------------------------------------------------
 
-test("removing a member stops, says it is final, and names how many seats return", async () => {
+test("removing a member stops, says the record is DELETED, and names how many seats return", async () => {
   const h = harness();
   await h.actions.removeMember({ ...ORG, accountId: "acc-2", memberLabel: "acc-2", seatsHeld: 3 });
   assert.match(h.confirms[0].title, /Remove acc-2 from Greenfield Preparatory\?/);
   assert.match(h.confirms[0].body, /The 3 seats they hold return to the Organisation\./);
-  assert.match(h.confirms[0].body, /cannot rejoin on any invitation/);
+  // A29: the record goes. The old copy promised "only a reinstatement by an admin
+  // brings them back", which is now false in both halves -- there is no reinstatement
+  // and there is no row left to bring back.
+  assert.match(h.confirms[0].body, /record here is deleted/);
+  assert.match(h.confirms[0].body, /inviting them again/);
+  assert.ok(!/reinstat/i.test(h.confirms[0].body), "the dialog still offers a reinstatement");
   assert.match(h.confirms[0].body, /emailed/);
+});
+
+// A29 -- REMOVAL CANCELS THEIR LIVE INVITATION, AND THE DIALOG SAYS SO. Without that
+// cancellation a departed member readmits themselves on a link they already hold,
+// because a deleted membership row cannot refuse an accept the way a 'removed' one
+// did. The promise is real but not total, and the three tests below are the halves of
+// that: it is stated, its gap is stated, and the gap is never stated on a guess.
+test("the removal dialog says the live invitation to that address is cancelled too", async () => {
+  const h = harness();
+  await h.actions.removeMember({
+    ...ORG,
+    accountId: "a",
+    memberLabel: "a",
+    seatsHeld: 0,
+    addressOnRecord: true,
+  });
+  assert.match(h.confirms[0].body, /Any live invitation to that address is cancelled/);
+  assert.ok(
+    !/cannot find and cancel/i.test(h.confirms[0].body),
+    "the gap sentence appeared for somebody who HAS an address on record",
+  );
+});
+
+test("with NO address on record the dialog names the gap rather than implying the guarantee is total", async () => {
+  const h = harness();
+  await h.actions.removeMember({
+    ...ORG,
+    accountId: "a",
+    memberLabel: "a",
+    seatsHeld: 0,
+    addressOnRecord: false,
+  });
+  assert.match(h.confirms[0].body, /We hold no address for them/);
+  assert.match(h.confirms[0].body, /cannot find and cancel an invitation/);
+});
+
+test("an UNKNOWN address is never reported as absent -- undefined is not false", async () => {
+  // Same discipline as the unknown seat count directly above. main.js passes
+  // undefined when the members list could not be read at all, and a dialog that
+  // turned that into "we hold no address for them" would be asserting a fact it does
+  // not have.
+  const h = harness();
+  await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 });
+  assert.ok(!/We hold no address for them/.test(h.confirms[0].body));
 });
 
 test("the seat sentence is singular for one seat and explicit for none", async () => {
@@ -673,15 +721,13 @@ test("an UNKNOWN seat count is never reported as none -- that would be the most 
   assert.ok(!/hold no seats/.test(h.confirms[0].body));
 });
 
-test("reinstating stops and says they come back as a member and without their seats", async () => {
+test("there is NO reinstateMember action any more (A29)", () => {
+  // Deleted rather than left calling a retired RPC. reinstate_organisation_member is
+  // an always-raise stub server-side, so an action still wired to it would offer a
+  // control whose only outcome is a raise -- and this console's rule is that a write
+  // the server would refuse is never offered.
   const h = harness();
-  await h.actions.reinstateMember({
-    organisationId: "org-1",
-    accountId: "acc-2",
-    memberLabel: "acc-2",
-  });
-  assert.match(h.confirms[0].body, /as a member, not an admin/);
-  assert.match(h.confirms[0].body, /do NOT get their seats back/);
+  assert.equal(h.actions.reinstateMember, undefined);
 });
 
 test("granting admin stops and says it hands over full control, including over the granter", async () => {
@@ -716,7 +762,6 @@ const EVERY_WRITE = [
   (a) => a.requestSeatChange({ ...ORG, targets: TARGETS }),
   (a) => a.withdrawSeatChangeRequest({ requestId: "req-1" }),
   (a) => a.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 }),
-  (a) => a.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" }),
   (a) => a.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" }),
   (a) => a.joinWithCode({ invitationToken: "t" }),
 ];
@@ -959,8 +1004,8 @@ test("no confirmation says 'capturer' or 'school' -- the words are photographer 
   const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 2 });
   await h.actions.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" });
-  await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
   await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: "photographer", to: null });
+  await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: null, to: "photographer" });
   await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
   await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
   assert.ok(h.confirms.length >= 6, "the sweep did not collect every confirmation it names");
@@ -988,7 +1033,6 @@ test("NO confirmation anywhere says buy, purchase or pay", async () => {
 test("every confirmation carries a button label that says what will happen", async () => {
   const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 });
-  await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
   await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
   await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
   for (const spec of h.confirms) {
