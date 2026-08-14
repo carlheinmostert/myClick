@@ -113,19 +113,27 @@ function assertDriven(node, what) {
   assert.equal(node.disabled, false, `${what}: the control was left disabled`);
 }
 
-// A34: THE PANEL COMMITS ON A POINTER PRESS, not on `change` and not on any `click`.
-// Every press below is fired as a click carrying `detail: 1`, which is what a real
-// one carries -- detail is the click COUNT, and it is 0 both on the click a radio
-// synthesises from an arrow key and on any click a script dispatches. Measured in
-// Chromium on the shipped markup: ArrowRight fires keydown, then a PointerEvent
-// click with detail 0 and pointerType "", then change. See the A34 block at the end
-// of this file, which drives these same fakes down both of those paths and asserts
-// silence.
+// A34: A POINTER PRESS ARMS THE COMMIT AND THE `change` AFTER IT PERFORMS ONE, so a
+// press below is fired as the PAIR the browser actually produces -- a click carrying
+// `detail: 1`, then the change. detail is the click COUNT: 1 on a real press, and 0
+// both on the click a radio synthesises from an arrow key and on any click a script
+// dispatches. Measured in Chromium on the shipped markup: ArrowRight fires keydown,
+// then a PointerEvent click with detail 0 and pointerType "", then change -- in that
+// order, which is why the click can arm what the change then spends.
+//
+// THE WRITE IS STILL ISSUED FROM THE CHANGE, and the A34 block at the end of this
+// file says why that matters. See also the portal case, which is where moving it
+// showed up.
 //
 // defaultChecked is the `checked` ATTRIBUTE the renderer emitted, which stays the
 // row's real product however far the dot has been moved. false on every fake here:
 // each of these presses is a DIFFERENT option from the one the row holds, which is
 // the only kind that writes.
+async function press(control) {
+  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await page.fire("admin-region", "change", { target: control });
+}
+
 function licenceOption(accountId, value) {
   const control = trackDisabled({
     dataset: { act: "licence", account: accountId },
@@ -189,7 +197,7 @@ test("ESCAPING A LICENCE CONFIRMATION LEAVES THE ROLE FAILURE ON SCREEN", async 
   page.confirmAnswer = "";
   const before = issued.length;
   const control = licenceOption("acc-1", "");
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await press(control);
   await flush();
 
   assertDriven(control, "the licence panel");
@@ -208,7 +216,7 @@ test("a licence change that is CONFIRMED clears the stale failure, because the r
   // an earlier, unrelated failure standing.
   page.confirmAnswer = "confirm";
   const control = licenceOption("acc-1", "");
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await press(control);
   await flush();
 
   assertDriven(control, "the licence panel");
@@ -238,7 +246,7 @@ test("HOLDING A DIFFERENT SEAT REACHES THE SERVER AS AN INVITATION WRITE", async
   page.confirmAnswer = "confirm";
   const control = invitationOption("inv-held", "streaming");
   const before = args.length;
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await press(control);
   await flush();
 
   assertDriven(control, "the invited row's panel");
@@ -255,7 +263,7 @@ test("and refusing that confirmation sends nothing at all", async () => {
   page.confirmAnswer = "";
   const control = invitationOption("inv-held", "");
   const before = issued.length;
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await press(control);
   await flush();
 
   assertDriven(control, "the invited row's panel");
@@ -349,11 +357,14 @@ test("cancelling a token that is NOT on screen admits it does not know", async (
 // ---------------------------------------------------------------------------
 
 test("AN ARROW KEY MOVES THE DOT AND WRITES NOTHING", async () => {
-  // The exact keystroke that allocated a seat: the dot lands on Streaming and
-  // `change` fires, on a transition that takes no confirmation.
+  // The exact keystroke that allocated a seat, as Chromium actually produces it on
+  // the shipped markup: keydown, then a PointerEvent click with detail 0 (the radio
+  // synthesises one from the arrow), then change. The dot lands on Streaming, which
+  // is the transition that took no confirmation.
   page.confirmAnswer = "confirm";
   const before = issued.length;
   const control = licenceOption("acc-1", "streaming");
+  await page.fire("admin-region", "click", { target: control, detail: 0 });
   await page.fire("admin-region", "change", { target: control });
   await flush();
 
@@ -369,21 +380,37 @@ test("AN ARROW KEY MOVES THE DOT AND WRITES NOTHING", async () => {
   );
 });
 
-test("and the CLICK the arrow key synthesises writes nothing either", async () => {
-  // The trap the first draft of the fix walked into. Moving the trigger from
-  // `change` to `click` does not help by itself: Chromium dispatches a PointerEvent
-  // click as part of a radio's arrow-key activation, measured on the shipped markup
-  // as detail 0 / pointerType "" between the keydown and the change. A real press is
-  // detail 1. So a script-dispatched click -- which also has no detail -- is refused
-  // here for the same reason: nothing but a person may allocate a billed seat.
+test("and a `change` NOBODY PRESSED writes nothing either", async () => {
+  // The flag is armed by a press and spent by the change that press produced, so a
+  // change with no click in front of it -- a script setting `checked`, an extension,
+  // a stray dispatchEvent -- cannot reach the write. Nothing but a person may
+  // allocate a billed seat.
   page.confirmAnswer = "confirm";
   const before = issued.length;
   const control = licenceOption("acc-1", "streaming");
-  await page.fire("admin-region", "click", { target: control, detail: 0 });
+  await page.fire("admin-region", "change", { target: control });
   await flush();
 
-  assert.deepEqual(issued.slice(before), [], "the arrow key's own click reached the server");
+  assert.deepEqual(issued.slice(before), [], "an unpressed change reached the server");
   assert.equal(control.writes, 0);
+});
+
+test("and the arming does not carry over to the NEXT change", async () => {
+  // A press whose change never arrives -- the option pressed was already checked --
+  // must not leave the flag standing for whatever changes next. Otherwise one press
+  // on a settled option would arm an arrow key on the row below it.
+  page.confirmAnswer = "confirm";
+  const settled = licenceOption("acc-1", "");
+  settled.defaultChecked = true;
+  await page.fire("admin-region", "click", { target: settled, detail: 1 });
+
+  const before = issued.length;
+  const other = licenceOption("acc-1", "photographer");
+  await page.fire("admin-region", "change", { target: other });
+  await flush();
+
+  assert.deepEqual(issued.slice(before), [], "a stale arming let an arrow key write");
+  assert.equal(other.writes, 0);
 });
 
 test("ENTER commits what the arrow keys moved to", async () => {
@@ -432,29 +459,25 @@ test("any other key is left to the platform", async () => {
   assert.equal(control.writes, 0);
 });
 
-test("THE COMMIT RUNS AFTER THE PRESS, NOT INSIDE IT", async () => {
-  // A commit can open a modal <dialog>, and opening one from inside the event that
-  // asked for it is the classic way to have it shut again straight away: the rest of
-  // that event is still to come and lands on whatever the dialog just focused. A
-  // radio still has its activation behaviour after the click event -- that is what
-  // fires `change`, measured firing AFTER the click -- and Enter still has its keyup.
-  //
-  // `change` as the old trigger hid this, because change IS the activation
-  // behaviour. Moving the commit onto the press moved it in front of all that, and
-  // tests/portal caught it against a real browser: the confirmation rendered, and
-  // then was not open. So the press schedules and returns, and this is the case that
-  // says so -- the handler must have finished with nothing written.
+test("THE PRESS ARMS AND THE CHANGE WRITES, IN THAT ORDER", async () => {
+  // The write stays where it was always issued from. Opening the confirmation's
+  // modal <dialog> from the click instead put it in front of the rest of the press
+  // -- a radio's activation behaviour, which is what fires `change`, still had to
+  // run -- and tests/portal caught it against a real browser: the confirmation
+  // rendered its sentences and was then not open, and the write behind it was
+  // refused by the server. So the click only decides WHETHER the change may write.
   page.confirmAnswer = "confirm";
   const before = issued.length;
   const control = licenceOption("acc-1", "streaming");
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
 
-  assert.equal(control.writes, 0, "the commit ran inside the press");
+  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  assert.equal(control.writes, 0, "the press itself ran the write path");
   assert.deepEqual(issued.slice(before), [], "the press itself reached the server");
 
+  await page.fire("admin-region", "change", { target: control });
   await flush();
   assertDriven(control, "the licence panel");
-  assert.ok(issued.slice(before).length > 0, "the scheduled commit never ran at all");
+  assert.ok(issued.slice(before).length > 0, "the armed change never wrote at all");
 });
 
 test("PRESSING THE OPTION THIS ROW ALREADY HOLDS WRITES NOTHING", async () => {
@@ -467,7 +490,7 @@ test("PRESSING THE OPTION THIS ROW ALREADY HOLDS WRITES NOTHING", async () => {
   const before = issued.length;
   const control = licenceOption("acc-1", "");
   control.defaultChecked = true;
-  await page.fire("admin-region", "click", { target: control, detail: 1 });
+  await press(control);
   await flush();
 
   assert.deepEqual(issued.slice(before), []);
@@ -518,6 +541,7 @@ test("a blocked press restores the panel in place and says why", async () => {
   };
   target.closest = (s) => (s.includes("data-blocked") ? target : null);
   await page.fire("admin-region", "click", { target, detail: 1 });
+  await page.fire("admin-region", "change", { target });
   await flush();
 
   assert.deepEqual(issued.slice(before), [], "a blocked press reached the server");

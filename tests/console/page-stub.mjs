@@ -208,26 +208,20 @@ export function makeClient({ session = null, rpc }) {
 export const OK = (data) => ({ data, error: null });
 export const BOOM = (message) => ({ data: null, error: { message, code: null } });
 
-// Drain the work main.js kicks off.
-//
-// IT DRAINS TIMERS AS WELL AS THE CHECK PHASE, and it has to. This was forty
-// setImmediate turns on the grounds that "everything in it is promises with no
-// timers", and that stopped being true when the licence panel started SCHEDULING its
-// commit (A34: nothing a press sets off runs inside the press). setTimeout(0) is
-// clamped to a millisecond and the check phase runs many times inside one, so forty
-// setImmediate turns can spin straight past a pending commit -- which does not fail
-// the test that pressed, it lands the write during the NEXT test's drain and fails
-// that one instead, naming an act it never performed. Both phases, every turn.
 // The REAL setTimeout, taken once at load. One case in main-hint-tap.test.mjs
 // replaces globalThis.setTimeout to catch the transient's own timer, and a drain
 // built on the replaced one would never resolve.
 const realSetTimeout = globalThis.setTimeout;
 
+// Drain the work main.js kicks off. Nearly all of it is promises with no timers, so
+// macrotask turns are what it takes -- with a TIMER turn every eighth pass, because
+// the claim "there are no timers in here" is about somebody else's file and a drain
+// that quietly stops draining does not fail the test that needed it. It lands the
+// work in the NEXT test's drain and fails that one instead, naming an act it never
+// performed. Measured exactly once, which was enough.
 export async function flush(turns = 40) {
   for (let i = 0; i < turns; i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
-    // A timer turn every eighth pass rather than every pass: a clamped millisecond
-    // each is 40ms of wall clock per drain otherwise, on a suite that runs hundreds.
     if (i % 8 === 0) await new Promise((resolve) => realSetTimeout(resolve, 0));
   }
 }

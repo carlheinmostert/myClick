@@ -474,12 +474,12 @@ el("admin-region").addEventListener("click", async (event) => {
     mark.setAttribute("aria-expanded", String(!wasOpen));
     return;
   }
-  // THE LICENCE PANEL COMMITS HERE, ON A POINTER PRESS. See "THE LICENCE PANEL
-  // COMMITS ON A PRESS" below for why `change` cannot be the trigger, and
-  // isPointerPress for why `click` alone cannot be either.
+  // A PRESS ON THE LICENCE PANEL ARMS THE COMMIT. It does not perform it -- the
+  // `change` that follows does, which is where the write has always been issued.
+  // See "THE LICENCE PANEL COMMITS ON A PRESS" below.
   const option = licenceOption(event.target);
   if (option) {
-    if (isPointerPress(event)) scheduleCommit(option);
+    licenceArmedBy = isPointerPress(event) ? option : null;
     return;
   }
   const button = event.target.closest("button[data-act]");
@@ -570,8 +570,22 @@ async function copyInviteLink(button) {
 // writes on an arrow key exactly as the `change` handler did. A real mouse press on
 // the same control is detail 1, pointerType "mouse".
 //
-// So a pointer press is `click` with a click COUNT, and the keyboard is handled
-// explicitly below, on keydown. Arrow keys move the dot and write nothing.
+// So a pointer press is `click` with a click COUNT. The press ARMS the commit and
+// the `change` that follows it performs one -- rather than the press performing it
+// -- and that split is not tidiness, it is the second half of the fix.
+//
+// THE WRITE STAYS EXACTLY WHERE IT WAS ISSUED FROM, and it has to. `change` on a
+// radio is fired by its ACTIVATION BEHAVIOUR, which runs after the click event has
+// finished dispatching (measured: click, then change). Issuing the write from the
+// click instead put the confirmation's modal <dialog> in front of the rest of the
+// press, and the Members case in tests/portal caught it against a real browser: the
+// confirmation rendered its sentences and was then not open, and the write that
+// followed was refused by the server. Arming from the click and writing from the
+// change moves WHICH events may write without moving WHEN a write happens, so the
+// arrow key is shut out and the dialog keeps the ordering it always had.
+//
+// The keyboard is handled explicitly below, on keydown, because neither of its two
+// commit keys produces a change at all. Arrow keys move the dot and write nothing.
 //
 // TWO ACTS, ONE HANDLER. A member's row writes through
 // set_organisation_member_licence and names an ACCOUNT; an invited row writes through
@@ -601,62 +615,47 @@ function isPointerPress(event) {
 
 const LICENCE_UNCOMMITTED = "Nothing is written yet. Press Enter or Space to choose this.";
 
-// The dot moved. Nothing is written, and the panel says so -- into the cell's
-// aria-live region, which is the same sentence a screen-reader user hears and a
-// sighted keyboard user reads. Without it, arrowing across the panel would look
-// exactly like a control that does nothing.
-el("admin-region").addEventListener("change", (event) => {
+// WHICH OPTION A PRESS ARMED, or null. It is the option NODE rather than a flag, so
+// a press that produces no change of its own -- pressing the option a row already
+// holds -- cannot leave an arming standing for whatever changes next, on this row or
+// the one below it. Spent by the first change that matches it.
+let licenceArmedBy = null;
+
+// The dot moved. It is a write only if a press armed THIS option.
+//
+// An unarmed one is an arrow key, and the panel says so -- into the cell's aria-live
+// region, which is the same sentence a screen-reader user hears and a sighted
+// keyboard user reads. Without it, arrowing across the panel would look exactly like
+// a control that does nothing.
+el("admin-region").addEventListener("change", async (event) => {
   const option = licenceOption(event.target);
   if (!option) return;
-  if (option.defaultChecked) clearTransient(option.name);
-  else sayTransient(option.name, LICENCE_UNCOMMITTED, { sticky: true });
+  const armed = licenceArmedBy === option;
+  licenceArmedBy = null;
+  if (!armed) {
+    sayTransient(option.name, LICENCE_UNCOMMITTED, { sticky: true });
+    return;
+  }
+  await commitLicence(option);
 });
 
-// THE KEYBOARD'S COMMIT. Enter does nothing at all to a radio outside a <form>, and
-// Space's own activation goes through the same keyboard-synthesised click the arrow
-// key was measured producing -- which isPointerPress refuses, and rightly, because
-// nothing distinguishes it from the arrow's. So both keys are taken here.
+// THE KEYBOARD'S COMMIT, which nothing else can provide. Enter does nothing at all
+// to a radio outside a <form>. Space's activation only re-checks an option the arrow
+// keys have already checked, so it fires no change either -- and its own synthesised
+// click is the same detail-0 shape the arrow key produces, which isPointerPress
+// refuses and could not tell apart anyway.
 //
-// preventDefault stops Space scrolling the page out from under the table, and also
-// cancels the activation behaviour, so there is no synthesised click to arrive
-// afterwards. A double commit is impossible either way: if one did arrive,
-// isPointerPress would refuse it.
-//
-// The dot is already on the option by the time either arrives: the arrow keys put it
-// there, and Tab lands on whichever one the row actually holds (which commitLicence
-// then declines to rewrite). So there is nothing to select here, only to commit.
+// preventDefault stops Space scrolling the page out from under the table. A double
+// commit is impossible: nothing here arms the flag, so any click or change the
+// platform still manages to fire behind us writes nothing.
 const COMMIT_KEYS = new Set(["Enter", " ", "Spacebar"]);
-el("admin-region").addEventListener("keydown", (event) => {
+el("admin-region").addEventListener("keydown", async (event) => {
   if (!COMMIT_KEYS.has(event.key)) return;
   const option = licenceOption(event.target);
   if (!option) return;
   event.preventDefault?.();
-  scheduleCommit(option);
+  await commitLicence(option);
 });
-
-// NOTHING A PRESS SETS OFF RUNS INSIDE THE PRESS.
-//
-// A commit can open a modal <dialog>, and opening one from inside the event that
-// asked for it is the classic way to have it shut again straight away: the rest of
-// that event is still to come, and it lands on whatever the dialog has just focused.
-// A radio still has its activation behaviour to run after the click event finishes
-// dispatching -- that is what fires `input` and `change`, measured firing AFTER the
-// click here -- and Enter still has its keyup.
-//
-// `change` as the trigger hid this, because `change` IS the activation behaviour: by
-// the time it fired, the click was entirely over. Moving the commit onto the press
-// moved it in front of all that, and the Members case in tests/portal caught it --
-// the confirmation rendered and then was not open, which is a dialog that opened and
-// closed with an empty returnValue, read as a refusal. A task boundary puts the old
-// ordering guarantee back without putting the arrow-key write back with it.
-//
-// Nothing awaits the commit: it repaints the regions it touches and reports its own
-// failures into the members notice, exactly as it does when a button starts it.
-function scheduleCommit(option) {
-  setTimeout(() => {
-    void commitLicence(option);
-  }, 0);
-}
 
 async function commitLicence(option) {
   // Pressing the option this row already holds writes nothing. `defaultChecked` is
