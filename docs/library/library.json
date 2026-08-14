@@ -695,7 +695,7 @@
         {
           "file": "docs/adr/0058-addressed-invitations-and-per-photographer-flow.md",
           "title": "ADR 0058 \u2014 Addressed invitations and per-photographer Flow",
-          "desc": "Accepted (2026-08-09); amended 2026-08-13 (A22/A23, A20). An Organisation invitation may name its addressee and then stops being a bearer token. A20: bare addresses are invited; invitation email hangs on the invitation row; standing is awaiting_email_verification; /org-invite + iOS accept. Cohort join links retired (0123). Also per-photographer Flow metering."
+          "desc": "Accepted (2026-08-09); amended 2026-08-13 (A22/A23, A20) and 2026-08-14. An Organisation invitation may name its addressee and then stops being a bearer token. A20: bare addresses are invited; invitation email hangs on the invitation row; standing is awaiting_email_verification; /org-invite + iOS accept. Cohort join links retired (0123). 2026-08-14: the licence control is two Bean Handle toggles, Streaming and Photographer, with no None button - neither pressed is no licence. Also per-photographer Flow metering."
         },
         {
           "file": "docs/adr/0059-removing-an-organisation-member-deletes-the-record.md",
