@@ -3410,6 +3410,11 @@
               "id": "A-T96",
               "text": "Open the loupe on that same clip and play it there. PASS: the marker is just as calm in the loupe as it was on the strip - the two surfaces behave the same. [A92]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T97",
+              "text": "Same clip: drag the scrubber with your finger. PASS: the marker sits exactly on the face while you drag, with no lag behind your finger. Then let it play to the end so it loops back to the start. PASS: at the loop the marker is on the person immediately - it does not slide across the picture from where they finished. [A92]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4287,7 +4292,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "11c79ad4",
+      "tip": "8ac427ff",
       "deviceBuild": null
     }
   ],
