@@ -75,8 +75,9 @@ struct OrganisationInviteView: View {
             if id != nil { Task { await model.load() } }
         }
         .sheet(isPresented: $showSignIn) {
-            SignInView()
-                .environmentObject(session)
+            NavigationStack {
+                SignInView(session: session)
+            }
         }
     }
 
