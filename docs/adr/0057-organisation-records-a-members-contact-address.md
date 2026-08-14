@@ -220,9 +220,7 @@ of people who are not in the Organisation.
 
 `close_account` remains the only eraser **of a surviving row**, and the two now do different jobs:
 removal ends the relationship and takes the record with it; closing the account erases the address
-from every Organisation the person is **still** a member of.
-
-`close_account` is the **only** eraser. It clears the address in every Organisation immediately, in
+from every Organisation the person is **still** a member of. It clears that address immediately, in
 the same transaction that stamps `closed_at`, rather than waiting for the 30-day hard delete — which
 **has never been built**. The cascade is correct (`organisation_membership` → `account` → `auth.users`,
 both `ON DELETE CASCADE`) and nothing triggers it: staging runs five `pg_cron` jobs and none purges
