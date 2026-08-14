@@ -9,6 +9,14 @@
 //
 // This file is NOT named *.test.mjs, so the glob the suite runs with does not try
 // to execute it.
+//
+// A29 — removed_at IS STILL A COLUMN AND IS ALWAYS NULL. Removal now DELETES the
+// membership row, so member_status can no longer come back 'removed' and removed_at
+// can no longer come back stamped. Both stay in these shapes because
+// list_organisation_member_rows still returns them (the schema keeps them as
+// vestigial rather than paying to drop an enum value used in a dozen predicates), and
+// a fixture that dropped a column the server still sends would stop catching a
+// renderer that reads it.
 
 export const MEMBER = {
   row_kind: "member",

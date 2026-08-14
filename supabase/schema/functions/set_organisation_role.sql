@@ -12,18 +12,19 @@
 -- under REPEATABLE READ — Postgres detects write skew only at SERIALIZABLE) two
 -- concurrent calls demoting or removing DIFFERENT admins each see one survivor,
 -- both pass, and the organisation lands on zero active admins. Since
--- is_organisation_admin gates invite, role-set, reinstate and every seat write,
--- that state cannot be recovered through any RPC. Locking the organisation row
--- makes set_organisation_role, remove_organisation_member and
--- reinstate_organisation_member mutually exclusive per organisation; all three
--- take the SAME lock FIRST, so they cannot deadlock against one another.
+-- is_organisation_admin gates invite, role-set and every seat write, that state
+-- cannot be recovered through any RPC. Locking the organisation row makes
+-- set_organisation_role and remove_organisation_member mutually exclusive per
+-- organisation; both take the SAME lock FIRST, so they cannot deadlock against one
+-- another. (A29 retired reinstate_organisation_member, which was the third.)
 --
 -- IT ONLY TOUCHES AN ACTIVE MEMBER, AND IT SAYS SO WHEN IT TOUCHES NOBODY. The
 -- state filter and the row-count check are one fix seen from two sides. Without
--- the filter, granting 'admin' to a REMOVED account writes role = 'admin' onto
--- the removed row — the state='removed'/role='admin' combination that
--- remove_organisation_member's comment declares unreachable and that
--- list_organisation_members hands straight to the portal. Without the row-count
+-- the filter, granting 'admin' to an account carrying a vestigial 'removed' row
+-- writes role = 'admin' onto it, and list_organisation_members hands that straight
+-- to the portal. A29 makes such a row unreachable rather than merely unwanted --
+-- removal deletes the membership -- so the filter now guards residue instead of a
+-- live state, and it stays for exactly that reason. Without the row-count
 -- check, a mistyped account id or a grant to somebody who has not yet redeemed
 -- their invitation matches zero rows, returns void, and writes an audit entry
 -- corroborating a change that never happened. The audit append moves inside the
@@ -71,7 +72,7 @@ begin
 
     get diagnostics v_changed = row_count;
     if not v_changed then
-        raise exception 'set_organisation_role: % has no ACTIVE membership row in %; mint an invitation or reinstate them instead',
+        raise exception 'set_organisation_role: % has no ACTIVE membership row in %; invite them instead',
             p_account_id, p_organisation_id;
     end if;
 

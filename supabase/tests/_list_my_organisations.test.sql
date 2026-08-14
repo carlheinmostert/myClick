@@ -9,10 +9,15 @@
 --   B. Counts are correct: member_count counts ACTIVE members only; seat_count
 --      counts every seat the Organisation owns; assigned_seat_count counts only
 --      the handed-out ones.
---   C. A REMOVED member sees nothing. This is the assertion that matters most --
---      enumeration is a disclosure, and unlike list_organisation_members (which
---      deliberately returns removed rows to an admin) filtering is NOT the
---      caller's job here.
+--   C. A REMOVED member sees nothing. Enumeration is a disclosure, and unlike
+--      list_organisation_members (which applies no state filter and leaves
+--      filtering to the caller) filtering is NOT the caller's job here.
+--      A29 MADE THIS A RESIDUE GUARD RATHER THAN A LIVE PATH: removal now DELETES
+--      the membership row, so an expelled account matches nothing here whether the
+--      filter is present or not. The row below is inserted BY HAND for that
+--      reason -- no RPC can produce one any more -- and the case is kept because a
+--      guard that only matters for residue is exactly the guard somebody deletes
+--      and then needs.
 --   D. A stranger who was never a member sees nothing.
 --   E. An account in two Organisations sees both.
 --   F. An ordinary member -- not an admin -- still enumerates. The per-Organisation
@@ -62,6 +67,11 @@ begin
     v_org  := public.create_organisation('Greenfield Preparatory', 'billing@greenfield.test');
     v_org2 := public.create_organisation('Rondebosch Junior', 'billing@rondebosch.test');
 
+    -- The 'removed' row is written BY HAND, and since A29 that is the only way it
+    -- can exist at all: remove_organisation_member deletes the row rather than
+    -- flagging it, and migration 0128 purged the last rows that carried the flag.
+    -- The enum value survives as vestigial, so this is still a legal row, and the
+    -- filter under test must still refuse it.
     insert into public.organisation_membership (organisation_id, account_id, role, state)
     values (v_org, v_member,  'member', 'active'),
            (v_org, v_removed, 'member', 'removed');
@@ -105,7 +115,8 @@ begin
     assert v_assigned = 1,
         'B: assigned_seat_count must count handed-out seats only, got ' || v_assigned;
 
-    -- CASE C: a removed member enumerates nothing.
+    -- CASE C: a removed member enumerates nothing. Residue since A29 -- the row
+    -- above cannot arise from any RPC -- and refused all the same.
     perform pg_temp.become(v_removed);
     select count(*)::integer into v_rows from public.list_my_organisations();
     assert v_rows = 0,
