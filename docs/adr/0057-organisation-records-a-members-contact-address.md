@@ -9,6 +9,9 @@ a historical fact about one relationship, carrying a date and a provenance. Only
 admins can read it; a plain member of the same Organisation gets an empty result. It is not a
 delivery source — transactional mail still resolves the recipient from the auth layer at claim time.
 Removal from the Organisation does **not** erase it; closing the account does, immediately.
+**Amended 2026-08-14 by [ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md):**
+removal now **deletes the membership row**, so the address goes with it — see
+[§6](#6-removal-deletes-the-record-a29-and-closing-the-account-erases-what-survives).
 **Neither a member-facing view of the recorded address nor a member-facing erasure right is shipped;
 both are owed** — see [§8](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right).
 Implemented by migration `0112`. Amends
@@ -28,7 +31,7 @@ carriers of an unqualified "no contact PII is stored in the app schema", enumera
 3. [Decision: a snapshot, not a lookup](#3-decision-a-snapshot-not-a-lookup)
 4. [Who may read it](#4-who-may-read-it)
 5. [Write-once, enforced on the table](#5-write-once-enforced-on-the-table)
-6. [Removal keeps the address; closing the account erases it](#6-removal-keeps-the-address-closing-the-account-erases-it)
+6. [Removal deletes the record (A29); closing the account erases what survives](#6-removal-deletes-the-record-a29-and-closing-the-account-erases-what-survives)
 7. [No consent ceremony](#7-no-consent-ceremony)
 8. [What is owed: the member's own view of it, and their erasure right](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right)
 9. [Alternatives considered and rejected](#9-alternatives-considered-and-rejected)
@@ -163,9 +166,11 @@ if it were, `close_account` could not close.
 When invite-by-email needs to upgrade a `snapshot` to `confirmed` in place, that is a **named
 exception** and belongs in its own ADR, not in a quiet loosening of this trigger.
 
-## 6. Removal keeps the address; closing the account erases it
+## 6. Removal deletes the record (A29), and closing the account erases what survives
 
-The first implementation erased the address when an admin removed a member. That was wrong, twice
+### 6.1 What this section said until 2026-08-14, and why
+
+The first implementation erased the address when an admin removed a member. That was rejected, twice
 over.
 
 It **lied on the console**. An erased row read `none_recorded` — a raw UUID beside "No address on
@@ -176,10 +181,46 @@ And it **was not a privacy control**. Reinstatement immediately re-read the addr
 so the erasure was one click deep against the only party it constrained. A control the constrained
 party can undo by itself is a display bug wearing a policy's clothes.
 
-So: removal leaves the record alone, and the Standing column is what says the member is gone.
-Reinstatement leaves it alone too — no erase, no re-read, no new date; the record is older than the
-removal and survives it unchanged. The address is a historical fact about a relationship, exactly
-like the membership row it sits on.
+So this section decided: removal leaves the record alone, the Standing column says the member is
+gone, and reinstatement leaves it alone too — no erase, no re-read, no new date.
+
+### 6.2 The third option, which §6 never considered
+
+**Amended 2026-08-14 by [ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md).**
+Removal now **deletes the membership row**, and the address goes with it.
+
+This is not a reversal of §6.1 — it is the option §6.1 did not have in front of it. Both of the two
+objections above are objections to **erasing a column on a surviving row**, and neither survives a
+delete:
+
+| §6.1's objection | Why a delete answers it |
+|---|---|
+| The erased row read `none_recorded` — indistinguishable from a member whose address was never held | **There is no row to read wrong.** A removed person leaves the Members table entirely. Nothing renders a raw UUID beside "No address on record", because nothing renders anything. |
+| Reinstatement re-read the address straight back off the account, so the erasure was one click deep | **There is no reinstatement.** `reinstate_organisation_member` is retired to an always-raise stub. Re-admission is an ordinary invitation, which records a fresh address by the ordinary rule in [§3](#3-decision-a-snapshot-not-a-lookup). |
+
+What §6.1 was really protecting was the **admin's ability to work out who they had just ejected**,
+and that reading has to survive the delete or the delete is not acceptable. It survives on the
+**audit row**: `remove_organisation_member` captures the subject's recorded address at write time
+onto `organisation_audit_log`. ADR-0059 §4 carries that decision and its cost. Two limits belong
+here, because they are limits on *this* ADR's promises:
+
+- The audit copy goes to `organisation_audit_log` **only**, never to `public.audit_log`, which no RPC
+  can erase and which would therefore outlive every erasure this ADR promises.
+- **A retention period for those rows is owed and is not set.** ADR-0059 §5 records it as an open
+  obligation rather than inventing a number.
+
+### 6.3 What removal now destroys, stated plainly
+
+The membership row was the record of the relationship: when they joined, what role they held, and the
+address this Organisation had for them. Deleting it destroys all three. A re-invited member is a
+**fresh joiner** — founder decision D5 (2026-07-28), which made `joined_at` mean *original tenure*
+and which reinstatement was written to preserve, no longer has anything to preserve. That is a real
+loss and it was accepted deliberately, against a console that would otherwise carry a permanent list
+of people who are not in the Organisation.
+
+`close_account` remains the only eraser **of a surviving row**, and the two now do different jobs:
+removal ends the relationship and takes the record with it; closing the account erases the address
+from every Organisation the person is **still** a member of.
 
 `close_account` is the **only** eraser. It clears the address in every Organisation immediately, in
 the same transaction that stamps `closed_at`, rather than waiting for the 30-day hard delete — which
@@ -255,6 +296,21 @@ What must be true when it does ship:
    defect above, and it is the first thing to test.
 2. **The objection must bind the Organisation**, not merely blank a cell — no Organisation-side writer
    may record an address over a standing objection, and only the member may withdraw it.
+
+   **AND IT MUST NOT LIVE ON THE MEMBERSHIP ROW. Added 2026-08-14 with
+   [ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md); this is a hard constraint
+   on whoever ships the erasure right, not a preference.** Since A29 the membership row is DELETED on
+   removal, so an objection stored as a column on it is destroyed by any removal — and worse, the
+   destruction is silent and the cycle that performs it is ordinary administration. Remove, re-invite,
+   accept: `accept_organisation_invitation` mints a brand-new membership row and writes
+   `contact_email_provenance = 'confirmed'` **over a standing objection that no longer exists to be
+   consulted**. The member is told their address is forgotten and the console shows it again, which is
+   precisely the half-working erasure this section refused to ship.
+
+   So the objection needs **its own table, keyed to (organisation, account)**, outliving membership —
+   which is also the honest data model for it: an objection is a fact about a person's relationship to
+   an Organisation, not a property of a current membership. Every Organisation-side writer of
+   `contact_email` must consult it, and only the member may clear it.
 3. **The control must be reachable by a plain member.** The Organisation screen currently tells a
    member "there is nothing here for you to manage" and tells an admin of a suspended Organisation
    "the controls are hidden rather than shown broken". A member-facing control placed outside the
@@ -273,8 +329,16 @@ therefore a deliberate act that starts by reading this.
 
 - **Resolve the address live from `auth.users` on every read.** Rejected: §3. It silently follows an
   address change the Organisation was never given, and neither party can tell.
-- **Erase the address on removal from the Organisation.** Rejected: §6. It made a removed member
-  indistinguishable from one whose address was never held, and reinstatement undid it in one click.
+- **Erase the address on removal from the Organisation.** Rejected: [§6.1](#61-what-this-section-said-until-2026-08-14-and-why).
+  It made a removed member indistinguishable from one whose address was never held, and
+  reinstatement undid it in one click. **Both objections are objections to erasing a column on a
+  surviving row**, which is why [§6.2](#62-the-third-option-which-6-never-considered) could adopt a
+  DELETE in 2026-08-14 without contradicting either: there is no row to read wrong and no
+  reinstatement to undo it. The rejection stands as written; it simply never ranged over the third
+  option.
+- **Delete the membership row on removal.** ADOPTED 2026-08-14, [ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md).
+  Listed here because this ADR's §6 is the section a reader arrives at when asking what removal does
+  to the address, and the answer changed.
 - **An in-app consent prompt before recording.** Rejected: §7. Using an address for account purposes
   does not need a ceremony, and an unrefusable prompt is theatre.
 - **Ship the erasure right as written.** Rejected: §8. Its restore path refused the caller it existed
