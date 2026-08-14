@@ -3404,8 +3404,8 @@
             {
               "id": "A-T95",
               "text": "On the Light Table film strip, play a clip with a person in it and watch the face marker. PASS: it sits calm on the face instead of trembling in place frame to frame. On someone walking it follows them, trailing only very slightly. [A92]",
-              "status": "Fail",
-              "notes": "build 2584 ReleaseDev. Carl: follows the face better, but a basically-still face STILL jitters and it is distracting. Tracking half passes; calm-when-still half fails."
+              "status": "Pass",
+              "notes": "build 2418, floor 1.25, speed channel off. Was Fail on 2584/2416 - the instrument found sealed-box shimmer at motion speed drowning the dial; beta=0 + Carl's on-glass 1.25 fixed it."
             },
             {
               "id": "A-T96",
@@ -4372,7 +4372,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0a2f5e31",
+      "tip": "69ed9e6e",
       "deviceBuild": null
     }
   ],
