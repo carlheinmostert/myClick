@@ -121,3 +121,14 @@ comment on column public.organisation_membership.removed_at is
 
 comment on table public.organisation_membership is
     'ADR-0055 — who belongs to an organisation and in what role. Carries no cryptographic meaning; holding a seat is a separate fact (public.licence). A29 (ADR-0059): removal DELETES the row, so this table holds only current members. What survives a removal is the Organisation audit row, which carries the subject''s recorded address captured at write time — the membership row it used to be resolved from is gone.';
+
+-- ---------------------------------------------------------------------------
+-- 5. The audit log's own comment named what its detail may hold, and A29 widened
+--    that by exactly one thing. 0123 said "ids/counts/products, not invitee
+--    emails". The second half still stands -- an invitation batch records counts,
+--    never who was in it -- but the first half is now incomplete about a column
+--    that can hold a natural person's contact address, and a stale claim on a PII
+--    column is the one comment worth keeping current.
+-- ---------------------------------------------------------------------------
+comment on table public.organisation_audit_log is
+    'A24 — Organisation Seat-Admin monetary-impact audit. Append-only via _organisation_audit_append; deny-all RLS; no client table grant. Ship-forward only. detail holds ids/counts/products and NEVER invitee emails (ADR-0057) — with ONE exception named by A29 (ADR-0059): a row that has a SUBJECT may carry that subject''s recorded address, captured at write time and never updated, because removal now deletes the membership row the console used to resolve it from. Today only organisation.member_removed does. A RETENTION PERIOD FOR THOSE ROWS IS OWED AND NOT SET (ADR-0059 §5); "kept forever" was a defensible thing to say about counts and ids and is not one to say about an address. invoice_number is null until billing.';
