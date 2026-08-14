@@ -575,10 +575,16 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
 //
 // The verb is deliberately "returns to the Organisation" and never "they lose": a
 // held seat has switched nothing on for the invitee, so there is nothing of theirs
-// to end. The Cancel button only renders on a LIVE invitation (member_status
-// "awaiting_email_verification"), which is also the only state whose licence_product
-// the server's `held` CTE populates -- so on every press that can actually reach
-// here, this product is the seat really out of the pool.
+// to end. The Cancel button only renders on a LIVE invitation, and liveness is the
+// SET isLiveInvitationStatus knows -- since A28 that is awaiting_email_verification
+// plus the three awaiting-a-seat words, not one word.
+//
+// That widening does not reach this function's reassuring branch, and the reason is
+// worth writing down. An awaiting-a-seat row is BY DEFINITION one whose seat could
+// not be reserved, so its licence_product is null and the server's `held` CTE has
+// nothing to populate -- it lands on the null branch above, which says no seat is
+// being held, which is exactly true. So on every press that can actually reach here
+// with a product, that product is the seat really out of the pool.
 function heldSeatSentence(heldProduct) {
   if (heldProduct === undefined) {
     return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";
