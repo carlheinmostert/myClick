@@ -3434,8 +3434,8 @@
             {
               "id": "A-T100",
               "text": "Open the loupe on a clip that is still rendering. PASS: the white frame around the picture is even on the left and right with nothing cut off at the right edge, and the blue progress stroke is whole the whole way round, including down both vertical sides. [A66]",
-              "status": "Pending",
-              "notes": "build 2584"
+              "status": "Pass",
+              "notes": "build 2584, on the iPhone 12 mini - one of the three screens the fix was derived from"
             }
           ],
           "stack": {
@@ -4323,7 +4323,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a29e99f7",
+      "tip": "dac8d9af",
       "deviceBuild": null
     }
   ],
