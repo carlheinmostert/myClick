@@ -403,6 +403,20 @@ enum PillComposition {
         return Array(path.dropLast())
     }
 
+    /// WHICH DISABLED NODES SWALLOW THE TAP AT THE BUTTON (SwiftUI `.disabled`) versus keep it live for the
+    /// refusal float. Branches and toggles always keep it live — `FloatingToolPill` refuses the tap and floats
+    /// their `disabledHint` — and a disabled ACTION does too WHEN it carries a live reason (A-T91's "Render
+    /// again" mid-render, the media-gated Apply tools): the disable-with-reason idiom claimed exactly this all
+    /// along, while the view quietly inerted EVERY disabled action, which made each action's disabled-reason
+    /// copy unreachable — written, tested for, and never floatable. An action with NO live reason stays inert,
+    /// exactly as before: there is nothing to float, and `ActionGate.tap` ignores it anyway.
+    ///
+    /// Pure and here rather than inline in the view, so the reachability of a disabled action's reason is a
+    /// tested law and not a view-modifier accident.
+    static func disabledActionStaysInert(_ node: PillNode) -> Bool {
+        node.kind == .action && node.disabledHint == nil
+    }
+
     /// Find a node by id anywhere in the tree.
     static func find(id: String, in nodes: [PillNode]) -> PillNode? {
         for n in nodes {

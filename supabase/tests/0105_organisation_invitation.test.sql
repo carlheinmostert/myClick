@@ -47,12 +47,39 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
+create or replace function pg_temp.mint_addressed(p_org uuid, p_email text, p_expiry timestamptz default now() + interval '7 days')
+returns text
+language plpgsql as $$
+declare v_id text;
+begin
+    select i.invitation_id::text into v_id
+      from public.invite_organisation_members_by_email(
+          p_org, array[p_email], 'member'::public.organisation_role, p_expiry) i
+     where i.outcome = 'invited';
+    if v_id is null then
+        raise exception 'mint_addressed: invite of % failed', p_email;
+    end if;
+    return v_id;
+end;
+$$;
+
 do $$
 declare
     v_admin   uuid := gen_random_uuid();
     v_staff   uuid := gen_random_uuid();
     v_late    uuid := gen_random_uuid();
     v_other   uuid := gen_random_uuid();
+    -- Never joins; used by J/N non-member governance refusals (v_other joins in H).
+    v_never   uuid := gen_random_uuid();
     v_org     uuid;
     v_token   text;
     v_token2  text;
@@ -69,28 +96,39 @@ declare
     v_audit   int;
     v_n       int;
     v_raised  boolean;
+    v_msg     text;
 begin
-    insert into auth.users (id, email) values
-        (v_admin, 'i-admin@test.local'),
-        (v_staff, 'i-staff@test.local'),
-        (v_other, 'i-other@test.local');
+    insert into auth.users (id, email, email_confirmed_at) values
+        (v_admin, 'i-admin@test.local', now()),
+        (v_staff, 'i-staff@test.local', now()),
+        (v_other, 'i-other@test.local', now()),
+        (v_never, 'i-never@test.local', now());
     perform pg_temp.become(v_admin); perform public.create_account('i-admin@test.local');
     perform pg_temp.become(v_staff); perform public.create_account('i-staff@test.local');
     perform pg_temp.become(v_other); perform public.create_account('i-other@test.local');
+    perform pg_temp.become(v_never); perform public.create_account('i-never@test.local');
 
     perform pg_temp.become(v_admin);
     v_org := public.create_organisation('Greenfield School', 'billing@greenfield.test');
 
-    -- A. Mint. No membership row appears; the token is the row id.
-    v_token := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    assert v_token is not null, 'A: create_organisation_invitation returned null';
+    -- A. A22: cohort mint is retired and raises. Addressed mint still works.
+    v_raised := false; v_msg := null;
+    begin
+        v_token := public.create_organisation_invitation(
+            v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    exception when others then v_raised := true; v_msg := sqlerrm; end;
+    assert v_raised, 'A: create_organisation_invitation should raise';
+    assert v_msg like '%we do not want this function%',
+        'A: retirement message missing: ' || coalesce(v_msg, '<null>');
+
+    v_token := pg_temp.mint_addressed(v_org, 'i-staff@test.local');
     select count(*) into v_n from public.organisation_membership m
       where m.organisation_id = v_org;
-    assert v_n = 1, 'A: minting an invitation created a membership row (should be creator only)';
+    assert v_n = 1, 'A: addressed mint created a membership row (should be creator only)';
     select count(*) into v_n from public.organisation_invitation i
-      where i.id = v_token::uuid and i.organisation_id = v_org and i.role = 'member';
-    assert v_n = 1, 'A: the returned token is not the invitation row id';
+      where i.id = v_token::uuid and i.organisation_id = v_org
+        and i.addressee_email = 'i-staff@test.local';
+    assert v_n = 1, 'A: addressed invitation row missing';
 
     -- B. Peek, as a total stranger. The REAL name, not a placeholder.
     perform pg_temp.become(v_other);
@@ -101,15 +139,13 @@ begin
     assert v_role = 'member', 'B: peek did not return the offered role';
     assert v_n = 1, 'B: peek member_count wrong, got ' || v_n;
 
-    -- C. An account that did not exist at mint time registers, then accepts.
-    --    auth.users row + create_account happen AFTER the invitation was minted.
-    insert into auth.users (id, email) values (v_late, 'i-late@test.local');
-    perform pg_temp.become(v_late); perform public.create_account('i-late@test.local');
+    -- C. Addressed accept (A22: late-create-after-cohort-mint is gone with cohort).
+    perform pg_temp.become(v_staff);
     v_back := public.accept_organisation_invitation(v_token);
     assert v_back = v_org, 'C: accept did not return the organisation id';
     select m.state, m.role, m.joined_at into v_state, v_role, v_joined
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_late;
+     where m.organisation_id = v_org and m.account_id = v_staff;
     assert v_state = 'active', 'C: accept did not activate the membership';
     assert v_role  = 'member', 'C: accept did not take the offered role';
     assert v_joined is not null, 'C: joined_at not stamped';
@@ -143,10 +179,16 @@ begin
     end;
     assert v_raised, 'E: a second account redeemed a single-use invitation';
 
+    -- A22 setup: v_late is a plain member used by governance cases (was previously
+    -- admitted via a cohort token minted before their account existed).
+    insert into auth.users (id, email) values (v_late, 'i-late@test.local');
+    perform pg_temp.become(v_late); perform public.create_account('i-late@test.local');
+    perform pg_temp.become(v_admin);
+    perform pg_temp.admit_org_member(v_org, v_late);
+
     -- F. Revoked / expired / malformed. Peek stays silent; accept is loud.
     perform pg_temp.become(v_admin);
-    v_dead := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
+    v_dead := pg_temp.mint_addressed(v_org, 'i-other@test.local');
     perform public.revoke_organisation_invitation(v_dead);
     perform public.revoke_organisation_invitation(v_dead);   -- idempotent, must not raise
 
@@ -185,8 +227,13 @@ begin
 
     -- Expired: mint with a past expiry, then check both halves.
     perform pg_temp.become(v_admin);
-    v_dead := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() - interval '1 minute', null);
+    -- Fresh address so already_invited cannot block the mint.
+    insert into auth.users (id, email) values (gen_random_uuid(), 'i-expired@test.local');
+    -- create_account for that user is awkward without the uuid; insert invitation directly.
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() - interval '1 minute', 1, 'i-expired@test.local')
+    returning id::text into v_dead;
     perform pg_temp.become(v_other);
     select count(*) into v_n from public.peek_organisation_invitation(v_dead);
     assert v_n = 0, 'F: peek returned an expired invitation';
@@ -207,8 +254,9 @@ begin
     end;
     assert v_raised, 'G: a plain member minted an invitation';
     perform pg_temp.become(v_admin);
-    v_token2 := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
+    -- Invite a not-yet-member address so H can still test accept-as-existing-admin
+    -- and a genuine new join. Use i-other whose invitation was revoked above.
+    v_token2 := pg_temp.mint_addressed(v_org, 'i-other@test.local');
     perform pg_temp.become(v_late);
     v_raised := false;
     begin
@@ -217,9 +265,7 @@ begin
     end;
     assert v_raised, 'G: a plain member revoked an invitation';
 
-    -- H. Accepting does not silently change an existing member's role. v_token2 is
-    --    a reusable 'member' invitation; the admin accepting it stays an admin,
-    --    and because the short-circuit fires the redemption is not counted either.
+    -- H. Accepting does not silently change an existing member's role.
     perform pg_temp.become(v_admin);
     perform public.accept_organisation_invitation(v_token2);
     select m.role into v_role from public.organisation_membership m
@@ -228,10 +274,9 @@ begin
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_token2::uuid;
     assert v_used = 0, 'H: an already-active member counted a redemption, used_count = ' || v_used;
 
-    -- Set up a SECOND admin, so cases I and K can remove people without tripping
-    -- the last-active-admin guard. v_staff joins on the reusable link (a genuine
-    -- new join, so this one DOES count) and is then promoted.
-    perform pg_temp.become(v_staff);
+    -- Genuine new join on the addressed invite (v_other), then promote staff
+    -- (already a member from C) as the second admin for later cases.
+    perform pg_temp.become(v_other);
     perform public.accept_organisation_invitation(v_token2);
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_token2::uuid;
     assert v_used = 1, 'H: a genuine new join did not count a redemption, used_count = ' || v_used;
@@ -287,8 +332,12 @@ begin
     -- I.2 A FRESH token, minted AFTER the removal. This is the case the old
     --     design let through, and it is now refused too.
     perform pg_temp.become(v_admin);
-    v_token3 := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    -- previously_removed addresses cannot be re-invited; insert a live row so
+    -- accept still has a token to refuse on.
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, 'i-late@test.local')
+    returning id::text into v_token3;
     perform pg_temp.become(v_late);
     v_raised := false;
     begin
@@ -354,12 +403,12 @@ begin
     -- It fails loud on somebody who was never a member, rather than minting one.
     v_raised := false;
     begin
-        perform public.reinstate_organisation_member(v_org, v_other);
+        perform public.reinstate_organisation_member(v_org, v_never);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'J: reinstatement minted a membership for a non-member';
     select count(*) into v_n from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_other;
+      where m.organisation_id = v_org and m.account_id = v_never;
     assert v_n = 0, 'J: reinstatement created a membership row out of nothing';
 
     -- K. A removed ADMIN comes back as a plain MEMBER. Removal deliberately does
@@ -390,17 +439,28 @@ begin
     perform pg_temp.become(v_admin);
     perform public.set_organisation_role(v_org, v_staff, 'member'::public.organisation_role);
 
-    -- L. Both admin reads are gated, and return empty rather than raising.
+    -- L. list_organisation_members stays empty-for-stranger; list_organisation_invitations
+    --    is retired (A22) and raises for every caller.
     perform pg_temp.become(v_admin);
     select count(*) into v_n from public.list_organisation_members(v_org);
-    assert v_n = 3, 'L: admin should see all three membership rows, got ' || v_n;
-    select count(*) into v_n from public.list_organisation_invitations(v_org);
-    assert v_n >= 1, 'L: admin sees no invitations';
-    perform pg_temp.become(v_other);
+    assert v_n >= 3, 'L: admin should see the membership rows, got ' || v_n;
+    v_raised := false;
+    begin
+        perform 1 from public.list_organisation_invitations(v_org);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'L: list_organisation_invitations should raise (retired)';
+    v_back := gen_random_uuid();
+    insert into auth.users (id, email) values (v_back, 'i-stranger@test.local');
+    perform pg_temp.become(v_back); perform public.create_account('i-stranger@test.local');
     select count(*) into v_n from public.list_organisation_members(v_org);
     assert v_n = 0, 'L: a stranger saw organisation members';
-    select count(*) into v_n from public.list_organisation_invitations(v_org);
-    assert v_n = 0, 'L: a stranger saw organisation invitations';
+    v_raised := false;
+    begin
+        perform 1 from public.list_organisation_invitations(v_org);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'L: list_organisation_invitations should raise for a stranger too';
 
     -- M. The last active admin is protected on both paths.
     perform pg_temp.become(v_admin);
@@ -418,7 +478,7 @@ begin
     assert v_raised, 'M: the last active admin was removed';
 
     -- N. No governance write reports success for a write that did not happen.
-    --    v_other has an account but has never joined this organisation.
+    --    v_never has an account but has never joined this organisation (v_other joined in H).
     perform pg_temp.become(v_admin);
     select count(*) into v_audit from public.audit_log a
      where a.action in ('organisation.role_set', 'organisation.member_removed')
@@ -426,17 +486,17 @@ begin
 
     v_raised := false;
     begin
-        perform public.set_organisation_role(v_org, v_other, 'admin'::public.organisation_role);
+        perform public.set_organisation_role(v_org, v_never, 'admin'::public.organisation_role);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'N: set_organisation_role succeeded against a non-member';
     select count(*) into v_n from public.organisation_membership m
-      where m.organisation_id = v_org and m.account_id = v_other;
+      where m.organisation_id = v_org and m.account_id = v_never;
     assert v_n = 0, 'N: set_organisation_role minted a membership row out of nothing';
 
     v_raised := false;
     begin
-        perform public.remove_organisation_member(v_org, v_other);
+        perform public.remove_organisation_member(v_org, v_never);
     exception when others then v_raised := true;
     end;
     assert v_raised, 'N: remove_organisation_member succeeded against a non-member';

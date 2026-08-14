@@ -1,0 +1,12 @@
+supabase_studio_myclick
+supabase_pg_meta_myclick
+supabase_edge_runtime_myclick
+supabase_storage_myclick
+supabase_rest_myclick
+supabase_realtime_myclick
+supabase_inbucket_myclick
+supabase_auth_myclick
+supabase_kong_myclick
+supabase_vector_myclick
+supabase_analytics_myclick
+supabase_db_myclick

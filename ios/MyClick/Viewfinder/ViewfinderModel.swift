@@ -806,6 +806,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         lightTable?.requestReRender = { [weak self] id in
             self?.videoRenderWorker?.enqueue(id)
         }
+        // A-T91 — the worker-queue truth "Render again" consults before enqueueing: `enqueue` de-duplicates
+        // against the waiting queue but not against the render in flight, so without this a second tap
+        // during a render would queue a second, identical pass behind it. Read under the worker's own lock;
+        // no worker (the pocket failed to open) honestly means nothing can be outstanding.
+        lightTable?.isRenderOutstanding = { [weak self] id in
+            self?.videoRenderWorker?.isOutstanding(id) ?? false
+        }
         // The photographer asking a render to stop — Pause or Discard. Same late-bound shape as the re-render
         // above, because the session cannot reach the worker directly.
         lightTable?.cancelRender = { [weak self] id in
@@ -980,6 +987,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // one, and the automatic one has to stop.
             if let pending = self.lightTable?.rendersOwedOnLaunch, !pending.isEmpty {
                 self.videoRenderWorker?.enqueue(pending)
+            }
+            // A91 — and the journaled RE-development asks ("Render again" a process death interrupted): the
+            // sealed original + sealed timeline are intact, so the worker's pump takes the timelineOverride
+            // re-render path exactly as it does for a live ask. Recorded failures are already excluded, the
+            // same A69/A13 subtraction the first-render drain makes — never an automatic re-run of a failure.
+            if let owedReRenders = self.lightTable?.reRendersOwedOnLaunch, !owedReRenders.isEmpty {
+                self.videoRenderWorker?.enqueue(owedReRenders)
             }
         }
         // THE RELAY, and the reason `ViewfinderModel` is NOT silent while the Light Table is up (AF99c

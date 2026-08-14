@@ -182,6 +182,20 @@ begin
             v_invitation.organisation_id;
     end if;
 
+    -- LEGIBILITY, not defence in depth. See the header: without this the membership
+    -- insert below fails on a raw foreign key. Accept must not provision the
+    -- account itself — create_account owns the signup trial and is the one entry
+    -- point.
+    --
+    -- BEFORE the addressee guard on purpose. _organisation_contact_email joins
+    -- public.account, so an auth principal with a confirmed address but no account
+    -- row resolves to NULL and would otherwise get the misleading "no confirmed
+    -- address" sentence. An unprovisioned caller must hear create_account first.
+    if not exists (select 1 from public.account a where a.id = v_account) then
+        raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
+            using errcode = 'insufficient_privilege';
+    end if;
+
     -- ADR-0057 — resolved once, AFTER every liveness guard, so a refused accept
     -- reads no address at all. NULL for an unconfirmed address; the member joins
     -- with no address and still lists (exclude the value, not the member). Resolved
@@ -203,15 +217,6 @@ begin
             raise exception 'accept_organisation_invitation: this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
                 using errcode = 'insufficient_privilege';
         end if;
-    end if;
-
-    -- LEGIBILITY, not defence in depth. See the header: without this the membership
-    -- insert below fails on a raw foreign key. Accept must not provision the
-    -- account itself — create_account owns the signup trial and is the one entry
-    -- point.
-    if not exists (select 1 from public.account a where a.id = v_account) then
-        raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
-            using errcode = 'insufficient_privilege';
     end if;
 
     -- THE BIND. Reached only when there is no membership row at all: 'active'
@@ -326,7 +331,27 @@ begin
             update public.licence
                set held_for_invitation_id = null
              where id = v_seat.id;
+          -- A21: a reserved STREAMING seat cannot bind to somebody who already
+          -- holds a paid photographer seat (photographer includes streaming).
+          -- Hand the reservation back and join seatless — same outcome as the
+          -- same-product case above, and never abort the join on 0124's index.
+          elsif v_seat.kind = 'paid'
+             and v_seat.product = 'streaming'
+             and exists (select 1 from public.licence l
+                          where l.assignee_id = v_account
+                            and l.kind        = 'paid'
+                            and l.product     = 'photographer') then
+            update public.licence
+               set held_for_invitation_id = null
+             where id = v_seat.id;
           else
+            -- A21: a reserved PHOTOGRAPHER seat supersedes any Organisation
+            -- streaming seat the arriver already holds. Drop first or 0124's
+            -- index aborts the whole join.
+            if v_seat.product = 'photographer' then
+                perform public._drop_organisation_streaming_for_photographer(v_account);
+            end if;
+
             -- assignee_id and held_for_invitation_id move in ONE statement:
             -- licence_assignee_or_reservation forbids both being set at once, so a
             -- two-step bind would fail on the constraint halfway through.

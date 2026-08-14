@@ -156,6 +156,11 @@ begin
         null, 'organisation.member_removed', 'organisation', p_organisation_id,
         jsonb_build_object('account_id', p_account_id)
     );
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.member_removed',
+        jsonb_build_object('account_id', p_account_id)
+    );
 end;
 $$;
 

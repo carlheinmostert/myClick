@@ -5,23 +5,25 @@ import XCTest
 /// X5 — in-aperture Live Photo long-press chrome + press/playback state machine.
 final class LivePhotoAperturePlaybackTests: XCTestCase {
 
-    func test_stripPressEnabled_requiresLitCentredLiveNotInspecting() {
+    func test_stripPressEnabled_requiresLitCentredLiveNotDeveloping() {
         XCTAssertTrue(LivePhotoApertureChrome.stripPressEnabled(
-            roomLit: true, inspecting: false, isLivePhoto: true, isRendering: false))
+            roomLit: true, inspecting: false, isLivePhoto: true, isDeveloping: false))
         XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
-            roomLit: false, inspecting: false, isLivePhoto: true, isRendering: false))
+            roomLit: false, inspecting: false, isLivePhoto: true, isDeveloping: false))
         XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
-            roomLit: true, inspecting: true, isLivePhoto: true, isRendering: false))
+            roomLit: true, inspecting: true, isLivePhoto: true, isDeveloping: false))
         XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
-            roomLit: true, inspecting: false, isLivePhoto: false, isRendering: false))
+            roomLit: true, inspecting: false, isLivePhoto: false, isDeveloping: false))
+        // A91 — `isDeveloping` is the widened treatment predicate: a first render AND a re-development both
+        // close the gate, because either way the paired movie on disk is not the one being made.
         XCTAssertFalse(LivePhotoApertureChrome.stripPressEnabled(
-            roomLit: true, inspecting: false, isLivePhoto: true, isRendering: true))
+            roomLit: true, inspecting: false, isLivePhoto: true, isDeveloping: true))
     }
 
-    func test_loupePressEnabled_liveOnlyNotRendering() {
-        XCTAssertTrue(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isRendering: false))
-        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: false, isRendering: false))
-        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isRendering: true))
+    func test_loupePressEnabled_liveOnlyNotDeveloping() {
+        XCTAssertTrue(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isDeveloping: false))
+        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: false, isDeveloping: false))
+        XCTAssertFalse(LivePhotoApertureChrome.loupePressEnabled(isLivePhoto: true, isDeveloping: true))
     }
 
     func test_accessibilityIdentifiers_stripAndLoupe() {

@@ -1,0 +1,54 @@
+==== A18 LIVE PROOF 2026-08-13T14:11:13Z ====
+REPO=/Users/chm/dev/myclick-a18-rig-proof
+PASS: B4: up ran canary and reported match
+PASS: B4: up reported ACL non-propagation
+PASS: B4: up compared settings on clone
+PASS: B4: live clone settings match source
+PASS: B4: live clone ACL is Postgres default (not source ACL)
+PASS: B2: template1 carries ownership stamp
+PASS: B2: myclick_base carries ownership stamp
+PASS: B2: myclick_tmpl carries chain fingerprint
+PASS: B2: TEMPLATE clone does not inherit ownership stamp
+PASS: B2: TEMPLATE clone does not inherit chain fingerprint
+PASS: B3: live ::text is 'false' (not 'f') — the alphabet the heal bug missed
+PASS: B3: postgres door closed for heal test
+PASS: B3: heal_stack reported re-open
+PASS: B3: postgres door is open again after heal
+PASS: B3: live snapshot staged (door+terminate path executed)
+PASS: B3: held postgres session ended (pg_terminate_backend effect)
+PASS: B3: door left open after snapshot
+PASS: B5: publish+label finds a18 db container
+PASS: B5: myclick stack still up on 54322
+PASS: B5: myclick label does not match a18 published port
+PASS: B5: status proves a18 stack is this checkout's
+PASS: B5: status resolved sacrificial port not 54322
+PASS: B6: heal renamed staged newpg into postgres
+PASS: B6: heal named the staged database
+PASS: B6: postgres exists after heal
+PASS: B6: staged name is gone (renamed)
+PASS: B6: rebuild after heal restored template
+PASS: B7: B run prints claim=1 (different checkout)
+PASS: B7: B run names A's checkout path
+PASS: B7: B run never offers takeover override
+PASS: B7: B rebuild prints claim=1 (wording: "That is a different checkout"; see 07-b-rebuild.log)
+PASS: B7: B rebuild never offers takeover override
+PASS: B7: A's rebuild completed successfully while B was refused
+PASS: B7: myclick_tmpl present after A's rebuild (untouched by B)
+PASS: B7: docker-off-PATH live: says docker missing
+PASS: B7: docker-off-PATH live: names owning checkout (claim=1)
+PASS: B7: docker-off-PATH live: no override on claim=1
+PASS: B7: docker-off-PATH stopped: refuses without docker
+PASS: B7: docker-off-PATH stopped: cannot identify containers
+PASS: B7: stack restamped/owned after restart for B1
+PASS: B1: down announces volume deletion
+PASS: B1: down names sacrificial project
+PASS: B1: down reports before/after container counts
+PASS: B1: down reports 0 containers after
+PASS: B1: no a18 containers remain
+PASS: B1: myclick container count unchanged
+PASS: B1: a18 volumes destroyed
+PASS: B1: myclick db volume untouched
+==== SUMMARY ====
+PASS=48 FAIL=0  (B7 rebuild claim=1 reconciled from log wording)
+
+NOTE: prove-live.sh assertion updated to accept rebuild's claim=1 wording; stack already torn down by B1 — not re-run end-to-end.

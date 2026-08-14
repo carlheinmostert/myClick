@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Fake psql for test-sql-test-rig.sh.
+
+Every dangerous thing sql-test-rig.sh does is a string it hands to psql, so a psql that records
+what it was asked to do and never opens a socket is a complete test double for the script's
+entire destructive surface. No Postgres, no Docker, no stack.
+
+Records one line per statement to $RIG_TEST_TRANSCRIPT as:  <URL>\t<statement>
+Answers queries from the JSON fixture state at $RIG_TEST_STATE.
+"""
+import fcntl
+import json
+import os
+import re
+import sys
+
+STATE = os.environ["RIG_TEST_STATE"]
+TRANSCRIPT = os.environ["RIG_TEST_TRANSCRIPT"]
+
+
+def load():
+    with open(STATE) as fh:
+        return json.load(fh)
+
+
+def save(st):
+    with open(STATE, "w") as fh:
+        json.dump(st, fh)
+
+
+def record(url, what):
+    with open(TRANSCRIPT, "a") as fh:
+        fh.write("%s\t%s\n" % (url, " ".join(what.split())))
+
+
+def parse_argv(args):
+    url, stmts, files = None, [], []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-c", "--command"):
+            stmts.append(args[i + 1]); i += 2
+        elif a in ("-f", "--file"):
+            files.append(args[i + 1]); i += 2
+        elif a == "-v":
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            if url is None:
+                url = a
+            i += 1
+    return url, stmts, files
+
+
+def dbname(url):
+    return (url or "").rsplit("/", 1)[-1]
+
+
+def port(url):
+    m = re.search(r"@[^/]*:(\d+)", url or "")
+    return m.group(1) if m else ""
+
+
+def answer(st, url, sql):
+    s = " ".join(sql.split())
+    low = s.lower()
+    db = dbname(url)
+
+    # --- the checkout stamp --------------------------------------------------------------
+    # Matched before the generic pg_database queries below, which would otherwise swallow it.
+    if "shobj_description" in low:
+        m = re.search(r"datname='(\w+)'", low)
+        target = m.group(1) if m else ""
+        if target not in st["dbs"]:
+            return "", 0
+        return st.get("comments", {}).get(target, ""), 0
+    m = re.match(r"comment on database (\w+) is '(.*)';?$", s, re.I | re.S)
+    if m:
+        target, body = m.group(1), m.group(2).replace("''", "'")
+        if target not in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" does not exist\n' % target)
+            return None, 1
+        st.setdefault("comments", {})[target] = body
+        save(st)
+        return "", 0
+
+    # --- statements that change the fixture's world -------------------------------------
+    m = re.match(r"alter database (\w+) rename to (\w+)", low)
+    if m:
+        old, new = m.group(1), m.group(2)
+        if old not in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" does not exist\n' % old)
+            return None, 1
+        if new in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" already exists\n' % new)
+            return None, 1
+        st["dbs"][st["dbs"].index(old)] = new
+        # A comment belongs to the database, so it travels with the rename.
+        cm = st.setdefault("comments", {})
+        if old in cm:
+            cm[new] = cm.pop(old)
+        save(st)
+        return "", 0
+    m = re.match(r"create database (\w+)(?: template (\w+))?", low)
+    if m:
+        new, tmpl = m.group(1), m.group(2)
+        if tmpl and tmpl not in st["dbs"]:
+            sys.stderr.write('ERROR:  template database "%s" does not exist\n' % tmpl)
+            return None, 1
+        if new in st["dbs"]:
+            sys.stderr.write('ERROR:  database "%s" already exists\n' % new)
+            return None, 1
+        st["dbs"].append(new)
+        save(st)
+        return "", 0
+    m = re.match(r"drop database (if exists )?(\w+)", low)
+    if m:
+        target = m.group(2)
+        if target in st["dbs"]:
+            st["dbs"].remove(target)
+            save(st)
+        elif not m.group(1):
+            sys.stderr.write('ERROR:  database "%s" does not exist\n' % target)
+            return None, 1
+        return "", 0
+    if "allow_connections true" in low:
+        st["allowconn"] = "t"; save(st); return "", 0
+    if "allow_connections false" in low:
+        st["allowconn"] = "f"; save(st); return "", 0
+    if low.startswith("alter database") or low.startswith("alter role") or low.startswith("grant "):
+        return "", 0
+    if low.startswith("create schema") or low.startswith("create or replace function"):
+        return "", 0
+
+    # --- queries -------------------------------------------------------------------------
+    if low.strip() == "select 1":
+        if port(url) in [str(p) for p in st.get("alive_ports", [])]:
+            return "1", 0
+        sys.stderr.write("psql: error: connection refused\n")
+        return None, 2
+    # `probe_fails` models the postmaster answering "the database system is not accepting
+    # connections" — the state the healer exists to repair is the same state that makes the
+    # connection flaky, and the healer used to swallow it as "nothing to do".
+    if "datallowconn" in low and st.get("probe_fails"):
+        sys.stderr.write("psql: error: the database system is not accepting connections\n")
+        return None, 2
+    # A `postgres` that is not in dbs has no datallowconn to report. The rig distinguishes
+    # "closed" from "gone" and repairs them differently, so the double MUST model both.
+    def door():
+        return st.get("allowconn", "t") if "postgres" in st["dbs"] else "absent"
+
+    # the combined template-present + door-open probe cmd_run issues
+    if "datallowconn" in low and "datname='" + st["tmpl"] + "'" in low:
+        n = 1 if st["tmpl"] in st["dbs"] else 0
+        return "%d %s" % (n, door()), 0
+    if "datallowconn" in low:
+        return door(), 0
+    m = re.search(r"count\(\*\) from pg_database where datname='(\w+)'", low)
+    if m:
+        return "1" if m.group(1) in st["dbs"] else "0", 0
+    # `drop --all` reports how many rig_ clones belong to somebody else. Answer the predicate
+    # honestly, so a scoping bug shows up as the wrong count rather than as silence.
+    if "count(*) from pg_database" in low and "starts_with" in low:
+        pats = re.findall(r"starts_with\(datname\s*,\s*'([^']*)'\)", low)
+        neg = "not starts_with" in low
+        if neg and len(pats) == 2:
+            n = [d for d in st["dbs"] if d.startswith(pats[0]) and not d.startswith(pats[1])]
+        else:
+            n = [d for d in st["dbs"] if d.startswith(pats[0])] if pats else []
+        return str(len(n)), 0
+    if "count(*) from pg_tables where schemaname='public'" in low:
+        # The staged replacement is asked whether it is COLD. Answering it from the same knob as
+        # the live database would make "the base is not a cold snapshot" untestable.
+        if "newpg_" in db:
+            return str(st.get("base_probe_tables", 0)), 0
+        return str(st.get("public_tables", 0)), 0
+    if "count(*) from pg_proc" in low:
+        return "187", 0
+    if "has_schema_privilege" in low:
+        # `canary_fails` makes the template canary's probe clone answer wrongly, which is the only
+        # way to test what survives a rejected candidate: the candidate must be dropped, never
+        # promoted to the live template name, and (on rebuild) the set-aside template restored.
+        if st.get("canary_fails") and "canary_" in db:
+            return "f", 0
+        return "t", 0
+    if "pg_terminate_backend" in low:
+        return "", 0
+    # Three different queries read pg_db_role_setting and they must be answerable separately, or a
+    # test cannot tell the rebuild REPLAY (alter database postgres set ...) apart from the
+    # cluster-wide PROMOTION (alter role all set ...) — deleting the replay would still leave the
+    # promotion's text in the transcript and the test would stay green over a real regression.
+    if "aclexplode" in low:
+        return st.get("guc_grants", ""), 0
+    if "pg_db_role_setting" in low:
+        if "alter role all set" in low:
+            return st.get("guc_promote", ""), 0
+        if "alter database postgres set" in low:
+            return st.get("guc_replay", ""), 0
+        return st.get("guc_keys", ""), 0
+    if "datacl" in low:
+        return st.get("datacl", "(default)"), 0
+    if "pg_size_pretty" in low:
+        return "\n".join(st["dbs"]), 0
+    if low.startswith("select datname from pg_database"):
+        # Answer the WHERE clause honestly, so a filter that stops filtering shows up as the
+        # extra databases it would then hand to `drop database`.
+        out = list(st["dbs"])
+        m = re.search(r"starts_with\(datname\s*,\s*'([^']*)'\)", low)
+        if m:
+            out = [d for d in out if d.startswith(m.group(1))]
+        elif "like '" in low:
+            # A real LIKE, translated to a regex rather than approximated. The healer asks for
+            # `rig\_%\_newpg\_%` — "somebody else's staged replacement" — and a shim that widened
+            # that to "any rig_ database" would answer a question nobody asked.
+            pat = re.search(r"like '([^']*)'", low).group(1)
+            rx, i = "", 0
+            while i < len(pat):
+                c = pat[i]
+                if c == "\\" and i + 1 < len(pat):
+                    rx += re.escape(pat[i + 1]); i += 2; continue
+                rx += ".*" if c == "%" else ("." if c == "_" else re.escape(c))
+                i += 1
+            out = [d for d in out if re.fullmatch(rx, d)]
+        elif "not in ('template0','template1')" in low:
+            out = [d for d in out if d not in ("template0", "template1")]
+        if "order by datname" in low:
+            out = sorted(out)
+        if "limit 1" in low:
+            out = out[:1]
+        return "\n".join(out), 0
+    return "", 0
+
+
+def main():
+    # `run -j N` and the CI runner both put several workers on this shim at once, and the fixture
+    # state is a read-modify-write of one JSON file. Without a lock a worker's `create database`
+    # can be clobbered by another's, and the test that follows reads as a real failure of the rig
+    # rather than of its double. Postgres serialises these statements; so does this.
+    lock = open(STATE + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+
+    url, stmts, files = parse_argv(sys.argv[1:])
+    st = load()
+    # `fail_files` makes a -f file fail, which is the only way to reach a FAIL verdict and
+    # therefore the only way to test --expect-fail at all. Each entry is a substring of the path:
+    # a test file to fail the test, a --with file to fail the mutation before it is applied.
+    fail_files = st.get("fail_files", [])
+    # `kill_files` SIGKILLs the worker that invoked psql, without letting it record a verdict. It
+    # is the only way to reach "a worker died and produced no result", which is the branch that
+    # decides whether an absent answer reads as a pass.
+    kill_files = st.get("kill_files", [])
+    for f in files:
+        record(url, "FILE %s" % f)
+        for pat in kill_files:
+            if pat in f:
+                os.kill(os.getppid(), 9)
+                sys.exit(1)
+        for pat in fail_files:
+            if pat in f:
+                sys.stderr.write('psql:%s:1: ERROR:  assertion failed\n' % f)
+                sys.exit(1)
+    rc = 0
+    for s in stmts:
+        record(url, s)
+        out, code = answer(st, url, s)
+        st = load()
+        if code:
+            rc = code
+            break
+        if out:
+            sys.stdout.write(out + "\n")
+    sys.exit(rc)
+
+
+main()

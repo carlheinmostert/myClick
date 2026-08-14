@@ -323,6 +323,19 @@ enum PillChromeBuilders {
         var applyRemoveBrush: () -> Void = {}
         var discardRemoveBrush: () -> Void = {}
         var hasAppliedRemovals: () -> Bool = { false }
+        /// "RENDER AGAIN" (A-T91) — does the current frame have the sealed-original re-render path at all?
+        /// False HIDES the action (`LightTableSession.canRenderAgain`): a still has no such path (it is
+        /// corrected in place, never re-developed through the worker), and a developed LEGACY clip with no
+        /// sealed timeline has none either (the worker refuses re-rendering without one) — so unlike the
+        /// stills-only tools above, which exist for the medium and are refused with a reason, a permanently
+        /// disabled "Render again" there would be a mystery that never resolves. Founder brief 2026-08-13:
+        /// hidden, not disabled. Defaults to false so tests and non-Light-Table callers keep their shape.
+        var renderAgainAvailable: () -> Bool = { false }
+        /// A render of the current clip is already in flight or waiting its turn (or the photographer
+        /// paused one). DISABLES the vended action — dimmed, refusing to fire, reason floated on a refused
+        /// tap — so a second ask during a render stays a no-op instead of queueing a second identical pass.
+        var renderAgainBusy: () -> Bool = { false }
+        var onRenderAgain: () -> Void = {}
         var undoAvailable: () -> Bool
         var undoDepth: () -> Int
         var onUndo: () -> Void
@@ -560,6 +573,28 @@ enum PillChromeBuilders {
         // is handled by the shared pill (option b): `FloatingToolPill` fires a drilled branch's `onBranchClose`
         // when the user drills back out of it or when this Edit ancestor closes, so no armed brush survives
         // leaving the Edit group. That is why `edit` itself carries no `onBranchClose`.
+        // A-T91 — "RENDER AGAIN": put the CURRENT clip through the developer once more, from its sealed
+        // original, with the verdicts it already has (no timeline mutation — `LightTableSession.renderAgain`
+        // only re-enqueues, and the worker re-applies the CURRENT verdict rules to the sealed record). Lives
+        // in the Edit cascade because it is a per-clip act, exactly where the other per-photo tools drill.
+        // Vended ONLY when the path exists (a developed clip / Live Photo whose sealed original is still in
+        // the pocket) — hidden for a still rather than disabled, see `renderAgainAvailable`. While a render
+        // of the clip is outstanding the tile is DISABLED with its reason, matching the house
+        // disable-with-reason idiom for a limit that resolves on its own.
+        var editChildren: [PillNode] = [remove, dof]
+        if i.renderAgainAvailable() {
+            editChildren.append(PillNode(
+                id: "pill.surface.lightTable.shared.l1.edit.renderAgain",
+                kind: .action,
+                label: "Render again",
+                glyph: .sfSymbol(on: "arrow.triangle.2.circlepath", off: nil),
+                statusKind: .action,
+                statusExample: i.renderAgainBusy() ? "Rendering" : nil,
+                disabledHintText: { "This clip is already developing. Render again opens when it finishes." },
+                isEnabled: { !i.renderAgainBusy() },
+                activate: i.onRenderAgain
+            ))
+        }
         let edit = PillNode(
             id: "pill.surface.lightTable.shared.l1.edit",
             kind: .branch,
@@ -567,7 +602,7 @@ enum PillChromeBuilders {
             glyph: .sfSymbol(on: "pencil", off: nil),
             statusKind: .branch,
             statusExample: "Remove · Focus",
-            children: [remove, dof],
+            children: editChildren,
             isOn: { i.dofOn() || i.removeOn() || i.hasAppliedRemovals() }
         )
 

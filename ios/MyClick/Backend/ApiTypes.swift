@@ -422,6 +422,30 @@ struct JoinClickParams: Encodable, Sendable {
     }
 }
 
+// MARK: - Organisation invitation (A20)
+
+struct OrganisationInvitationTokenParams: Encodable, Sendable {
+    var invitationToken: String
+
+    enum CodingKeys: String, CodingKey {
+        case invitationToken = "p_invitation_token"
+    }
+}
+
+struct OrganisationInvitationPeek: Decodable, Sendable, Equatable {
+    var organisationId: UUID
+    var organisationName: String
+    var offeredRole: String
+    var memberCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case organisationId = "organisation_id"
+        case organisationName = "organisation_name"
+        case offeredRole = "offered_role"
+        case memberCount = "member_count"
+    }
+}
+
 struct ProposeCaptureParams: Encodable, Sendable {
     var clickID: UUID
     var accountID: UUID

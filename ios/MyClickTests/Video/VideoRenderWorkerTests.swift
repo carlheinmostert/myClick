@@ -476,6 +476,107 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertFalse(worker.isRenderPaused, "the end of a recording must release it")
     }
 
+    /// A-T91 — `isOutstanding` is the worker-queue truth "Render again" refuses on: an id in the WAITING
+    /// queue (here held there deterministically by a recording, which stops `kick()` from starting it) reads
+    /// outstanding, and an id the worker has never been asked for does not. The in-flight half of the answer
+    /// is the same lock-guarded `renderingID` that `test_renderWorker_publishesTheIdItIsTurningOver…` proves
+    /// the pump maintains; what this pins is that the QUEUED state — invisible to the session's published
+    /// mirror — answers too, because that is exactly the state a double-tap would corrupt into a second pass.
+    func test_renderWorker_isOutstanding_seesTheQueuedClip_andNotAStranger() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+        worker.setRecording(true)   // hold the pump so the enqueue stays queued, deterministically
+
+        XCTAssertFalse(worker.isOutstanding(id), "nothing has been asked for yet")
+        worker.enqueue(id)
+        XCTAssertTrue(worker.isOutstanding(id), "a queued clip is owed a render and must read outstanding")
+        XCTAssertFalse(worker.isOutstanding(UUID()), "a clip the worker was never asked for must not")
+    }
+
+    // MARK: - A-T91: the pump's Pass-1 skip decision (`pass1Override`) fails loud, never degrades
+
+    /// A minimal sealed timeline for the override laws — one kept track, content otherwise irrelevant:
+    /// presence and verbatim adoption are the facts under test.
+    private func tinyTimeline(personID: UUID = UUID()) -> VideoTrackTimeline {
+        let obs = VideoTrackObservation(frameIndex: 0, rect: CGRect(x: 1, y: 1, width: 4, height: 4),
+                                        isMatch: true, similarity: 0.5, personID: personID,
+                                        personName: "Carl", associationAmbiguous: false, corroboration: nil)
+        return VideoTrackTimeline(tracks: [VideoTrack(id: UUID(), observations: [obs],
+                                                      personID: personID, personName: "Carl",
+                                                      verdict: .keep)])
+    }
+
+    /// A developed clip (a #669 correction re-render, an A-T91 Render again) rides its SEALED timeline —
+    /// verbatim, so Pass 1 never re-runs and the sealed verdicts are never re-derived.
+    func test_pass1Override_forADevelopedClip_returnsTheSealedTimelineVerbatim() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let timeline = tinyTimeline()
+        try store.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32),
+                                 posterRender: solid(16, 200), faces: [], videoTracks: timeline)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertEqual(try worker.pass1Override(for: id, isResume: false), timeline)
+    }
+
+    /// THE WIPE, REFUSED. A developed clip whose sealed timeline cannot be produced (a legacy pre-#665
+    /// record) used to fall back silently to a full Pass-1 re-analysis, whose completion then OVERWROTE the
+    /// sealed timeline — editorial Show-anyway reveals wiped, verdicts re-derived behind "Render again"'s
+    /// mutates-nothing contract. Now it throws into the pump's ordinary failure path instead.
+    func test_pass1Override_forADevelopedClipWithNoSealedTimeline_refusesLoudly() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        try store.setVideoRender(id: id, renderMovie: Data(repeating: 2, count: 32),
+                                 posterRender: solid(16, 200), faces: [], videoTracks: nil)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertThrowsError(try worker.pass1Override(for: id, isResume: false)) { error in
+            guard let ours = error as? VideoRenderWorker.VideoRenderError,
+                  case .sealedTimelineMissing(let bad) = ours else {
+                return XCTFail("expected sealedTimelineMissing, got \(error)")
+            }
+            XCTAssertEqual(bad, id)
+        }
+    }
+
+    /// A first-time `.rendering` item has nothing to skip with: nil override, Pass 1 as usual. This is the
+    /// normal first-render path, not a fallback.
+    func test_pass1Override_forAFirstRender_runsPass1() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertNil(try worker.pass1Override(for: id, isResume: false))
+    }
+
+    /// A RESUME (A72) rides its checkpointed Pass-1 analysis — the head start that makes pausing beat
+    /// discarding — and a resume paused DURING Pass 1 simply has no checkpoint yet: nil, re-analyse, losing
+    /// only the head start.
+    func test_pass1Override_forAResume_adoptsTheCheckpointedAnalysis_orReanalysesWithoutOne() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: Data(repeating: 1, count: 32),
+                                             placeholderThumbnail: solid(16, 128),
+                                             captureGeometry: .legacyPreBaked)
+        let worker = VideoRenderWorker(store: store)
+
+        XCTAssertNil(try worker.pass1Override(for: id, isResume: true),
+                     "paused during Pass 1: no checkpoint yet, so Pass 1 re-runs — nothing sealed to wipe")
+
+        let timeline = tinyTimeline()
+        try store.setVideoTracks(id: id, timeline: timeline)
+        XCTAssertEqual(try worker.pass1Override(for: id, isResume: true), timeline,
+                       "paused after Pass 1: the checkpointed analysis is adopted verbatim")
+    }
+
     /// A worker whose gate is CLOSED must still render correctly once released — the pause is a delay, never a
     /// truncation. The render is enqueued while "recording", so it cannot start; the recording then ends, and the
     /// clip must come out whole and sealed exactly as an unpaused one does.
@@ -1927,6 +2028,99 @@ final class VideoRenderWorkerTests: XCTestCase {
         XCTAssertEqual(String(VideoRenderWorker.diagLine(d).prefix(20)), stamp)
     }
 
+    // MARK: - A91: the START line — evidence for a render the process died inside
+
+    /// THE START LINE IS THE SAME FIXED SHAPE AS THE OUTCOME LINE, CLOSED BY `OUTCOME=started`. The outcome
+    /// `defer` covers a return and a throw but not a process death — a kill, a Jetsam, a crash mid-render
+    /// used to leave NOTHING, and an in-flight render was invisible to the file entirely. The skeleton
+    /// comparison is the load-bearing half: a reader diffs runs field-by-field, so the entry line must carry
+    /// every section the outcome line carries, zeroed, never a shorter shape of its own.
+    func test_a91_diagStartLine_isTheFixedFieldShape_closedByStarted() {
+        let d = VideoRenderWorker.RenderDiag()
+        let start = VideoRenderWorker.diagLine(d, asStart: true)
+        let outcome = VideoRenderWorker.diagLine(d)
+
+        XCTAssertTrue(start.hasSuffix("OUTCOME=started\n"), "got: \(start)")
+        XCTAssertFalse(start.contains("error="), "a start line is written before anything can fail")
+        XCTAssertTrue(outcome.hasSuffix("OUTCOME=ok\n"),
+                      "the outcome pair keeps its exact former shape — `started` displaces nothing")
+        XCTAssertEqual(Self.fieldSkeleton(of: start), Self.fieldSkeleton(of: outcome),
+                       "the two lines must diff field-by-field;\nstart:   \(start)outcome: \(outcome)")
+
+        // And a start line still LEADS with the dated stamp — it is the line that places an interrupted
+        // render in time, which is the whole reason it exists.
+        XCTAssertNotNil(Self.isoStampFormatter.date(from: String(start.prefix(20))),
+                        "the start line must lead with the ISO-8601 UTC stamp; got: \(start)")
+    }
+
+    /// PRESENT AT ENTRY, OUTCOME STILL PRESENT AT EXIT — against the real file. An unreadable input throws
+    /// at the first load, the earliest a render can die; even that render leaves its started line followed
+    /// by its FAILED line. A started line with NO outcome line after it is the reading this exists to give:
+    /// a render was in flight when the process ended.
+    ///
+    /// COUNTED BY OUTCOME MARKER, NOT BY PHYSICAL LINE. A bridged AVFoundation error prints its userInfo
+    /// across several physical lines, so a FAILED entry is one logical line spanning many — splitting on
+    /// newlines and expecting "+2" was this test's own first failure. The markers are what a reader greps
+    /// for anyway, so they are also the honest thing to assert on.
+    func test_a91_renderMovie_appendsAStartedLineAtEntry_andTheOutcomeLineAtExit() {
+        let tmp = FileManager.default.temporaryDirectory
+        let missing = tmp.appendingPathComponent("a91-missing-\(UUID().uuidString).mov")
+        let out = tmp.appendingPathComponent("a91-out-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let beforeStarted = Self.diagFileLines().filter { $0.hasSuffix("OUTCOME=started") }.count
+        let beforeFailed = Self.diagFileLines().filter { $0.contains("OUTCOME=FAILED") }.count
+
+        XCTAssertThrowsError(try VideoRenderWorker.renderMovie(
+            at: missing, to: out,
+            engine: RecognitionEngine(pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
+            obscurer: RecordingObscurer(),
+            roster: []))
+
+        let after = Self.diagFileLines()
+        XCTAssertEqual(after.filter { $0.hasSuffix("OUTCOME=started") }.count, beforeStarted + 1,
+                       "one attempt writes exactly one entry line")
+        XCTAssertEqual(after.filter { $0.contains("OUTCOME=FAILED") }.count, beforeFailed + 1,
+                       "and exactly one outcome line — even for a render that died at its first load")
+        let lastStarted = after.lastIndex { $0.hasSuffix("OUTCOME=started") }
+        let lastFailed = after.lastIndex { $0.contains("OUTCOME=FAILED") }
+        XCTAssertNotNil(lastStarted); XCTAssertNotNil(lastFailed)
+        if let lastStarted, let lastFailed {
+            XCTAssertLessThan(lastStarted, lastFailed,
+                              "the entry line lands FIRST, its outcome after — a started line with nothing "
+                              + "after it must mean a render the process died inside, never a write-order quirk")
+        }
+    }
+
+    /// The `key=` skeleton of a diag line, in order — the diffable shape. Values vary run to run; the keys
+    /// and their order must not, which is the fixed-field-shape rule every section on the line follows.
+    private static func fieldSkeleton(of line: String) -> [String] {
+        var keys: [String] = []
+        var current = ""
+        for ch in line {
+            if ch.isLetter || ch.isNumber { current.append(ch) }
+            else if ch == "=" { keys.append(current); current = "" }
+            else { current = "" }
+        }
+        return keys
+    }
+
+    /// The diag file's current lines (newline-split, no empties) — empty when it does not exist yet.
+    private static func diagFileLines() -> [String] {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+              let text = try? String(contentsOf: dir.appendingPathComponent("videorender-diag.txt"),
+                                     encoding: .utf8) else { return [] }
+        return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }
+
+    /// The line-leading stamp's exact format, shared by the A70 and A91 stamp assertions.
+    private static let isoStampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return f
+    }()
+
     /// How many bytes two decoded buffers disagree on. Exists so a failure above reads as a number instead of two
     /// megabyte-scale array literals; a length mismatch reports the whole longer buffer as differing.
     private func differingBytes(_ lhs: [UInt8], _ rhs: [UInt8]) -> Int {
@@ -2027,6 +2221,11 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// which is a question about track plumbing, not about what the samples sound like. Everything here runs
     /// headless on the simulator.
     ///
+    /// `audioTailSeconds` extends the AUDIO track that far past the video's end (A39 T2). This is the shape
+    /// Pass 2 writes on every mic-on clip — it flushes the whole audio tail after the last video frame — so a
+    /// fixture can put the ASSET's duration genuinely past the VIDEO track's and a test can tell which of the
+    /// two a consumer read. Requires `includeAudio`; a tail with no audio track is a contradiction, refused loud.
+    ///
     /// THE TWO TRACKS ARE INTERLEAVED BY PRESENTATION TIME, exactly as the render worker writes them (A12). This
     /// used to append every video frame first and only then feed the audio, which is the ordering the worker had
     /// and the ordering that DEADLOCKS: `AVAssetWriter` will not let one input run far ahead of an unfed sibling.
@@ -2042,7 +2241,11 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// space differ, so it is the only branch where a preview frame can disagree with the finished movie.
     static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
                                   includeAudio: Bool = false,
+                                  audioTailSeconds: Double = 0,
                                   transform: CGAffineTransform = .identity) throws -> Data {
+        precondition(audioTailSeconds >= 0, "an audio tail cannot be negative")
+        precondition(audioTailSeconds == 0 || includeAudio,
+                     "audioTailSeconds extends the audio track — it needs includeAudio")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -2079,9 +2282,13 @@ final class VideoRenderWorkerTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
 
         let fps: Int32 = 15
-        // The audio generator, fed in step with the video below rather than in a block after it.
+        // The audio generator, fed in step with the video below rather than in a block after it. Its duration
+        // is the video's plus the requested tail; everything past the last video frame's PTS is placed by the
+        // `flush()` after the video input finishes — the render worker's exact tail ordering.
         let feeder: SilentAudioFeeder? = try audioInput.map {
-            try SilentAudioFeeder(input: $0, duration: CMTime(value: CMTimeValue(frames), timescale: fps))
+            let videoDuration = CMTime(value: CMTimeValue(frames), timescale: fps)
+            let tail = CMTime(seconds: audioTailSeconds, preferredTimescale: 44_100)
+            return try SilentAudioFeeder(input: $0, duration: CMTimeAdd(videoDuration, tail))
         }
         for i in 0..<frames {
             let pts = CMTime(value: CMTimeValue(i), timescale: fps)

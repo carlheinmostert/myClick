@@ -1,0 +1,4 @@
+REPO=/Users/chm/dev/myclick-a18-rig-proof
+SHA=8e3010a524cbda216eb51ed834170ed96bc97f56
+BRANCH=chore/a18-sacrificial-rig-proof
+2026-08-13T14:04:41Z

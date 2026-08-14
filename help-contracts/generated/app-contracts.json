@@ -47,6 +47,20 @@
           "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
         },
         {
+          "hash": "fbf74dce1e46f23a43708eef600d4120d0a791398b50ffc3cc330ca2ce951138",
+          "id": "organisation-invitation-link-opens-in-the-app",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "home",
+            "join"
+          ],
+          "statement": "An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its own once you are signed in. It keeps for fourteen days, and it is forgotten when you sign out, because an invitation belongs to the account it was sent to, not to the phone it was tapped on."
+        },
+        {
           "hash": "9086193bf9e1543524d0b3dc086ebef1c3f5a9e3eac1584fe58901e015e67e0d",
           "id": "orientation-aware-shell",
           "load_bearing": true,
@@ -182,6 +196,19 @@
           "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
         },
         {
+          "hash": "84ce551ed7c392c0fba4939631ee8ef7246e12a556feb44bfcf9fd5a7bcb28f8",
+          "id": "organisation-invitation-accept",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "An Organisation invitation names the Organisation and the role it offers before asking anything of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under your own account, and a licence held for you becomes active at the same moment. An invitation that has expired, been cancelled or already been used reads as not available — the app deliberately does not say which, because the link may be in hands it was never meant for."
+        },
+        {
           "hash": "7b11fa50af276cf22a8de3ff3eb511666521002a31c1e4f360c0c09329c5a0dd",
           "id": "organization-click-category",
           "load_bearing": false,
@@ -289,6 +316,18 @@
             "import-review"
           ],
           "statement": "Light Table working items are sealed in the local encrypted pocket and protected from backup."
+        },
+        {
+          "hash": "c0c0f2d2accf056e054689e1ddcd4a8b6733012a04adaed70c5603f7daacd6e9",
+          "id": "re-develop-ask-survives-a-force-quit",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "Asking for a finished clip to be developed again is written into the clip's sealed journal the moment you ask, and crossed out only when the new version lands or the attempt fails with a message. Force-quitting the app in between loses nothing — the next launch reads the journal and finishes what was asked. An attempt that failed is not retried on its own; the way back is the Retry offered on the clip, and choosing to keep the version you have clears the ask with it."
         },
         {
           "hash": "8f3d043fd4e6d064c4b4399beceeaaed21d5e599a8678b2410f8f1fa54454175",
@@ -579,6 +618,18 @@
           "statement": "Where a refusal message on the Light Table carries a reading time of its own, that time is settled once — at the moment the message goes up, from the surface you were on then. On the film strip that is four seconds; in the loupe it is six, because there you are looking at a single photo. Opening the loupe while a message is up does not restart its time. Clearing a message retires its reading time along with it. The same sentence put up a second time goes up again at a later instant than the first. Closing the Light Table takes a message that is still up down with it. A message that is blank, or only spaces, is not put up at all, and asking for one clears whatever was already there."
         },
         {
+          "hash": "61e4ff7a8a36a89c28c5ee0da1c9e8efadf00f4c600fd41f8aa874d30fc6099a",
+          "id": "render-again-redevelops-a-clip",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's current obscuring rules to the people it already found — useful when an update has improved those rules, because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your decisions; anyone you chose to show or blur stays exactly as you chose. While it develops again the clip wears the same developing treatment as a fresh clip — the grey working picture, the progress ring, what stage it is at, and a pause control — from the moment you ask until the new version lands, and the ask itself is written down, so even force-quitting the app mid-development only pauses it until the next launch picks it up. While the clip is already developing the action waits and says so; if developing again fails, the clip says so and keeps the version you have, with a choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop again — nor on a clip so old it predates the development record it would need."
+        },
+        {
           "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
           "id": "sound-control-on-the-film-strip",
           "load_bearing": false,
@@ -592,7 +643,7 @@
           "statement": "A clip with sound plays with the sound off until you ask for it, and you can ask from the film strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen."
         },
         {
-          "hash": "1f936f95b68b3ecb68369ce45902969cc7d2cd7195f1a062c20da62cfa2eeaaa",
+          "hash": "adaaba88d1dad815740111a9cf06cda1d7733b85b272fa1adb70e4536fb9ea5d",
           "id": "tapping-a-face-in-a-clip",
           "load_bearing": true,
           "roles": [
@@ -602,7 +653,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "Tapping a face in a clip opens a menu in most cases, and where it opens it is the same menu on the film strip and in the loupe. The film strip is the more forgiving of the two on clips — when there is nothing left to change it opens the menu and says so plainly rather than doing nothing. In the loupe the same tap opens that menu for most clips, but not for every one. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch. That is a loupe promise only — on the film strip a blur is never something you tap, markers on or off; open the photo to move, resize or delete it."
+          "statement": "Tapping a face in a clip opens a menu in most cases, and where it opens it is the same menu on the film strip and in the loupe. The film strip is the more forgiving of the two on clips — when there is nothing left to change it opens the menu and says so plainly rather than doing nothing. In the loupe the same tap opens that menu for most clips, but not for every one. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch. That is a loupe promise only — on the film strip a blur is never something you tap, markers on or off; open the photo to move, resize or delete it. Choosing to show or blur someone develops the clip again in the background to apply it, and while that runs the clip wears the same developing treatment as a fresh clip; if the app is quit before it finishes, the clip keeps its previous look until you next change or re-develop it — your choice itself is saved either way."
         },
         {
           "hash": "25cc0897e3bb43354fa70a9b8b7b6c7f2673973b9b1784bdba1119857354636f",
@@ -731,6 +782,18 @@
           "statement": "Mode A still capture feeds the recognition and obscuring pipeline before a result is offered for saving or publishing."
         },
         {
+          "hash": "332162c18a1ea3be2d81d74ce72a4ecb7bec1658894f18e4a9ec8c3348dfd719",
+          "id": "developing-again-never-re-decides-who-was-seen",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "Developing a clip again — after a correction, or from Render again — re-applies the current obscuring rules to the decisions already sealed with the clip. It never runs recognition afresh over them. If the sealed record cannot be read, the attempt refuses and says so, and the clip keeps the version it has. It used to quietly run recognition again in that corner, which could re-decide who was shown and wipe a choice you had made about a person; now nothing about who was recognised, or who you chose to show or blur, can change behind a control whose promise is that it changes nothing."
+        },
+        {
           "hash": "9fcce17968ea6d63424f191c642075b47e511b3bf01f4da45d85618a623f20b6",
           "id": "leaving-the-app-mid-clip-does-not-cut-it-off-instantly",
           "load_bearing": false,
@@ -742,6 +805,18 @@
             "capture-review"
           ],
           "statement": "Switching away from myClick while a clip is still finishing does not throw the work away. myClick asks iOS for a short stretch of time to carry on, so a quick glance at another app often lets the clip finish outright. How long that stretch is is iOS's decision and it is not long. When it runs out, myClick sets the clip aside between frames rather than stopping part-way through one, and the clip says it is paused and picks up when you come back. It does pick up on its own, the next time you open myClick. This is not the message you get for a clip that could not be finished — nothing went wrong, and there is nothing for you to press."
+        },
+        {
+          "hash": "4e3b41de2d40d00e9ad3868fda0df61e296bb02c742ae62ae7e969e11301659e",
+          "id": "markers-keep-time-with-the-movie",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "Face markers on a playing clip keep time with the movie itself. Each new clip writes down, as it develops, how many frames its movie holds and how fast they play, and marker lookups run on that record, so the marker over a face stays on the face to the end of the clip. Markers used to fall behind through playback — around two seconds behind by the end of a longer clip — because time was mapped against the last frame where a face was seen rather than against the movie's own length. A clip developed before this record existed is mapped by measuring the movie as it plays, which reads the same in all but a brief moment while the movie is still loading."
         },
         {
           "hash": "3a1ab551ac65bd892c1c206d49fead417db46a82076b04a059d8075b57c80dff",

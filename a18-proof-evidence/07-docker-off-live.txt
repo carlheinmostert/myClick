@@ -1,0 +1,5 @@
+docker is not on PATH, so ownership of 127.0.0.1:55422 cannot be proven.
+Refusing to act on a stack this rig cannot identify.
+Its checkout stamp names a DIFFERENT checkout: /Users/chm/dev/myclick-a18-rig-proof
+Let that checkout finish, or give this checkout its own stack by setting a unique
+project_id (and ports) in supabase/config.toml.

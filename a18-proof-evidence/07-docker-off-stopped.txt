@@ -1,0 +1,2 @@
+docker is not on PATH, so the containers for 'a18rigproof' cannot be counted or identified.
+Refusing to delete a data volume this rig cannot see.

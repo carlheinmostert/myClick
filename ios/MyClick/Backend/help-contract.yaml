@@ -121,6 +121,12 @@ planned:
     email addresses. The data-access call and its row types are implemented and the SQL is proven, but no
     surface reads them, so there is no user-visible behavior to record yet.'
   - 'issue #819: the school-admin match surface that consumes the verified-email read. Not shipped.'
+  - 'Internal record, A20 (post-2217 wave) — Organisation invitations gave this module two data-access calls
+    (peek and accept) and one sign-out rule: signing out forgets a held Organisation invitation, the same
+    per-account rule Click invitations already follow. The calls are plumbing for the invitation surfaces,
+    whose user-visible behavior is recorded in the app-shell and clicks-membership-premises contracts — the
+    forgotten-on-sign-out rule included. Nothing about how the recognition roster is resolved changed, so no
+    claim is recorded above.'
 help:
   atoms:
   - recognition-set-from-identity

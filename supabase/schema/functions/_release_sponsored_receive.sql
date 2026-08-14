@@ -43,10 +43,14 @@
 -- loosened or a third product added, and would leave 0108 cases I, J and L
 -- asserting against definitions that no longer mention this helper.
 --
--- READS THE PRODUCT ITSELF, and does nothing for a photographer seat. A staffer
--- may hold BOTH a photographer seat and a sponsored streaming seat; releasing
--- the photographer seat must not lapse a receive entitlement that a different
--- seat is funding.
+-- READS THE PRODUCT ITSELF, and does nothing for a photographer seat. Releasing
+-- a photographer seat must not lapse a receive entitlement that a DIFFERENT
+-- (streaming) seat is funding. A21 (2026-08-13) forbids holding BOTH a paid
+-- Organisation photographer seat and a paid Organisation streaming seat at once
+-- — photographer includes streaming (ADR-0042) — so the dual-hold case this
+-- sentence used to describe for Organisation seats is no longer reachable on a
+-- repaired database; the product filter is still what stops a photographer
+-- revoke from touching a personal / Apple streaming entitlement.
 --
 -- ANY SURVIVING SEAT KEEPS THEM ALIVE, FROM ANY ORGANISATION (founder decision
 -- D3, 2026-07-28). Two organisations sponsoring one parent is ordinary — siblings
@@ -277,14 +281,23 @@ begin
         -- Founder decision, 2026-07-27: silent in-app, but a notice is owed. It is
         -- owed whatever state the restore landed on — the fact being explained is
         -- that the school-funded licence ended, not the tier they came back to.
-        perform public._enqueue_account_notice(
-            p_previous_assignee,
-            'sponsorship-withdrawn',
-            'email',
-            v_org,
-            p_licence_id,
-            auth.uid()
-        );
+        --
+        -- A21 SUPPRESSION. _drop_organisation_streaming_for_photographer sets a
+        -- transaction-local GUC before calling here: the streaming seat is being
+        -- superseded because a photographer seat (which includes streaming) is
+        -- being assigned, so receive did not end and a "sponsorship withdrawn"
+        -- email would be a lie. Ordinary withdraw / revoke / remove paths leave
+        -- the GUC unset and still enqueue.
+        if nullif(current_setting('myclick.suppress_sponsorship_notice', true), '') is null then
+            perform public._enqueue_account_notice(
+                p_previous_assignee,
+                'sponsorship-withdrawn',
+                'email',
+                v_org,
+                p_licence_id,
+                auth.uid()
+            );
+        end if;
     end if;
 
     return v_lapsed;

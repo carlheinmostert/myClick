@@ -75,6 +75,15 @@ language sql as $$
     select set_config('request.jwt.claims', json_build_object('sub', p::text)::text, true);
 $$;
 
+create or replace function pg_temp.admit_org_member(p_org uuid, p_account uuid)
+returns void
+language plpgsql as $$
+begin
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (p_org, p_account, 'member', 'active');
+end;
+$$;
+
 do $$
 declare
     v_admin  uuid := gen_random_uuid();
@@ -127,12 +136,12 @@ declare
     v_raised boolean;
     v_msg    text;
 begin
-    insert into auth.users (id, email) values
-        (v_admin, 'sp-admin@test.local'), (v_par, 'sp-parent@test.local'),
-        (v_payer, 'sp-payer@test.local'), (v_other, 'sp-other@test.local'),
-        (v_trial, 'sp-trial@test.local'), (v_stale, 'sp-stale@test.local'),
-        (v_sib,   'sp-sibling@test.local'), (v_staff, 'sp-staff@test.local'),
-        (v_out,   'sp-outsider@test.local');
+    insert into auth.users (id, email, email_confirmed_at) values
+        (v_admin, 'sp-admin@test.local', now()), (v_par, 'sp-parent@test.local', now()),
+        (v_payer, 'sp-payer@test.local', now()), (v_other, 'sp-other@test.local', now()),
+        (v_trial, 'sp-trial@test.local', now()), (v_stale, 'sp-stale@test.local', now()),
+        (v_sib,   'sp-sibling@test.local', now()), (v_staff, 'sp-staff@test.local', now()),
+        (v_out,   'sp-outsider@test.local', now());
     perform pg_temp.become(v_admin); perform public.create_account('sp-admin@test.local');
     perform pg_temp.become(v_par);   perform public.create_account('sp-parent@test.local');
     perform pg_temp.become(v_payer); perform public.create_account('sp-payer@test.local');
@@ -149,18 +158,15 @@ begin
 
     -- EVERY ACCOUNT THIS SCHOOL SEATS IS FIRST A MEMBER OF IT (founder decision
     -- D8). sponsor_stream_seat and the organisation arm of assign_licence both
-    -- require an ACTIVE organisation_membership row, so the parents have to come
-    -- in through an invitation before any seat can reach them. One REUSABLE cohort
-    -- invitation (max_uses null) carries the whole group, which is the flow the
-    -- design describes for a school inviting four hundred parents.
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', null);
-    perform pg_temp.become(v_par);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_payer); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_trial); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_stale); perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_sib);   perform public.accept_organisation_invitation(v_tok);
-    perform pg_temp.become(v_other); perform public.accept_organisation_invitation(v_tok);
+    -- require an ACTIVE organisation_membership row. A22 retired cohort mint, so
+    -- admission here is direct; redemption paths that still need a live token mint
+    -- an addressed invitation at the point of use.
+    perform pg_temp.admit_org_member(v_org, v_par);
+    perform pg_temp.admit_org_member(v_org, v_payer);
+    perform pg_temp.admit_org_member(v_org, v_trial);
+    perform pg_temp.admit_org_member(v_org, v_stale);
+    perform pg_temp.admit_org_member(v_org, v_sib);
+    perform pg_temp.admit_org_member(v_org, v_other);
     perform pg_temp.become(v_admin);
 
     -- AGE THE ENTITLEMENT SUBJECTS OUT OF THEIR SIGNUP TRIAL, ONCE, UP FRONT.
@@ -534,9 +540,7 @@ begin
     --     The sibling joins Riverside too: D8 scopes the membership requirement to
     --     the organisation whose seat is being handed over, so being a Greenfield
     --     parent does not admit them to a Riverside seat.
-    v_tok := public.create_organisation_invitation(
-        v_org2, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_sib); perform public.accept_organisation_invitation(v_tok);
+    perform pg_temp.admit_org_member(v_org2, v_sib);
     perform pg_temp.become(v_other);
     --     Only ONE Riverside seat is ever taken, so a single ordered pick is
     --     unambiguous here in a way that repeated picks from Greenfield were not.
@@ -699,10 +703,12 @@ begin
     --    A PHOTOGRAPHER seat still transfers — the guard must not break what it is
     --    meant to allow — and doing so does NOT lapse the receive entitlement that
     --    v_seat4 is funding, because the helper reads the moved seat's own product.
-    perform public.assign_licence(v_photo3, v_par);
-    perform public.transfer_licence(v_photo3, v_other);
+    --    A21: do not park the photographer seat on v_par first — assigning
+    --    Organisation photographer would drop their Organisation streaming seat.
+    perform public.assign_licence(v_photo3, v_other);
+    perform public.transfer_licence(v_photo3, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo3;
-    assert v_assg = v_other, 'I: transfer_licence did not re-point a photographer seat';
+    assert v_assg = v_staff, 'I: transfer_licence did not re-point a photographer seat';
     select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
     assert v_status = 'active',
         'I: transferring a photographer seat lapsed an entitlement a streaming seat funds';
@@ -718,7 +724,7 @@ begin
     --    Put v_seat4 back so the inventory is clean for the cases below, and hand
     --    v_photo3 back too. Since the 2026-08-09 founder decision
     --    (docs/data-model.md §7.8) one account holds at most one paid photographer
-    --    seat, so leaving this one on v_other would make case J's own positive
+    --    seat, so leaving this one on v_staff would make case J's own positive
     --    control -- assigning v_photo4 to the same account -- fail on the invariant
     --    rather than prove what it is there to prove.
     perform public.withdraw_stream_sponsorship(v_seat4);
@@ -815,8 +821,14 @@ begin
     perform public.propose_capture(v_click, v_par, v_photo);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_par, 'L: propose_capture did not assign the photographer seat';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active', 'L: assigning a photographer seat lapsed a streaming sponsorship';
+    -- A21: assigning Organisation photographer DROPS the Organisation streaming
+    -- seat immediately (photographer includes streaming). Receive still admits via
+    -- the photographer seat; the school_sponsored entitlement row is restored.
+    assert not exists (select 1 from public.licence l
+                        where l.id = v_seat and l.assignee_id = v_par),
+        'L: assigning a photographer seat left the Organisation streaming seat assigned';
+    assert public._stream_entitlement_admits(v_par),
+        'L: after photographer assign, receive no longer admits (photographer should include streaming)';
 
     -- Offering the SAME seat again to the SAME member stays an idempotent no-op.
     -- accept_capture's two-sided flow and every retrying client depend on that, so
@@ -848,9 +860,10 @@ begin
     assert v_raised, 'L: propose_capture re-pointed a seat another account already held';
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_par, 'L: the refused offer still moved the photographer seat away from its holder';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active',
-        'L: the refused offer lapsed an entitlement a different seat funds';
+    -- A21: streaming was dropped at assign; receive continues via photographer
+    -- (status may be none — admits is the real gate).
+    assert public._stream_entitlement_admits(v_par),
+        'L: the refused offer stopped receive that the photographer seat still funds';
 
     -- Moving the seat deliberately is still possible, through the function whose
     -- job that is. This is the escape hatch the refusal points at, so it is asserted
@@ -859,9 +872,10 @@ begin
     perform public.transfer_licence(v_photo, v_other);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo;
     assert v_assg = v_other, 'L: transfer_licence could not move the seat the offer refused to move';
-    select e.status into v_status from public.stream_entitlement e where e.account_id = v_par;
-    assert v_status = 'active',
-        'L: moving a photographer seat lapsed an entitlement a different seat funds';
+    -- A21: streaming was already dropped, so moving the photographer seat away
+    -- ends receive. That is correct — there is no second Organisation seat left.
+    assert not public._stream_entitlement_admits(v_par),
+        'L: after the photographer seat moved away, receive still admitted with no Organisation seat';
 
     assert pg_get_functiondef(to_regprocedure('public.propose_capture(uuid, uuid, uuid)'))
              like '%_release_sponsored_receive%',
@@ -869,24 +883,16 @@ begin
 
     -- N. SEAT RETURN via remove_organisation_member (founder decision D1). This is
     --    the case the design document asserted as a fact and the plan used to
-    --    decline to implement. v_staff joins the organisation, is given BOTH a
-    --    photographer seat and a sponsored streaming seat, and is then removed.
-    --    Both seats must come back, and the sponsorship on the streaming one must
-    --    be released — otherwise the school keeps paying for somebody it removed
-    --    while that person keeps receiving every photo, and the removed staffer's
-    --    publishes keep drawing on the school's prepaid Flow pack. (The wording is
-    --    the 2026-08-09 amendment's: there is no organisation Flow POOL any more.
-    --    An organisation seat now means the school funds that photographer's
-    --    OVERFLOW out of the shared pack, and _flow_pool_for_publisher answers
-    --    "which organisation, if any" rather than "where does the write go".)
+    --    decline to implement. A21: one Organisation seat per account — seat them
+    --    with streaming (the notice-bearing half), then remove. The seat must come
+    --    back and the sponsorship must be released — otherwise the school keeps
+    --    paying for somebody it removed while that person keeps receiving.
     perform pg_temp.become(v_admin);
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
-    perform pg_temp.become(v_staff);
-    perform public.accept_organisation_invitation(v_tok);
-
-    perform pg_temp.become(v_admin);
-    perform public.assign_licence(v_photo2, v_staff);
+    perform pg_temp.admit_org_member(v_org, v_staff);
+    -- Age the signup trial out so admits after removal cannot ride on free_personal.
+    update public.licence l
+       set created_at = now() - (public._signup_trial_window() + interval '1 day')
+     where l.kind = 'free_personal' and l.owner_id = v_staff;
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select e.status, e.sponsoring_organisation_id into v_status, v_sporg
       from public.stream_entitlement e where e.account_id = v_staff;
@@ -897,8 +903,8 @@ begin
 
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
     assert v_assg is null, 'N: removal did not return the STREAMING seat to the pool';
-    select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
-    assert v_assg is null, 'N: removal did not return the PHOTOGRAPHER seat to the pool';
+    assert not public._stream_entitlement_admits(v_staff),
+        'N: removal left the removed staffer still able to receive';
 
     select e.status, e.source, e.sponsoring_organisation_id, e.pre_sponsorship_status
       into v_status, v_source, v_sporg, v_prestat
@@ -913,9 +919,6 @@ begin
      where d.target_account_id = v_staff and d.state = 'pending';
     assert v_n = 1, 'N: removal owed ' || v_n || ' notices, expected exactly one';
 
-    --    And the photographer seat really is free: the removed staffer no longer
-    --    resolves onto the organisation at all, so their overflow would no longer
-    --    be funded by the school's prepaid pack.
     assert public._flow_pool_for_publisher(v_staff) is null,
         'N: a removed staffer''s overflow would still be funded by the school''s Flow pack';
 
@@ -949,7 +952,8 @@ begin
     assert v_assg is null, 'O: the refused assignment still moved the photographer seat';
 
     --    Reinstatement is the named admin act that admits them again, and only
-    --    then do both seats become grantable.
+    --    then do Organisation seats become grantable. A21: photographer includes
+    --    streaming — one seat is enough.
     perform public.reinstate_organisation_member(v_org, v_staff);
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
@@ -958,6 +962,7 @@ begin
       from public.stream_entitlement e where e.account_id = v_staff;
     assert v_status = 'active' and v_source = 'school_sponsored',
         'O: re-sponsoring a reinstated member did not light the entitlement, got ' || v_status;
+    -- Photographer assign supersedes the streaming seat (A21).
     perform public.assign_licence(v_photo2, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
     assert v_assg = v_staff, 'O: a reinstated member could not be handed a photographer seat';
@@ -1002,8 +1007,12 @@ begin
     --    carries its OWN state guard, and a live token in an outsider's hands is the
     --    one way new membership could still reach a suspended school. v_out is a
     --    member of nothing, so nothing but that guard can refuse them.
-    v_tok := public.create_organisation_invitation(
-        v_org, 'member'::public.organisation_role, now() + interval '7 days', 1);
+    select i.invitation_id into v_tok
+      from public.invite_organisation_members_by_email(
+          v_org, array['sp-outsider@test.local'], 'member'::public.organisation_role,
+          now() + interval '7 days') i
+     where i.outcome = 'invited';
+    assert v_tok is not null, 'Q: precondition — addressed invitation for v_out was not minted';
 
     update public.organisation set state = 'suspended' where id = v_org;
 
@@ -1044,11 +1053,12 @@ begin
 
     v_raised := false;
     begin
-        perform public.create_organisation_invitation(
-            v_org, 'member'::public.organisation_role, now() + interval '1 day', 1);
+        perform public.invite_organisation_members_by_email(
+            v_org, array['sp-outsider@test.local'], 'member'::public.organisation_role,
+            now() + interval '1 day');
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'Q: a suspended organisation still minted an invitation';
+    assert v_raised, 'Q: a suspended organisation still invited by address';
 
     v_raised := false;
     begin
@@ -1077,8 +1087,13 @@ begin
     assert v_n = 0, 'Q: a suspended organisation still returned its seat inventory, got ' || v_n;
     select count(*) into v_n from public.list_organisation_members(v_org);
     assert v_n = 0, 'Q: a suspended organisation still returned its roster, got ' || v_n;
-    select count(*) into v_n from public.list_organisation_invitations(v_org);
-    assert v_n = 0, 'Q: a suspended organisation still returned its invitations, got ' || v_n;
+    -- A22: list_organisation_invitations is retired and raises for every caller.
+    v_raised := false;
+    begin
+        perform 1 from public.list_organisation_invitations(v_org);
+    exception when others then v_raised := true;
+    end;
+    assert v_raised, 'Q: list_organisation_invitations should raise (cohort list retired)';
     --    The two reads that replaced the Flow gauge in the 2026-08-09 wave carry
     --    the same posture, and they are the console's WHOLE read surface now, so a
     --    suspended organisation going quiet depends entirely on them.
