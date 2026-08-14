@@ -476,20 +476,7 @@ begin
     assert v_err like '%written once%',
         'K: the in-place edit was refused for the WRONG reason: ' || coalesce(v_err, '');
 
-    -- Rewriting the provenance in place is the same defect wearing the provenance
-    -- column's clothes: 'confirmed' stops meaning anybody proved anything.
-    v_raised := false; v_err := null;
-    begin
-        update public.organisation_membership
-           set contact_email_provenance = 'confirmed'
-         where organisation_id = v_org and account_id = v_joiner;
-    exception when others then v_raised := true; v_err := sqlerrm;
-    end;
-    assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
-    assert v_err like '%written once%',
-        'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
-
-    -- MOVING THE DATE UNDER AN UNCHANGED ADDRESS IS THE THIRD FORM OF THE SAME
+    -- MOVING THE DATE UNDER AN UNCHANGED ADDRESS IS THE SECOND FORM OF THE SAME
     -- DEFECT, and the guard did not cover it until this was written. An UPDATE
     -- touching only recorded_at cleared the all-three early-out, cleared both null
     -- branches, and reached the final IF with the two compared columns unchanged --
@@ -533,11 +520,37 @@ begin
            contact_email_provenance  = 'snapshot',
            contact_email_recorded_at = now()
      where organisation_id = v_org and account_id = v_joiner;
-    select m.contact_email into v_email
+    select m.contact_email, m.contact_email_provenance into v_email, v_prov
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 're-recorded@test.local',
         'K: the ratchet refused a record after an erasure -- write-once became write-never';
+    assert v_prov = 'snapshot', 'K: the re-record did not take the provenance it was given';
+
+    -- REWRITING THE PROVENANCE IN PLACE IS THE THIRD FORM, and it is probed LAST
+    -- for a reason worth writing down. The trigger refuses a CHANGE, so a probe
+    -- that writes a row's existing value is not a probe at all -- the update is a
+    -- no-op, nothing raises, and the assertion passes over a guard it never
+    -- reached. v_joiner arrives at this case reading 'confirmed' (case A: an
+    -- addressed accept), so the snapshot -> confirmed probe this case has always
+    -- used had to move behind the erase-and-re-record above, which puts the row
+    -- back on 'snapshot' first. The direction matters: 'confirmed' silently
+    -- appearing under an address nobody proved is the version of this defect that
+    -- makes the marker worthless.
+    v_raised := false; v_err := null;
+    begin
+        update public.organisation_membership
+           set contact_email_provenance = 'confirmed'
+         where organisation_id = v_org and account_id = v_joiner;
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
+    assert v_err like '%written once%',
+        'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
+    select m.contact_email_provenance into v_prov
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_joiner;
+    assert v_prov = 'snapshot', 'K: the refused provenance rewrite still landed, got ' || v_prov;
 
     -- ---------------------------------------------------------------------
     -- L. ACL + STRUCTURE. The 0018/0032 grant-loss shape, and the tempting join.
