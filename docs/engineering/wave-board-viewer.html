@@ -3028,7 +3028,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "a22118c9",
+      "tip": "0ee92441",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3594,6 +3594,11 @@
               "text": "Play the crossing clip on the Light Table and watch the markers against the faces all the way through. PASS: markers sit on the faces at the START and are STILL on the faces near the END of the clip - before this fix they trailed by about two seconds at the end and snapped back when the loop restarted. Also check: when the picture freezes on the last frame while sound finishes, the markers freeze WITH it. [A39]",
               "status": "Pass",
               "notes": "build 2410 - Carl 2026-08-13: markers hold to the faces start to end. Jitter remains (tracked separately - fragmentation under A70, raw-box trembling stacked as A92)."
+            },
+            {
+              "id": "A-T95",
+              "text": "On the Light Table film strip, play a clip with a person in it and watch the face marker. PASS: it sits calm on the face instead of trembling in place frame to frame. On someone walking it follows them, trailing only very slightly. [A92]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4462,7 +4467,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "43e9dfa8",
+      "tip": "1bad68c7",
       "deviceBuild": null
     },
     {
@@ -4471,7 +4476,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "41e1f440",
+      "tip": "aadf6349",
       "deviceBuild": null
     }
   ],
