@@ -184,6 +184,63 @@ final class TrackMarkerSmoother {
 
     init() {}
 
+    #if MYCLICK_DEVELOPER
+    // A92 INSTRUMENT — the dial moved on device and the drawn box did not, while the sim proves the filter
+    // responds and every draw site routes through here. Four code-reading theories died (unit-dependent beta,
+    // per-tick seek resets, slider echo, track fragmentation — the clip is tracks=1, whole), so the device
+    // answers directly: what floor is IN FORCE at draw time, how often a filter re-seeds, and how far the
+    // output actually sits from the input. One line every ~2 seconds while markers draw, to
+    // `Library/Application Support/marker-diag.txt` — same retrieval recipe as `videorender-diag.txt`.
+    //
+    //   <ts> MKS[floor=<f> calls=<n> faces=<n> seeds=<n> reseeds=<n> held=<n> rawStep=<px> delta=<px>]
+    //
+    //   floor    the minCutoff `params` returned at flush — a stuck dial prints here
+    //   seeds    fresh filters (first sample passes RAW) — ≈calls would be a reset storm
+    //   held     the idempotent dt<=0 arm (same-timestamp re-evals)
+    //   rawStep  mean |raw midX step| between consecutive samples — the input shimmer itself
+    //   delta    mean |smoothed - raw| midX — 0 at a low floor means the filter's output IS the input
+    //
+    // Gated MYCLICK_DEVELOPER (present in ReleaseDev), display-inert, touches nothing sealed.
+    private var diagCalls = 0, diagFaces = 0, diagSeeds = 0, diagReseeds = 0, diagHeld = 0
+    private var diagRawStepSum: CGFloat = 0; private var diagRawStepN = 0
+    private var diagDeltaSum: CGFloat = 0; private var diagDeltaN = 0
+    private var diagRawPrev: [UUID: CGFloat] = [:]
+    private var diagLastFlush = Date()
+
+    private static let diagStamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return f
+    }()
+
+    private func diagFlushIfDue() {
+        guard Date().timeIntervalSince(diagLastFlush) >= 2, diagCalls > 0 else { return }
+        let rawStep = diagRawStepN > 0 ? diagRawStepSum / CGFloat(diagRawStepN) : 0
+        let delta = diagDeltaN > 0 ? diagDeltaSum / CGFloat(diagDeltaN) : 0
+        let line = String(format: "%@ MKS[floor=%.3f calls=%d faces=%d seeds=%d reseeds=%d held=%d rawStep=%.2fpx delta=%.2fpx]\n",
+                          Self.diagStamp.string(from: Date()),
+                          Double(TrackMarkerSmoothing.params.minCutoff),
+                          diagCalls, diagFaces, diagSeeds, diagReseeds, diagHeld,
+                          Double(rawStep), Double(delta))
+        if let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("marker-diag.txt")
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+            } else {
+                try? line.data(using: .utf8)?.write(to: url)
+            }
+        }
+        diagCalls = 0; diagFaces = 0; diagSeeds = 0; diagReseeds = 0; diagHeld = 0
+        diagRawStepSum = 0; diagRawStepN = 0; diagDeltaSum = 0; diagDeltaN = 0
+        diagLastFlush = Date()
+    }
+    #endif
+
     /// Drop every track's filter. Called for the four events that make a resumed filter a LIE about where
     /// the subject is — see `EmbeddedRenderMovieController` for each call site and why it is one.
     func reset() {
@@ -215,12 +272,32 @@ final class TrackMarkerSmoother {
         guard seconds.isFinite else { return faces }
         let out = faces.map { face -> FaceRecord in
             guard let id = face.id else { return face }
+            #if MYCLICK_DEVELOPER
+            if let prior = states[id] {
+                let dt = seconds - prior.seconds
+                if dt <= 0 { diagHeld += 1 }
+                else if dt > TrackMarkerSmoothing.reseedAfterAbsence { diagReseeds += 1 }
+            } else {
+                diagSeeds += 1
+            }
+            if let previousRaw = diagRawPrev[id] {
+                diagRawStepSum += abs(face.rect.midX - previousRaw); diagRawStepN += 1
+            }
+            diagRawPrev[id] = face.rect.midX
+            #endif
             let next = TrackMarkerSmoothing.advance(state: states[id], to: face.rect, seconds: seconds)
             states[id] = next
+            #if MYCLICK_DEVELOPER
+            diagDeltaSum += abs(next.box.midX - face.rect.midX); diagDeltaN += 1; diagFaces += 1
+            #endif
             var smoothed = face
             smoothed.rect = next.box
             return smoothed
         }
+        #if MYCLICK_DEVELOPER
+        diagCalls += 1
+        diagFlushIfDue()
+        #endif
         // Forget tracks that are no longer on screen. Not housekeeping for its own sake: a track absent
         // longer than `reseedAfterAbsence` is re-seeded when it returns anyway, so dropping it here is
         // exactly equivalent in behaviour and bounds the map to the tracks actually being drawn.
