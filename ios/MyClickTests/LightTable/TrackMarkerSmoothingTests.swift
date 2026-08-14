@@ -451,9 +451,9 @@ final class TrackMarkerSmoothingTests: XCTestCase {
         MarkerSmoothingTuning.shared.floor = 0.11
         XCTAssertEqual(TrackMarkerSmoothing.params.minCutoff, 0.11, accuracy: 0.0001,
                        "the dial must reach the params the smoother actually runs at")
-        XCTAssertEqual(OneEuroParams.default.minCutoff, CGFloat(MarkerSmoothingTuning.defaultFloor),
-                       accuracy: 0.0001,
-                       "moving the Light Table dial must never move the viewfinder's own floor")
+        XCTAssertEqual(MarkerSmoothingTuning.defaultFloor, 1.25, accuracy: 0.0001,
+                       "the shipped default is Carl's on-glass pick (build 2418, 2026-08-14) — a drift " +
+                       "here is someone retuning his verdict from a desk")
         XCTAssertEqual(TrackMarkerSmoothing.params.beta, 0,
                        "replay runs WITHOUT the speed channel — device-measured (marker-diag, build 2417): " +
                        "sealed-box shimmer moves at ~1,000px/s, so any beta drowns the floor dial entirely")

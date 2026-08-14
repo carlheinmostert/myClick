@@ -161,11 +161,12 @@ enum TrackMarkerSmoothing {
 final class MarkerSmoothingTuning: ObservableObject {
     static let shared = MarkerSmoothingTuning()
 
-    /// THE SHIPPED VALUE — the viewfinder's floor, derived rather than restated (AF73: a retyped constant
-    /// is how a reset button ends up resetting to the wrong number). The dial exists because this value
-    /// failed A-T95/96 at rest; once Carl names a calmer one on glass, THIS default moves there and the
-    /// dial stays for the next re-ask.
-    static let defaultFloor: Double = Double(OneEuroParams.default.minCutoff)
+    /// THE SHIPPED VALUE — CARL'S, PICKED ON GLASS: 1.25, dialled live on the 12 mini, build 2418,
+    /// 2026-08-14 ("1.25 feels optimal for now"), with the speed channel off so the floor governs
+    /// everything. It began life derived from the viewfinder's 0.4; that number was measured best on the
+    /// dump and still failed A-T95/96 at rest, which is the whole reason this is a dial. The dial stays —
+    /// this default is where a fresh install starts, and "for now" is recorded as said.
+    static let defaultFloor: Double = 1.25
 
     /// The live floor `TrackMarkerSmoothing.params` reads. Seeded by `AppSettings` at launch.
     @Published var floor: Double = MarkerSmoothingTuning.defaultFloor
