@@ -4346,6 +4346,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A34"
+            },
+            {
+              "branch": "fix/ci-invitation-drain-stubs",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A34"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4365,7 +4372,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "514e8cad",
+      "tip": "0a2f5e31",
       "deviceBuild": null
     }
   ],
