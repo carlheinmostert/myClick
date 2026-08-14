@@ -31,6 +31,40 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     );
   }
 
+  // THE SEAT THIS CASE IS ABOUT TO ALLOCATE HAS TO BE ALLOCATABLE, and until this
+  // existed nothing said so. assign_licence refuses a second photographer seat for
+  // one account "whoever is paying for them" -- ACROSS Organisations -- and
+  // reset_test_organisation only unassigns seats in THIS one. So a photographer seat
+  // left on this account anywhere else makes the allocate below fail with a server
+  // sentence about state, thirty seconds later, in a click timeout that names a
+  // dialog and not the reason.
+  //
+  // It reads every Organisation the account is in, which is the same scope the
+  // server's refusal has.
+  const otherOrgs = (await userRpc(session.accessToken, "list_my_organisations", {}, "orgs")) || [];
+  const held = [];
+  for (const org of otherOrgs) {
+    const rows =
+      (await userRpc(
+        session.accessToken,
+        "list_organisation_member_rows",
+        { p_organisation_id: org.organisation_id },
+        `rows-${org.organisation_id}`,
+      )) || [];
+    for (const r of rows) {
+      if (r.account_id === session.userId && r.licence_product) {
+        held.push(`${org.name}(${org.organisation_id}): ${r.licence_product}`);
+      }
+    }
+  }
+  if (held.some((h) => h.endsWith("photographer"))) {
+    throw new Error(
+      `${name}: this account already holds a photographer seat, so the allocate below ` +
+        `cannot succeed. Held now: ${held.join("; ")}. reset_test_organisation only ` +
+        `clears seats in the test Organisation.`,
+    );
+  }
+
   await page.locator('.nav-card[data-room="members"]').click();
   await page.waitForFunction(() => {
     const room = document.getElementById("members-room");
