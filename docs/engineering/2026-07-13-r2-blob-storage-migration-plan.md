@@ -1,6 +1,6 @@
 # R2 blob-storage migration plan — Supabase Storage → Cloudflare R2
 
-> **For the implementer:** this is a migration of a *live, deployed* backend (the streaming relay on staging), executed via the normal feature-branch → staging flow, built on workline X69's live edge function v7. It is grounded in [ADR-0041](../adr/0041-encrypted-blobs-on-cloudflare-r2.md) (the R2 decision) and [ADR-0042](../adr/0042-flow-pricing-photographer-metered.md) (the Flow meter). Verify each phase against a real round-trip (publish → deliver → decrypt) and a fresh `supabase db reset`, not just types. Data-flow overview: the Library diagram "r2_blob_storage_migration_dataflow".
+> **For the implementer:** this is a migration of a *live, deployed* backend (the streaming relay on staging), executed via the normal feature-branch → staging flow, built on wave X69's live edge function v7. It is grounded in [ADR-0041](../adr/0041-encrypted-blobs-on-cloudflare-r2.md) (the R2 decision) and [ADR-0042](../adr/0042-flow-pricing-photographer-metered.md) (the Flow meter). Verify each phase against a real round-trip (publish → deliver → decrypt) and a fresh `supabase db reset`, not just types. Data-flow overview: the Library diagram "r2_blob_storage_migration_dataflow".
 
 **Goal:** move the encrypted stream-blob *bytes* from the Supabase `stream-blobs` Storage bucket to Cloudflare R2, keeping Supabase as the control plane, and add the ADR-0042 Flow delivery meter — without weakening the blind relay or the direct-fetch rule.
 
@@ -10,11 +10,11 @@
 
 ## Global constraints
 
-Copied verbatim from ADR-0041/0042 and the workline landmines — every task inherits these:
+Copied verbatim from ADR-0041/0042 and this wave's landmines — every task inherits these:
 
 - **Bytes NEVER through Supabase.** Blob bytes flow device ↔ R2 directly via pre-signed URL. Never proxy ciphertext through an edge function — that re-bills the egress this migration exists to escape. (ADR-0041 §2.2, a standing landmine.)
 - **The relay stays blind.** R2 holds only ciphertext; the per-blob AES-256-GCM key stays wrapped under the Click's current `GroupKeyVersion` in Postgres (`stream_blob.wrapped_blob_key`); Cloudflare never holds a key or plaintext. (ADR-0041 §2.3.)
-- **Build on X69's v7**, keep its deliver-sidecar fix — `face_regions_ciphertext_b64` is forwarded on the deliver path. Do not regress to v6. (Workline X69.)
+- **Build on X69's v7**, keep its deliver-sidecar fix — `face_regions_ciphertext_b64` is forwarded on the deliver path. Do not regress to v6. (Wave X69.)
 - **Pre-signed URL TTL ≈ 30–60 s**, opaque object keys (no Click/subject/kind decodable from the path). (`PROTOCOL.md` §11.3–§11.4; ADR-0041 §2.2.) Current v7 uses 120 s — tighten to 60 s.
 - **The Flow meter goes in `fetch_stream_blob_ciphertext` only** — after the five gates, immediately before the return — counted **once per recipient per photo**, debited from the **publisher**. **Never** meter `fetch_for_reblur` (a privacy op starts no paid clock). (ADR-0042 §2.3; handover.)
 - **Non-destructive to deployed history.** New migrations use pure-integer versions and are applied via `apply_migration` to staging *and* committed to git in the same session (see [ADR-0043](../adr/0043-home-out-of-band-migrations-into-git-replay-folder.md)).
@@ -187,5 +187,5 @@ Per the triggering-feature rule, these land *with* the migration, not later:
 - [ADR-0042 — Flow pricing](../adr/0042-flow-pricing-photographer-metered.md) — the delivery meter this wires in.
 - [ADR-0016 — Streaming relay distribution and Light-Table publish](../adr/0016-streaming-relay-distribution-and-light-table-publish.md) — the parent feature (its §2.1 object-store choice is what ADR-0041 amends).
 - [ADR-0043 — Home out-of-band streaming migrations into git's replay folder](../adr/0043-home-out-of-band-migrations-into-git-replay-folder.md) — the migration discipline (pure-integer, apply-and-commit-together) this plan follows.
-- Workline X69 server brief — `docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md` — owner of the v7 edge fn and the final `fetch_stream_blob_ciphertext` this builds on.
+- Wave X69 server brief — `docs/engineering/2026-07-13-x69-stream-deliver-sidecar-server-brief.md` — owner of the v7 edge fn and the final `fetch_stream_blob_ciphertext` this builds on.
 - `PROTOCOL.md` §11 (public `myclick-protocol` repo) — the normative pre-signed-fetch spec.

@@ -1,6 +1,6 @@
 # Video Develop — Sampled Recognition Speed-Up (spec)
 
-> Status: **Design signed off** (founder, 2026-07-13) · Triggered by workline X · stack item **X63**
+> Status: **Design signed off** (founder, 2026-07-13) · Triggered by wave X · stack item **X63**
 > Date: 2026-07-13 · Owner: video-develop pipeline
 > Visual: Library → Design studies → *Video develop — sampled recognition (proposed)* (`docs/diagrams/video-develop-sampled-recognition.html`).
 > Ratification: an ADR + a `PROTOCOL.md` §8.14–8.15 delta land with the implementation, after bench verification.

@@ -129,7 +129,7 @@ So the real floor is one narrow case: a **non-admin whose admin has vanished**. 
 - The `account.identity_public_key` column and both RPCs that write it (`create_account`, `publish_identity_key`) are on a retirement path. Anything reading that column — including `StreamEnvelopeCrypto.deviceID(fromIdentityPublicKey:)` — must move to the device table.
 - ADR-0019's Option D banner copy is now **wrong for the concurrent case**. It advises re-joining or asking an admin to re-admit, which cannot resolve a two-device conflict. It needs a second message for "active on another device."
 - Stages 1+2 are a cryptographic change and land spec-first, code-second, with the device-key ledger tested against relay-insertion attempts specifically — a test that asserts a wrap is refused for a device absent from the ledger.
-- The two-phone testing rig (workline AK) should use **two accounts**, not one account on two phones, until Stage 1 lands. One account on two devices is the broken configuration and will produce misleading results.
+- The two-phone testing rig (wave AK) should use **two accounts**, not one account on two phones, until Stage 1 lands. One account on two devices is the broken configuration and will produce misleading results.
 
 ## 9. Relates to
 
@@ -141,7 +141,7 @@ So the real floor is one narrow case: a **non-admin whose admin has vanished**. 
 
 ## 10. Amendment (2026-07-28) — Stage 0 also caught the sequential case
 
-*Founder decision, Carl, 2026-07-28. Written after the sequential failure was reproduced and root-caused on the A-B rig (workline AU). This section does not reopen §3 — the on-demand takeover control stays rejected — and does not touch Stages 1-4.*
+*Founder decision, Carl, 2026-07-28. Written after the sequential failure was reproduced and root-caused on the A-B rig (wave AU). This section does not reopen §3 — the on-demand takeover control stays rejected — and does not touch Stages 1-4.*
 
 ### 10.1 What was found
 

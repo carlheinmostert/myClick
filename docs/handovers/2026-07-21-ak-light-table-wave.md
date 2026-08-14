@@ -1,4 +1,4 @@
-# Handover — AK workline, light-table wave (2026-07-21)
+# Handover — wave AK, on the light-table integration branch (2026-07-21)
 
 Written for an agent working in a **different toolset** (Cursor or similar) that does not have
 this session's skills, memory files, or MCP connections. Everything needed is either in this
@@ -62,7 +62,7 @@ commit **direct to `main`** — never to a code branch, never via PR.
 
 ## The wave board
 
-A JSON registry tracking every active workline. It lives on `main` at
+A JSON registry tracking every active wave. It lives on `main` at
 `docs/engineering/integration-wave-board.json`, with a viewer at
 `docs/engineering/wave-board-viewer.html`. Never hand-edit the JSON; drive it with the script.
 
@@ -70,15 +70,15 @@ A JSON registry tracking every active workline. It lives on `main` at
 # read the whole board
 python3 <(git -C /Users/chm/dev/myClick show origin/main:scripts/waveboard.py) read
 
-# status of this workline
+# status of this wave
 python3 <(git -C /Users/chm/dev/myClick show origin/main:scripts/waveboard.py) \
   status --worktree "$PWD" --branch feat/phone-a-to-b-testing
 ```
 
-**This workline is `AK`**, branch `feat/phone-a-to-b-testing`, targeting wave
-`light-table-wave-july` whose integration branch is `integ/light-table-wave-july`.
+**This wave is `AK`**, branch `feat/phone-a-to-b-testing`, targeting the integration
+branch `integ/light-table-wave-july` (board group `light-table-wave-july`).
 
-The board also carries a per-workline **stack** — the list of items with confidence scores
+The board also carries a per-wave **stack** — the list of items with confidence scores
 (`stack-list --branch feat/phone-a-to-b-testing`). Items AK2, AK4, AK7, AK8, AK9 and AK11 were
 built today and are marked `built`; each carries in its `gap` field what device test it still
 owes. AK6 and AK15 remain `stacked`.
@@ -92,11 +92,11 @@ Two traps with the board:
   silently and both exit 0.
 
 Separately, `docs/wave-status/` on `main` is a **cross-session open-items tracker** —
-`wave-status.json` is the source of truth, `viewer.html` renders it. Other worklines run
-concurrently on this same wave; check it before assuming an item is unowned. A handover written
-the same day for workline **OCD** sits at
+`wave-status.json` is the source of truth, `viewer.html` renders it. Other waves run
+concurrently on the same integration branch; check it before assuming an item is unowned. A handover written
+the same day for wave **OCD** sits at
 `docs/handovers/2026-07-21-live-photo-retention-and-leak-handover.md`, covering Live Photo
-retention and the develop leak — different workline, same wave.
+retention and the develop leak — a different wave, same integration branch.
 
 ## Current state, verified
 
@@ -107,7 +107,7 @@ Every figure below was checked with a command, not remembered.
 | Wave tip | `e89e8739` on `integ/light-table-wave-july` |
 | Build number at that tip | **2030** (auto-stamped from `git rev-list --count`) |
 | Build on Carl's iPhone | **2020** — ten commits behind |
-| Workline row status | `In progress`, `baseMismatch: false` |
+| Wave row status | `In progress`, `baseMismatch: false` |
 | Unmerged from today | `chore/canonical-function-files` (see below) |
 | Protocol repo | `main` at `53df821`; branch `protocol/group-key-recipient-wrap-v1` is **3 commits ahead, pushed, unmerged** |
 
@@ -290,6 +290,6 @@ Each of these cost real time today.
 
 ---
 
-*Written 2026-07-21 at the close of the AK workline session. Every state figure in this document
+*Written 2026-07-21 at the close of wave AK. Every state figure in this document
 was verified with a command at time of writing; re-check anything load-bearing before acting on
-it, because the wave moves several times a day.*
+it, because the integration branch moves several times a day.*

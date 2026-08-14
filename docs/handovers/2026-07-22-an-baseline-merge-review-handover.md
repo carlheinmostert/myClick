@@ -1,4 +1,4 @@
-# Handover — AN workline: baseline merge, duplicate-access-path review, comment audit (2026-07-22)
+# Handover — wave AN: baseline merge, duplicate-access-path review, comment audit (2026-07-22)
 
 Written for an agent picking this up in a **different toolset (Cursor)**, with none of the
 originating conversation. Everything needed is in this document or reachable with plain
@@ -7,7 +7,7 @@ originating conversation. Everything needed is in this document or reachable wit
 ## Table of contents
 
 1. [Orientation](#1-orientation)
-2. [The wave board and this workline](#2-the-wave-board-and-this-workline)
+2. [The wave board and this wave](#2-the-wave-board-and-this-wave)
 3. [Current state, verified](#3-current-state-verified)
 4. [What this session did](#4-what-this-session-did)
 5. [Decisions waiting on Carl](#5-decisions-waiting-on-carl)
@@ -39,7 +39,7 @@ answer, anything he must decide in ONE numbered list. **Do not file GitHub issue
 come back to him in conversation as stack items. Never install to his phone without explicit
 per-session permission. Read `CLAUDE.md` at the repo root before anything else.
 
-## 2. The wave board and this workline
+## 2. The wave board and this wave
 
 Board JSON lives on `main`; drive it only with the script (never hand-edit, writes are SERIAL —
 two concurrent `update-row` calls clobber silently):
@@ -51,8 +51,8 @@ python3 <(git -C /Users/chm/dev/myClick show origin/main:scripts/waveboard.py) s
 
 | Field | Value |
 |---|---|
-| Wave | `light-table-wave-july`, integration branch `integ/light-table-wave-july` |
-| Workline | **AN**, head branch `fix/photos-permission-string` |
+| Integration branch | `integ/light-table-wave-july` |
+| Wave | **AN**, head branch `fix/photos-permission-string` |
 | Row status | `Handover` (this doc is the pickup brief) |
 | Registered worktree | `/Users/chm/dev/myClick/.claude/worktrees/wb-baseline-photos-perm` |
 | Member branches | mode-b-picker-residue, render-temp-reaper-coverage, band-scrub-keyphoto-autocommit, gate-school-narrowing-recipient-principal, review-constants-consolidation — **all merged** |
@@ -67,7 +67,7 @@ Every figure checked with a command at write time. The wave moves; re-verify bef
 
 | | Value |
 |---|---|
-| Wave tip | **`7e6fab89`** — two merge rounds this session (`a3bdd6cb` → `59909826` → `7e6fab89`) |
+| Integration branch tip | **`7e6fab89`** — two merge rounds this session (`a3bdd6cb` → `59909826` → `7e6fab89`) |
 | Round-2 full suite | **baseline-clean**: 3228 executed / 1 skipped / 2 failures, both the known pair by name (FloatingToolPillHitTests glass-padding, StreamViewModelCacheTests videoPayload). Log `/private/tmp/claude-501/an-r2-run.log`; judge only with `python3 <(git show origin/main:scripts/test-baseline.py) check --log <log>` |
 | Protocol repo `main` | `74d223e` — Files-picker copy bounded normatively (§8), second correction after `0964737` |
 | myClick `main` | moving (board commits); carries ADR-0038 third bridge (`035065ef`), the review report (`439596b2`), and this handover + the partial audit findings |
@@ -143,7 +143,7 @@ AN24 (comment-audit resumption — the chunk briefs are reproducible from its te
 `stream-blob-url` compares `error.code` to `no_data_found` but PostgREST sends `P0002` —
 dead 404 branch, missing blob reads as "Couldn't decrypt"; fix is one comparison), AN27
 (`stream-blob-shred` missing `verify_jwt=false` in config.toml — silent drain-stall trap).
-The OCD workline's stack (`fix/video-face-marker-tracking`) still holds its own built items
+The OCD wave's stack (`fix/video-face-marker-tracking`) still holds its own built items
 awaiting the same device pass.
 
 ## 7. The device test list
@@ -217,5 +217,5 @@ older leftovers (`elated-maxwell-133bff` etc.).
 
 ---
 
-*Written 2026-07-22 at handover of the AN workline. Every state figure was verified with a
-command at write time; the wave moves several times a day — re-check anything load-bearing.*
+*Written 2026-07-22 at handover of wave AN. Every state figure was verified with a
+command at write time; the integration branch moves several times a day — re-check anything load-bearing.*

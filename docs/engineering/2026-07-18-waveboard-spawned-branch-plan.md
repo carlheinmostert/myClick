@@ -4,8 +4,8 @@
 > (recommended) or `superpowers:executing-plans` to implement this plan
 > task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** make a workline's spawned branches first-class members of its wave
-board row, so they are visible, addressable, and impossible to lose at merge or
+**Goal:** make a wave's spawned branches first-class members of its row on the
+wave board, so they are visible, addressable, and impossible to lose at merge or
 close.
 
 **Architecture:** each row keeps `featureBranch` as its head and gains an
@@ -112,7 +112,7 @@ user copy is the newer one. Measured 2026-07-18:
 | `wb-session-continue` | 77 | 86 | drifted, user ahead |
 
 The user copies carry rules the repo copies never received: the
-"Workspace = workline" hard rule, the new-worktree isolation hard rule, and the
+"Workspace = wave" hard rule, the new-worktree isolation hard rule, and the
 `move_agent_to_root` guidance. Every later task edits these files, so the
 duplicate is collapsed to one copy first — otherwise an edit lands on whichever
 copy the agent happened to open, and the drift widens.
@@ -120,7 +120,7 @@ copy the agent happened to open, and the drift widens.
 > **DECIDED (Carl, 2026-07-18): keep `EnterWorktree`.** The newer user copy of
 > `wb-session-continue` replaces `EnterWorktree` with `move_agent_to_root` (the
 > cursor-app-control MCP). Take the user copy's **rules** — the
-> "Workspace = workline" hard rule and the isolation rules — but keep the repo
+> "Workspace = wave" hard rule and the isolation rules — but keep the repo
 > copy's `EnterWorktree` call and its surrounding wording. `EnterWorktree` is
 > available in every harness; `move_agent_to_root` is Cursor-specific and absent
 > from some sessions, so a skill that calls it fails there outright.
@@ -186,7 +186,7 @@ git commit -m "chore(skills): reconcile wb-session-* against the ~/.claude copie
 
 The skills existed twice — in the repo and in ~/.claude as plain directories —
 and start, handover and continue had drifted, with the user copies carrying
-the Workspace = workline and worktree-isolation rules the repo copies never
+the Workspace = wave and worktree-isolation rules the repo copies never
 received. Repo now matches; the duplicates become symlinks."
 ```
 
@@ -630,7 +630,7 @@ def add_member(
 
     A spawn merges into its head by default and a probe merges nowhere. Both
     patterns are already in the history — the af/* family merged straight to
-    integ while workline V merged into feat/general2 — so the default is only a
+    integ while wave V merged into feat/general2 — so the default is only a
     default and `merge_target` always wins.
     """
     if role not in MEMBER_ROLES:
@@ -951,7 +951,7 @@ Register it:
 python3 scripts/waveboard.py branches --label AF
 ```
 
-Expected: workline AF's head listed with a real `state`. Read-only; nothing written.
+Expected: wave AF's head listed with a real `state`. Read-only; nothing written.
 
 - [ ] **Step 7: Commit**
 
@@ -1284,7 +1284,7 @@ git add scripts/waveboard.py scripts/tests/test_waveboard.py
 git commit -m "feat(waveboard): status reports which member you are on, and drift
 
 Standing on an unrecorded branch that descends from a row's member now reports
-drift and names the parent workline, instead of a bare 'registered: false'."
+drift and names the parent wave, instead of a bare 'registered: false'."
 ```
 
 ---
@@ -1708,7 +1708,7 @@ In the "At or above 95% — build" section, after the test-authoring block, add:
 ````markdown
 ### The build's branch, if it gets its own
 
-When a graduated item is built on its own branch rather than on the workline's
+When a graduated item is built on its own branch rather than on the wave's
 branch, record it against the row **as the branch is cut**, not later:
 
 ```bash
@@ -1732,7 +1732,7 @@ Leave the six-column stack table exactly as it is.
 Replace step 2 ("Drop the row") with a gate that runs first:
 
 ````markdown
-## 2. Check every branch the workline owns
+## 2. Check every branch this wave owns
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) close-check \
@@ -1755,7 +1755,7 @@ retires the row and orphans every spawn it owns.
 | it is still live work | leave the row open; do not close the session |
 
 Retire nothing while anything is blocked. The row is the only record that
-these branches belong to this workline, so pruning it strands them.
+these branches belong to this wave, so pruning it strands them.
 
 Re-run `close-check` after the dispositions; continue only on exit 0.
 ````
@@ -1814,7 +1814,7 @@ was spared:
 A worktree whose branch is an **unmerged member** of a live board row is always
 a keep, and the table must say so. Removing it strands the branch: the worktree
 path is a prune trigger, and pruning the row deletes the only record that the
-branch belongs to that workline.
+branch belongs to that wave.
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "<path>" --branch "<branch>"

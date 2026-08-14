@@ -1,6 +1,6 @@
 # Video capture geometry deferral — stop rendering on the camera's queue
 
-Workline AN4, item A24. The video recorder used to orient, crop and scale every frame in real
+Wave AN4, item A24. The video recorder used to orient, crop and scale every frame in real
 time, inside a 33 ms budget it did not fit. That work now happens once, later, in the render
 pass that was already decoding and re-encoding every frame anyway.
 

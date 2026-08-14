@@ -1,6 +1,6 @@
 # Camera self-timer — design spec
 
-*Status: approved by Carl 2026-07-23 via design workshop on workline AQ (`feat/minor-camera-features`). Interactive mockup: [camera-self-timer-ft-mockup.html](../../mockups/camera-self-timer-ft-mockup.html). Icon approach locked: **D · Clock hand**.*
+*Status: approved by Carl 2026-07-23 via design workshop on wave AQ (`feat/minor-camera-features`). Interactive mockup: [camera-self-timer-ft-mockup.html](../../mockups/camera-self-timer-ft-mockup.html). Icon approach locked: **D · Clock hand**.*
 
 ## Table of contents
 

@@ -1,6 +1,6 @@
 # Video audio — capture the track, and control it on playback
 
-Workline AN4. Two features that only make sense together: myClick records video with **no
+Wave AN4. Two features that only make sense together: myClick records video with **no
 audio track at all**, and none of its three playback surfaces has an honest sound control.
 Shipping the first without the second gives you clips that play sound you cannot silence.
 
@@ -34,7 +34,7 @@ says so outright — `VideoSampleRecorder` in `CameraSession.swift` carries a st
 `VIDEO-ONLY … TODO: record audio track`.
 
 Everything downstream of that is waiting for a track that never arrives. That is why this
-workline is much smaller than it first looks, and why its risk sits almost entirely in the
+wave is much smaller than it first looks, and why its risk sits almost entirely in the
 second half.
 
 The second gap is on the other side of the product. Because no clip has ever had sound, no
@@ -58,7 +58,7 @@ this design exactly: a muted capture records no audio track so other apps' audio
 a mic-on capture records a microphone track into the sealed pocket original; Pass 2 remuxes that
 track into the obscured render unchanged, never analysing, stripping, or rewriting samples; and
 audio is stated as an honest limit, because myClick obscures faces and not voices. §8.14 says
-the same about Pass 2. **No protocol change is owed by this workline** — only the copy check in
+the same about Pass 2. **No protocol change is owed by this wave** — only the copy check in
 section 8.
 
 **The Stream wire already carries an audio capability bit.** `StreamVideoWire` writes `hasAudio`
@@ -167,7 +167,7 @@ they are one piece of work.
 **Two neighbouring players are hardcoded in opposite directions.** `LivePhotoStripPeek` forces
 mute; `LivePhotoAperturePlayback` forces unmute. Neither is user-controllable. The strip peek
 should stay muted (it is an idle auto-peek, not a play). The aperture long-press loop is out of
-scope for this workline by decision 1 in section 7, but its hardcoded unmute becomes visible the
+scope for this wave by decision 1 in section 7, but its hardcoded unmute becomes visible the
 moment clips have sound, so it is named here rather than left to be discovered.
 
 **The three states.** Derived, never stored:
@@ -199,7 +199,7 @@ fallback violation waiting to happen.
 The correct shape is a single owner that takes the **union** of the two demands — "the camera
 wants the microphone" and "a playback surface wants sound" — and derives one category from it.
 Not two callers each setting a category. This is a small refactor and it belongs to this
-workline, because this workline is what creates the second caller.
+wave, because this wave is what creates the second caller.
 
 It also carries decision 3: an explicit unmute must sound even when the hardware silent switch is
 on. The polite muted default uses `.ambient`, which the silent switch silences — so unmuting a
@@ -213,7 +213,7 @@ Carl, in session, 2026-07-26:
 
 1. **"The light table loop" means the loupe.** The loupe and the Film Strip share one player, so
    both are in scope. The Live Photo long-press aperture loop is a separate player and is **not**
-   in scope for this workline (its hardcoded unmute is noted in section 5).
+   in scope for this wave (its hardcoded unmute is noted in section 5).
 2. **The playback control is part of this feature, not a follow-up.** Recording the track and
    being able to silence it on playback ship together.
 3. **An explicit unmute sounds even on silent.** Switch to `.playback`; restore `.ambient` on
@@ -245,12 +245,12 @@ Taken after the confidence-gate analysis surfaced four more product calls, same 
    in the first fraction of every Video clip. Video already has the elapsed-timer HUD and haptics
    as feedback. The comment asserting these cues "are never mixed into the sealed movie" was free
    until now and is corrected with this change.
-10. **The two unbounded writer spins are bounded in this workline.** `LivePhotoPairing.copySamples`
+10. **The two unbounded writer spins are bounded in this wave.** `LivePhotoPairing.copySamples`
     and `StreamVideoTrimmer` both spin on `isReadyForMoreMediaData` with no timeout and no
     `writer.status` check. They are dormant only because no clip has ever carried a second track;
     Part 1 makes them two-input writers, which is the exact shape that wedged the prototype on
     device. `LivePhotoPairing` sits on the develop-to-Photos path, so a wedge there hangs a
-    develop with no escape. This workline creates the hazard, so per the house rule it owns the
+    develop with no escape. This wave creates the hazard, so per the house rule it owns the
     fix, copying `VideoRenderWorker`'s existing bounded-stall pattern.
 11. **The microphone is requested only on an explicit toggle, never at camera open.**
     `applyMicrophone` has two call sites and one is `onAppear` with the persisted setting, so an
@@ -267,7 +267,7 @@ that "the product copy says so plainly rather than implying the clip is fully an
 Until now that claim cost nothing, because no clip had sound. **This feature makes it real.** A
 stranger's voice, or a child's name spoken aloud, survives into a published clip — past a face
 obscure that worked perfectly. Per the house rule that a feature ships its own brand and protocol
-updates, the honest line lands **with this workline**: one sentence at the mic toggle, in the
+updates, the honest line lands **with this wave**: one sentence at the mic toggle, in the
 founder voice, saying that myClick obscures faces and does not remove sound.
 
 Voice is biometric data under POPIA and GDPR. The mitigation myClick actually has is that the
@@ -295,7 +295,7 @@ on device.
 6. A mic-off clip on the same surfaces: the control shows the no-sound state, dimmed and
    non-interactive.
 7. A mic-on clip in Stream: opens muted, unmutes, and re-mutes without pausing.
-8. A pre-existing clip recorded before this workline: shows the no-sound state everywhere, never
+8. A pre-existing clip recorded before this wave: shows the no-sound state everywhere, never
    an unmute that does nothing.
 
 ## 10. Blast radius

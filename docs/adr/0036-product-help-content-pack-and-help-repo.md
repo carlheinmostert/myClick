@@ -1,6 +1,6 @@
 # ADR 0036 — Product Help: dedicated help repo + versioned content pack
 
-*Status: Accepted (2026-07-09). Workline AB (`feat/mobile-web-friendly-product-guide`).*
+*Status: Accepted (2026-07-09). Wave AB (`feat/mobile-web-friendly-product-guide`).*
 
 ## Table of contents
 

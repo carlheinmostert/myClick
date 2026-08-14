@@ -1,6 +1,6 @@
 # The loupe joins the control band — one overlay system for the whole Light Table
 
-> **Workline X52 (loupe half).** The [Light Table + Stream overlay design](light-table-stream-overlay-spec.md) (approved 2026-07-12) settled where every overlay lives on the Light Table's centred **plate** and on the Stream cell — and explicitly held the **loupe** (the magnified single-photo inspect/edit surface, `LightTableInspectEditor`) out of scope. The plate's control band shipped as **X58** (build 1688, Pass). The loupe was left on the old model: labels drawn **on the photo** and scrubbers pinned to the **bottom edge**. This doc records Carl's decision (2026-07-13) to finish the job: **the loupe joins the same reserved-zone control-band system.** One coherent overlay system spanning the strip and the loupe — not two.
+> **Wave X52 (loupe half).** The [Light Table + Stream overlay design](light-table-stream-overlay-spec.md) (approved 2026-07-12) settled where every overlay lives on the Light Table's centred **plate** and on the Stream cell — and explicitly held the **loupe** (the magnified single-photo inspect/edit surface, `LightTableInspectEditor`) out of scope. The plate's control band shipped as **X58** (build 1688, Pass). The loupe was left on the old model: labels drawn **on the photo** and scrubbers pinned to the **bottom edge**. This doc records Carl's decision (2026-07-13) to finish the job: **the loupe joins the same reserved-zone control-band system.** One coherent overlay system spanning the strip and the loupe — not two.
 >
 > **Amended 2026-07-26 — the Lens/Provenance base row NO LONGER RESERVES SPACE; it overlays the bottom of the picture behind a soft gradient scrim, and no photo resizes for it. The reserve was applied only to the CENTRED filmstrip plate, so every photo shrank by the band's 34pt the instant it became the centred one and grew back when it stopped being centred — scrolling the strip made every photo pulse (founder-reported with a screen recording, 2026-07-26; his words: "I want no photo resize"). The reserved-zone principle SURVIVES for this surface's play/scrub transport, and is now STRONGER there: the loupe's transport reserve is CONSTANT — held whether or not a transport is currently mounted — so paging from a still to a video, and opening the loupe on a video while its movie is still loading, no longer resize the picture. The transport still RESERVES rather than overlays, deliberately: AN-T4 / OCD46 rejected the overlaid play/scrub capsule on device, and that rejection was confirmed on 2026-07-26 to be about the play/scrub capsule only, never the Lens/Provenance row. [Rule 3 of the shared contract](#3-the-shared-overlay-contract), the band bullets in [§4](#4-what-moves-in-the-loupe--from-on-photo-chips-to-the-band), [the reserved-zone layout](#5-the-reserved-zone-layout-in-the-loupe) with its sketch, the band column of [§7](#7-overlay-to-zone-reference-loupe), the plate-band claim in [§8](#8-what-this-does-not-change), and two [open dials](#10-open-dials) are superseded in part and preserved below as history — see [section 12](#12-amendment-2026-07-26--the-band-overlays-the-picture-the-transport-reserve-turns-constant). The one-system decision this doc exists to record is untouched — the two surfaces still share one band, and they now share one no-resize rule as well.**
 
@@ -158,7 +158,7 @@ different systems.
 - **Reuse.** One band component, one grow-a-row playback grammar, one merged status chip — mounted by both
   surfaces. No parallel loupe implementation to keep in sync.
 - **It closes the X52 collision class on the loupe too.** The plate's Lens-label-behind-playback collision
-  ([X52's original symptom](light-table-stream-overlay-spec.md#what-each-workline-gets-from-this-spec)) was
+  ([X52's original symptom](light-table-stream-overlay-spec.md#what-each-wave-gets-from-this-spec)) was
   latent in the loupe as well — an on-photo label plus a bottom-edge scrubber is the same un-owned-corner
   problem. Reserved zones make it impossible by construction, not merely avoided by careful tuning.
 
@@ -232,7 +232,7 @@ surfaces read as one system — is a **follow-up** for the Library.
 ## 11. Provenance
 
 Decided by Carl on 2026-07-13. Extends the [Light Table + Stream overlay design](light-table-stream-overlay-spec.md)
-(approved 2026-07-12) — the loupe half of workline **X52**; the plate half shipped as **X58** (build 1688).
+(approved 2026-07-12) — the loupe half of wave **X52**; the plate half shipped as **X58** (build 1688).
 
 Related documents: the [overlay spec](light-table-stream-overlay-spec.md) (the reserved-zone principle and
 the plate band this doc extends to the loupe), the [Light Table layout spec](../light-table-layout-spec.md)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>myClick — the wb-session-* workline lifecycle</title>
+<title>myClick — the wb-session-* wave lifecycle</title>
 <style>
   :root{
     --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
@@ -97,9 +97,9 @@
 </style>
 </head>
 <body>
-  <h2 class="sr-only">This diagram traces the lifecycle of a work session on the myClick wave board, driven by six wb-session skills. Every skill begins with the same Step Zero, the registration guard, which asks the board helper whether this branch is already a registered workline: if the branch was cut off the wrong base the guard reports a base mismatch and the skill stops fail-closed, and if the branch is not yet registered the skill lazy-runs the start flow first. wb-session-start picks a worktree, picks the work type which fixes the base branch and the branch prefix, cuts a correctly named branch off the confirmed base, and registers the workline as one row on the board, then surfaces a session handle of the form label-dash-branch for the user to paste as the session name because a session cannot be renamed programmatically. From there the session runs wb-session-update any number of times to record status, pull-request number, build number, or a test verdict onto its row, and eventually wb-session-close to prune or mark the row and optionally remove the worktree and archive the session; the myclick continuous-integration pipeline also calls close at merge time. A parallel rendezvous lets a long session hand off: wb-session-handover writes a handoff document into local scratch, stores it against the row, and marks the row Handover; then in a fresh session wb-session-continue finds the Handover row, enters its worktree, reads the stored document into context, and flips the row back to In progress. wb-session-stack keeps a local, per-session stack of parked ideas that never executes until an explicit go. The wave board itself is the live registry on origin-slash-main: an array of integration waves plus two standing lanes, one for staging and one for main which documents and bench share; each row carries a base and a merge target and a letter label that is the workline. Reads use git show of origin-slash-main; every write goes through an ephemeral detached worktree off origin-slash-main, serialized with fetch and retry, and the only writer is the helper script waveboard-dot-py, always invoked branch-independently by piping the copy that lives on main. Local scratch under the user projects directory holds the per-workline stack file and the handover documents and never touches git; the board row only carries a pointer and a count to them. Colour marks where each thing lives: gold is the lifecycle spine of the six skills, blue is the board registry on origin-slash-main, green is local scratch that never touches git, violet is the ephemeral writer, red is the fail-closed base-mismatch stop, and warm marks the session handle surfaced for manual paste. The colour only reinforces; the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+  <h2 class="sr-only">This diagram traces the lifecycle of a work session on the myClick wave board, driven by six wb-session skills. Every skill begins with the same Step Zero, the registration guard, which asks the board helper whether this branch is already a registered wave: if the branch was cut off the wrong base the guard reports a base mismatch and the skill stops fail-closed, and if the branch is not yet registered the skill lazy-runs the start flow first. wb-session-start picks a worktree, picks the work type which fixes the base branch and the branch prefix, cuts a correctly named branch off the confirmed base, and registers the wave as one row on the board, then surfaces a session handle of the form label-dash-branch for the user to paste as the session name because a session cannot be renamed programmatically. From there the session runs wb-session-update any number of times to record status, pull-request number, build number, or a test verdict onto its row, and eventually wb-session-close to prune or mark the row and optionally remove the worktree and archive the session; the myclick continuous-integration pipeline also calls close at merge time. A parallel rendezvous lets a long session hand off: wb-session-handover writes a handoff document into local scratch, stores it against the row, and marks the row Handover; then in a fresh session wb-session-continue finds the Handover row, enters its worktree, reads the stored document into context, and flips the row back to In progress. wb-session-stack keeps a local, per-session stack of parked ideas that never executes until an explicit go. The wave board itself is the live registry on origin-slash-main: an array of integration waves plus two standing lanes, one for staging and one for main which documents and bench share; each row carries a base and a merge target and a letter label that names the wave. Reads use git show of origin-slash-main; every write goes through an ephemeral detached worktree off origin-slash-main, serialized with fetch and retry, and the only writer is the helper script waveboard-dot-py, always invoked branch-independently by piping the copy that lives on main. Local scratch under the user projects directory holds the per-wave stack file and the handover documents and never touches git; the board row only carries a pointer and a count to them. Colour marks where each thing lives: gold is the lifecycle spine of the six skills, blue is the board registry on origin-slash-main, green is local scratch that never touches git, violet is the ephemeral writer, red is the fail-closed base-mismatch stop, and warm marks the session handle surfaced for manual paste. The colour only reinforces; the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
 
-  <h1>myClick — the wb-session-* workline lifecycle</h1>
+  <h1>myClick — the wb-session-* wave lifecycle</h1>
   <p class="sub">The six <b>wb-session-*</b> skills manage a work session's whole life against the <b>wave board</b> — the live registry of every line of work. Colour marks <b>where each thing lives</b>: <b style="color:var(--spine)">gold = the lifecycle spine</b> (the six skills), <b style="color:var(--board)">blue = the board registry</b> (canonical on <code style="color:#bcd">origin/main</code>), <b style="color:var(--scratch)">green = local scratch</b> (stack + handovers, never git), <b style="color:var(--writer)">violet = the ephemeral writer</b> (a throwaway detached worktree + <code style="color:#bcd">waveboard.py</code>), <b style="color:var(--stop)">red = the fail-closed STOP</b>. Every skill starts with the same <b style="color:var(--stop)">registration guard (0)</b>. Numbers and solid-vs-dashed lines carry the diagram; colour just reinforces it. Hover any node or edge for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
 
   <div class="card stage">
@@ -262,10 +262,10 @@
         <circle class="badge" cx="198" cy="413" r="12"/><text class="bt" x="198" y="417" text-anchor="middle">2</text>
       </g>
 
-      <!-- 3 register the workline (writes a row) -->
+      <!-- 3 register the wave (writes a row) -->
       <g class="node-g" data-tip="t3" data-kind="node">
         <rect class="node-bg spine-bg" x="180" y="492" width="300" height="68" rx="9"/>
-        <text class="t" x="330" y="516" text-anchor="middle">register the workline</text>
+        <text class="t" x="330" y="516" text-anchor="middle">register the wave</text>
         <text class="tcode" x="330" y="534" text-anchor="middle">waveboard.py register --base --merge-target</text>
         <text class="ts" x="330" y="550" text-anchor="middle">idempotent · assigns the next letter label</text>
         <circle class="badge" cx="198" cy="513" r="12"/><text class="bt" x="198" y="517" text-anchor="middle">3</text>
@@ -365,14 +365,14 @@
         <circle class="badge-board" cx="778" cy="185" r="12"/><text class="bt" x="778" y="189" text-anchor="middle">12</text>
       </g>
 
-      <!-- 13 a ROW: the workline record -->
+      <!-- 13 a ROW: the wave record -->
       <g class="node-g" data-tip="t13" data-kind="board">
         <rect class="node-bg board-bg" x="760" y="316" width="530" height="118" rx="10"/>
-        <text class="t" x="1025" y="340" text-anchor="middle">a row = one workline</text>
+        <text class="t" x="1025" y="340" text-anchor="middle">a row = one wave</text>
         <text class="tcode" x="1025" y="360" text-anchor="middle">label (A,B,C…)  ·  featureBranch  ·  intoInteg (status)</text>
         <text class="tcode" x="1025" y="378" text-anchor="middle">base → mergeTarget   (usually equal, overridable)</text>
         <text class="tcode" x="1025" y="396" text-anchor="middle">worktree · pr/prs · build · tests[]</text>
-        <text class="ts" x="1025" y="416" text-anchor="middle">the letter label IS the workline; base drives the guard</text>
+        <text class="ts" x="1025" y="416" text-anchor="middle">the letter label IS the wave; base drives the guard</text>
         <circle class="badge-board" cx="778" cy="337" r="12"/><text class="bt" x="778" y="341" text-anchor="middle">13</text>
       </g>
 
@@ -459,7 +459,7 @@
         <li><b style="color:var(--stop)">Red = the fail-closed STOP.</b> Step 0, the registration guard every skill runs first. If the branch's <code>base</code> is provably not an ancestor of the branch → <code>baseMismatch</code> → the skill stops before work compounds on a wrongly-based branch.</li>
         <li><b style="color:var(--board)">Blue = the board registry.</b> Steps 11–13: the JSON that is canonical on <code>origin/main</code> — waves + two standing lanes, each holding rows. Reads use <code>git show origin/main:</code>, never the working-tree copy.</li>
         <li><b style="color:var(--writer)">Violet = the one writer.</b> Step 14: <code>waveboard.py</code>, invoked branch-independently, writing through an ephemeral detached worktree off <code>origin/main</code>, serialized with fetch+retry. It is the ONLY thing that mutates the board.</li>
-        <li><b style="color:var(--scratch)">Green = local scratch.</b> Step 15: the per-workline stack file and the handover docs, under the user projects dir — they NEVER touch git. The row only carries a pointer + a count to them.</li>
+        <li><b style="color:var(--scratch)">Green = local scratch.</b> Step 15: the per-wave stack file and the handover docs, under the user projects dir — they NEVER touch git. The row only carries a pointer + a count to them.</li>
         <li><b style="color:var(--handle)">Warm = the session handle.</b> Step 4: <code>&lt;label&gt;-&lt;branch&gt;</code>, surfaced for the user to paste as the session name (we can't rename a session programmatically).</li>
         <li><b>Greyscale-safe:</b> colour only reinforces — numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
       </ul>
@@ -496,7 +496,7 @@
     </div>
   </div>
 
-  <p class="foot"><b>The board is a document.</b> It follows the same "docs live on main" discipline as the rest of the repo — canonical on <code>origin/main</code>, read with <code>git show</code>, and mutated only through <code>waveboard.py</code>, which does its write in a throwaway detached worktree off <code>origin/main</code> and pushes there. That single-writer + fetch-retry protocol is what lets many concurrent sessions edit one board safely. <b>The letter label is the workline</b>; the session handle <code>&lt;label&gt;-&lt;branch&gt;</code> is what a session pastes as its name so the transcript and the board line up. <b>Local scratch</b> (the stack file and the handover docs) never touches git — the row carries only a pointer and a count, refreshed at meaningful moments, never per stack edit. This diagram is the follow-up flagged in the wave board contract doc ("A polished house-standard diagram of the registry … belongs in the Library under How it works").</p>
+  <p class="foot"><b>The board is a document.</b> It follows the same "docs live on main" discipline as the rest of the repo — canonical on <code>origin/main</code>, read with <code>git show</code>, and mutated only through <code>waveboard.py</code>, which does its write in a throwaway detached worktree off <code>origin/main</code> and pushes there. That single-writer + fetch-retry protocol is what lets many concurrent sessions edit one board safely. <b>The letter label names the wave</b>; the session handle <code>&lt;label&gt;-&lt;branch&gt;</code> is what a session pastes as its name so the transcript and the board line up. <b>Local scratch</b> (the stack file and the handover docs) never touches git — the row carries only a pointer and a count, refreshed at meaningful moments, never per stack edit. This diagram is the follow-up flagged in the wave board contract doc ("A polished house-standard diagram of the registry … belongs in the Library under How it works").</p>
 
   <div id="tip" role="tooltip" aria-hidden="true"></div>
 
@@ -511,7 +511,7 @@
      ============================================================ */
   var TIPS = {
     t0: { n:"0", title:"Step 0 — the registration guard", kind:"stop", body:
-      "Every wb-session-* skill runs this first, before doing anything. It asks the board helper 'is this worktree + branch already a registered workline?' by running waveboard.py status (the board's only tool, run straight from the copy on main). Three outcomes: baseMismatch true → the branch was cut off the WRONG base (its recorded base is provably not an ancestor of the branch), so the skill STOPS fail-closed and warns, before work compounds on a mis-based branch; registered false → the skill lazy-runs the wb-session-start flow (steps 1-4) first, then continues; registered true → proceed. Fail-closed = when unsure, halt rather than risk the wrong action." },
+      "Every wb-session-* skill runs this first, before doing anything. It asks the board helper 'is this worktree + branch already a registered wave?' by running waveboard.py status (the board's only tool, run straight from the copy on main). Three outcomes: baseMismatch true → the branch was cut off the WRONG base (its recorded base is provably not an ancestor of the branch), so the skill STOPS fail-closed and warns, before work compounds on a mis-based branch; registered false → the skill lazy-runs the wb-session-start flow (steps 1-4) first, then continues; registered true → proceed. Fail-closed = when unsure, halt rather than risk the wrong action." },
 
     tReg: { title:"registered?", body:
       "The guard's core question: does a row on the board already exist for this branch? The board is the live registry, so 'no row' means this session isn't tracked yet. YES → drop into the requested skill's own steps. NO → run wb-session-start (1-4) to create the row first, then come back." },
@@ -522,17 +522,17 @@
     t2: { n:"2", title:"cut the branch off the base (fail loud)", body:
       "Cuts the correctly-named branch off the CONFIRMED base: git switch -c <prefix>/<slug> origin/<base>. Preconditions HALT rather than paper over: a dirty working tree (uncommitted changes) → stop and ask (never reset/stash silently); a throwaway branch that already carries commits not on the base → stop and ask (those commits would be orphaned). Any git error fails loud — it never proceeds to registration with a half-created branch." },
 
-    t3: { n:"3", title:"register the workline", kind:"board", body:
+    t3: { n:"3", title:"register the wave", kind:"board", body:
       "Creates (or idempotently updates) this branch's ROW on the board via waveboard.py register, passing --base and --merge-target. Idempotent = running it again on an already-registered branch updates the existing row instead of duplicating. It prunes dead rows first, creates the standing lane (staging or main) if the target is a lane and it's missing, assigns the next free uppercase LETTER label (A, B, C…), and appends the row. The board write itself goes through the single writer (step 14)." },
 
     t4: { n:"4", title:"surface the <label>-<branch> handle", kind:"handle", body:
-      "The workline's LETTER label plus its branch — e.g. K-feat/recognition-cold-start — is surfaced for the user to paste as the session name, so the transcript and the board line up. We CANNOT rename a session programmatically (the CCD session name is user-owned), so this is an explicit manual paste. Start ends with a summary table and this handle." },
+      "The wave's LETTER label plus its branch — e.g. K-feat/recognition-cold-start — is surfaced for the user to paste as the session name, so the transcript and the board line up. We CANNOT rename a session programmatically (the CCD session name is user-owned), so this is an explicit manual paste. Start ends with a summary table and this handle." },
 
     t5: { n:"5", title:"wb-session-update — record onto the row", body:
       "Records what changed onto this session's row: a status (In progress / Merged / Handover / Open / Closed), a PR (pull-request) number (also folded into the prs[] array), a build number a fix shipped in, a changed merge target, or a per-test verdict (Pending / Pass / Fail / Blocked / Deferred). It maps each to a waveboard.py update-row flag and touches only the fields that actually changed. REPEATABLE — a session updates its row any number of times across its life." },
 
-    t6: { n:"6", title:"wb-session-close — retire the workline", body:
-      "Retires a finished workline. For a standing-lane row whose branch is merged (or whose worktree is being removed), it runs waveboard.py prune to drop the row cleanly; if the branch is abandoned unmerged, it MARKS the row (e.g. status Closed) so the board reads honestly rather than faking a merge. Then it offers — each only on an explicit yes — to remove the worktree (via ExitWorktree) and to archive the session. Integration-WAVE rows are retired by the myclick-ci wave-close flow, not here." },
+    t6: { n:"6", title:"wb-session-close — retire the wave", body:
+      "Retires a finished wave. For a standing-lane row whose branch is merged (or whose worktree is being removed), it runs waveboard.py prune to drop the row cleanly; if the branch is abandoned unmerged, it MARKS the row (e.g. status Closed) so the board reads honestly rather than faking a merge. Then it offers — each only on an explicit yes — to remove the worktree (via ExitWorktree) and to archive the session. Integration-WAVE rows are retired by the myclick-ci wave-close flow, not here." },
 
     t7: { n:"7", title:"wb-session-handover — package for pickup", body:
       "Packages a long session so a fresh one can take over. It invokes the existing 'handoff' skill to write a compact handoff document (capturing PRs, plans, diffs by path), then waveboard.py handover-store copies that doc into LOCAL scratch (~/.claude/projects/-Users-chm-dev-myClick/handovers/<branch-slug>.md), sets the row status to Handover, and records the pointer on the row. The doc itself never touches git — only the row status + pointer land on the board. This is where session A ends." },
@@ -541,19 +541,19 @@
       "Run at the top of a NEW session to take over paused work. It reads the board, finds the row(s) whose status is Handover, enters the right worktree with the EnterWorktree tool (offering to recreate it from the branch if the path is gone), runs the registration guard now that it's in the worktree, reads the stored handover doc fully into context (that doc is the brief), and flips the row back to In progress. It never starts fresh work under an old handover — the doc says what to do next." },
 
     t9: { n:"9", title:"wb-session-stack — a held list that never runs", body:
-      "Keeps this session's STACK: a captured-but-not-executed list of ideas and to-dos, stored in LOCAL scratch (no git write). Each item gets the id <label><n> (e.g. K4) from the workline label and a state (stacked / building / done / dropped). After ANY change it reflects the whole stack back as a markdown table — the load-bearing habit. Stacking NEVER executes, builds, merges, or deploys until an explicit 'go'; feedback ('looks good') is not a go. Only 'go' graduates an item into real work." },
+      "Keeps this session's STACK: a captured-but-not-executed list of ideas and to-dos, stored in LOCAL scratch (no git write). Each item gets the id <label><n> (e.g. K4) from the wave label and a state (stacked / building / done / dropped). After ANY change it reflects the whole stack back as a markdown table — the load-bearing habit. Stacking NEVER executes, builds, merges, or deploys until an explicit 'go'; feedback ('looks good') is not a go. Only 'go' graduates an item into real work." },
 
     t10:{ n:"10", title:"myclick-ci pipeline (external caller)", body:
       "The ship pipeline that promotes a wave from an integration branch to staging and out to TestFlight (Apple's beta-distribution service), and releases staging to production. At MERGE time it calls wb-session-close / waveboard.py prune to retire the merged wave or row — so wave rows are retired by CI, not by a hand-edit of the board." },
 
     t11:{ n:"11", title:"the wave board — the live registry", kind:"board", body:
-      "The single registry of every active line of work in the repo. The canonical DATA is integration-wave-board.json on origin/main; the human-readable schema is the contract doc. It is regenerated into a self-contained HTML viewer so anyone can open it and see every workline in flight. READS use git show origin/main:… after a git fetch — never the working-tree copy on a feature branch, which drifts and is not the registry." },
+      "The single registry of every active line of work in the repo. The canonical DATA is integration-wave-board.json on origin/main; the human-readable schema is the contract doc. It is regenerated into a self-contained HTML viewer so anyone can open it and see every wave in flight. READS use git show origin/main:… after a git fetch — never the working-tree copy on a feature branch, which drifts and is not the registry." },
 
     t12:{ n:"12", title:"waves[] — waves + two standing lanes", kind:"board", body:
       "The board's waves[] array holds two kinds of entry, rendered with the same table shape. An INTEGRATION WAVE is one integ/* integration branch with feature-branch rows that merge INTO it; it is promoted to staging as a unit and carries the phone-build plumbing. A STANDING LANE (tagged kind:\"lane\") is just a long-lived target branch with rows — there are exactly two: 'staging' (app/engineering code straight to staging) and 'main' (DOCUMENTS and BENCH work, which both merge to main and share this one lane). Lanes are created on demand the first time something targets them." },
 
-    t13:{ n:"13", title:"a row = one workline", kind:"board", body:
-      "Every row — in a wave or a lane — is one workline. Load-bearing fields: label (the workline LETTER, unique in its wave/lane), featureBranch (the branch it lives on), base (the branch it was cut FROM — drives the registration guard), mergeTarget (the branch it merges TO — usually equal to base, independently overridable), intoInteg (the row status), worktree (absolute path), pr/prs, build, tests[] (per-test verdicts), and stack {count, building} (a cheap summary of the local stack, refreshed at meaningful moments only). The letter label IS the workline." },
+    t13:{ n:"13", title:"a row = one wave", kind:"board", body:
+      "Every row — under an integration branch or on a standing lane — is one wave, and one session's whole context. Load-bearing fields: label (the wave's LETTER, unique in its group), featureBranch (the branch it lives on), base (the branch it was cut FROM — drives the registration guard), mergeTarget (the branch it merges TO — usually equal to base, independently overridable), intoInteg (the row status), worktree (absolute path), pr/prs, build, tests[] (per-test verdicts), and stack {count, building} (a cheap summary of the local stack, refreshed at meaningful moments only). The letter label IS the wave." },
 
     t14:{ n:"14", title:"the only writer — scripts/waveboard.py", kind:"writer", body:
       "The ONE thing that mutates the board — Python-3 stdlib-only, deterministic, safe under concurrency. It is invoked branch-independently by piping the copy that lives on main: python3 <(git show origin/main:scripts/waveboard.py) … — so every worktree runs the one canonical copy with no per-branch drift. Each WRITE: fetch main; create a throwaway DETACHED worktree at origin/main; apply the mutation there; regenerate the viewer; commit; push to main; on a non-fast-forward rejection, reset and RE-APPLY from scratch, retrying up to five times. The temp worktree is always removed in a finally. A --dry-run flag does everything except commit/push." },
@@ -565,11 +565,11 @@
     F1: { n:"F1", edge:true, title:"flow F1 · guard → registered?", body:
       "Solid flow edge. The registration guard's result feeds the branch that decides whether this session already has a row." },
     F2: { n:"F2", edge:true, title:"flow F2 · registered YES → into the skill", body:
-      "Solid flow edge. Already a workline: drop into the requested skill's own steps (shown here continuing down the start body as the worked example)." },
+      "Solid flow edge. Already a registered wave: drop into the requested skill's own steps (shown here continuing down the start body as the worked example)." },
     F3: { n:"F3", edge:true, title:"flow F3 · pick worktree/type → cut branch", body:
       "Solid flow edge. Once the worktree and work type are chosen (fixing the base + prefix), start moves to cutting the branch." },
     F4: { n:"F4", edge:true, title:"flow F4 · cut branch → register", body:
-      "Solid flow edge. With the branch safely cut off the confirmed base, the workline is registered as a row." },
+      "Solid flow edge. With the branch safely cut off the confirmed base, the wave is registered as a row." },
     F5: { n:"F5", edge:true, title:"flow F5 · register → surface handle", body:
       "Solid flow edge. After the row exists, start surfaces the <label>-<branch> handle for the user to paste as the session name." },
     F6: { n:"F6", edge:true, title:"flow F6 · start → update", body:
@@ -577,7 +577,7 @@
     F7: { n:"F7", edge:true, title:"flow F7 · update repeats", body:
       "Solid flow edge — the self-loop. wb-session-update is repeatable: a session records status / PR / build / test verdicts onto its row any number of times across its life." },
     F8: { n:"F8", edge:true, title:"flow F8 · update → close", body:
-      "Solid flow edge. When the work is finished, the session runs wb-session-close to retire the workline." },
+      "Solid flow edge. When the work is finished, the session runs wb-session-close to retire the wave." },
     F9: { n:"F9", edge:true, title:"flow F9 · update → handover", body:
       "Solid flow edge. Instead of closing, a long session can hand off: it branches to wb-session-handover to package the work for a fresh session." },
     F10:{ n:"F10", edge:true, title:"flow F10 · handover → continue (rendezvous)", body:

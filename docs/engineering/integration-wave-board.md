@@ -3,8 +3,8 @@
 **Short name:** Wave board
 
 The wave board is the **live registry of every active line of work** in the
-repo. It began life tracking only integration waves; it now also tracks
-standing worklines against `staging` and `main`. A family of **wb-\*** session
+repo. It began life tracking only work headed for an integration branch; it now
+also tracks standing waves against `staging` and `main`. A family of **wb-\*** session
 skills manages a work session's whole lifecycle against it.
 
 ## Table of contents
@@ -12,8 +12,8 @@ skills manages a work session's whole lifecycle against it.
 - [What the board is](#what-the-board-is)
 - [Where it lives](#where-it-lives)
 - [Waves and lanes](#waves-and-lanes)
-- [Rows: the workline record](#rows-the-workline-record)
-- [The workline letter and the session handle](#the-workline-letter-and-the-session-handle)
+- [Rows: the wave record](#rows-the-wave-record)
+- [The wave letter and the session handle](#the-wave-letter-and-the-session-handle)
 - [The read/write protocol](#the-readwrite-protocol)
 - [The helper: scripts/waveboard.py](#the-helper-scriptswaveboardpy)
 - [The wb-\* skill family](#the-wb-skill-family)
@@ -26,8 +26,9 @@ skills manages a work session's whole lifecycle against it.
 
 ## What the board is
 
-Every session that does real work registers itself on the board as one **row**
-(a "workline") under a **wave** or a **lane**. The row records where the work
+Every session that does real work registers itself on the board as one **row**.
+That row is a **wave** — the whole context for that session — grouped under the
+**integration branch** it targets, or under a standing **lane**. The row records where the work
 branches from, where it merges to, its status, its PRs, its device-build state,
 its per-test verdicts, and pointers to the session's local stack and any
 handover doc. Because the board is regenerated into a self-contained HTML
@@ -48,6 +49,12 @@ this document. The single source of *data* is the JSON (below).
 | **The lifecycle skills** | `.claude/skills/wb-session-*/` |
 
 ## Waves and lanes
+
+> **Vocabulary.** A **wave** is one *row* — one session's whole context (see
+> [Rows](#rows-the-wave-record)). `waves[]` and the `wave-create` command are
+> older names for the *groups* rows sit in: an **integration branch** (`integ/*`)
+> or a standing **lane**. Field and command names are unchanged; only the prose
+> is.
 
 The board's `waves[]` array holds two kinds of entry. The viewer iterates them
 generically, so both render with the same table shape.
@@ -104,24 +111,25 @@ The rules the command enforces:
 
 New waves are inserted **above** the standing lanes, so `waves[]` (and the
 viewer, which renders it in order) keeps waves grouped on top. `wave-create`
-opens the wave and nothing else — registering the first workline into it stays
+opens the group and nothing else — registering the first wave into it stays
 a separate `register --target <wave-id>` call.
 
 `waveStatus` is **free text**, deliberately: it carries whatever phrase
 describes where the wave actually is ("In progress", "On device test",
 "Promoting"), and is not constrained to an enum.
 
-## Rows: the workline record
+## Rows: the wave record
 
-Every row — in a wave or a lane — carries these fields. The load-bearing
+Every row — under an integration branch or on a standing lane — is one wave, and
+carries these fields. The load-bearing
 additions for the registry are **`base`** and **`mergeTarget`**.
 
 | Field | Meaning |
 | --- | --- |
-| `label` | The **workline letter** (A, B, C…), unique within its wave/lane |
-| `featureBranch` | The branch this workline lives on |
-| `base` | The branch this workline was cut **from**. Usually the parent wave/lane's target branch; independently overridable. Drives the [registration guard](#the-registration-guard). |
-| `mergeTarget` | The branch this workline merges **to**. Usually equal to `base`/the parent target; independently overridable. |
+| `label` | The **wave letter** (A, B, C…), unique within its group |
+| `featureBranch` | The branch this wave lives on |
+| `base` | The branch this wave was cut **from**. Usually the parent group's target branch; independently overridable. Drives the [registration guard](#the-registration-guard). |
+| `mergeTarget` | The branch this wave merges **to**. Usually equal to `base`/the parent target; independently overridable. |
 | `intoInteg` | Row status — `In progress`, `Merged`, `Handover`, `Open`, … |
 | `worktree` | Absolute path to the session's git worktree |
 | `pr` / `prs` | Primary PR and the full PR set (see [legacy fields](#legacy-fields-integration-waves)) |
@@ -136,9 +144,9 @@ wave/lane's `integrationBranch`) and can be changed later with
 `update-row --merge-target`. Existing integration-wave rows predate these
 fields and are not backfilled; new rows always carry them.
 
-## The workline letter and the session handle
+## The wave letter and the session handle
 
-The **workline number** is the row's letter label. The **session handle** shown
+The **wave letter** is the row's label. The **session handle** shown
 to the user is `<label>-<featureBranch>` — e.g. `K-feat/recognition-cold-start`.
 That handle is what a session pastes as its name so the transcript and the board
 line up. (We cannot rename a CCD session programmatically; the skills surface
@@ -189,7 +197,7 @@ they all use this `git show origin/main:` idiom.
 | Subcommand | Job |
 | --- | --- |
 | `read` | Print the canonical board JSON (from origin/main). |
-| `status --worktree P --branch B` | Print `{registered, workline, target, base, mergeTarget, rowStatus, baseMismatch}`. `baseMismatch` is true only when the row's `base` is provably **not** an ancestor of the branch — the guard's trip wire. |
+| `status --worktree P --branch B` | Print `{registered, workline, target, base, mergeTarget, rowStatus, baseMismatch}` — `workline` is the helper's legacy field name for the wave's letter label. `baseMismatch` is true only when the row's `base` is provably **not** an ancestor of the branch — the guard's trip wire. |
 | `next-label --target ID` | Next free uppercase letter for that wave/lane. |
 | `wave-create --id ID [--integration-branch B] [--status S] [--staging-base SHA] [--skip-branch-check]` | **Idempotent.** Open a new integration wave so `register --target ID` can find it. Branch defaults to `integ/<ID>`, status to `In progress`, `stagingBase` to the merge-base of `origin/staging` and the integration branch. Refuses a branch that is not on origin (and an origin it could not reach), the reserved ids `staging`/`main`, a branch without the `integ/` prefix, and any attempt to repoint an existing wave. Inserts above the standing lanes. Prints `{id, integrationBranch, created}`. |
 | `register --branch --base --merge-target --target ID [--label L] --worktree P` | **Idempotent.** Updates the existing row if the branch is already registered (never duplicates); otherwise prunes, creates the standing lane if `--target` is `staging`/`main` and missing, assigns the next label, and appends the row. Prints the label and the `<label>-<branch>` handle. |
@@ -210,7 +218,7 @@ guard** (below).
 
 | Skill | Job |
 | --- | --- |
-| **wb-session-start** | Pick the worktree, pick the work type (App code → staging/feat; Integration wave → chosen `integ/*`/feat; Document → main/docs; Bench → main/chore), take a one-line description, slugify it to `<prefix>/<slug>`, cut the branch fail-loud off the confirmed base, and register the workline. Ends with a summary table and the `<label>-<branch>` handle to paste as the session name. |
+| **wb-session-start** | Pick the worktree, pick the work type (App code → staging/feat; Integration branch → chosen `integ/*`/feat; Document → main/docs; Bench → main/chore), take a one-line description, slugify it to `<prefix>/<slug>`, cut the branch fail-loud off the confirmed base, and register the wave. Ends with a summary table and the `<label>-<branch>` handle to paste as the session name. |
 | **wb-session-update** | Gather what changed (status / PR / build / test) and call `update-row`. Show the updated row. |
 | **wb-session-close** | Confirm, prune this branch's lane row (or mark it merged), and offer to remove the worktree and archive the session. |
 | **wb-session-handover** | Invoke the existing `handoff` skill to produce the doc, store it with `handover-store`, and tell the user how to continue in a fresh session. |
@@ -254,7 +262,8 @@ Two per-session artifacts live under
 `~/.claude/projects/-Users-chm-dev-myClick/` and never touch git:
 
 - **Stacks** — `stacks/<branch-slug>.json`, schema
-  `{workline, branch, items:[{id, text, type, state, link, ts}]}`. Item ids are
+  `{workline, branch, items:[{id, text, type, state, link, ts}]}` — `workline`
+  is the legacy key for the wave's letter label. Item ids are
   `<label><n>`. Managed by the `stack-*` subcommands. The board only ever sees a
   summary count.
 - **Handovers** — `handovers/<branch-slug>.md`, a copy of the handoff doc

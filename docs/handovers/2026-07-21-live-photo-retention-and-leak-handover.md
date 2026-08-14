@@ -59,7 +59,7 @@ becomes an issue. This binds sub-agents too.
 
 ## 2. The wave board — what it is and how to read it
 
-The wave board is a JSON file that tracks every parallel workline against an integration wave.
+The wave board is a JSON file that tracks every parallel wave against an integration branch.
 It lives at `docs/engineering/integration-wave-board.json` on `main` and is driven by a script.
 **Never hand-edit the JSON.** Always go through the script:
 
@@ -67,11 +67,11 @@ It lives at `docs/engineering/integration-wave-board.json` on `main` and is driv
 # read the whole board
 python3 <(git show origin/main:scripts/waveboard.py) read
 
-# this workline's row and its registration state
+# this wave's row and its registration state
 python3 <(git show origin/main:scripts/waveboard.py) status \
   --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 
-# the held items for this workline (local scratch, never committed)
+# the held items for this wave (local scratch, never committed)
 python3 <(git show origin/main:scripts/waveboard.py) stack-list --branch fix/video-face-marker-tracking
 ```
 
@@ -81,10 +81,10 @@ There is a viewer at `docs/engineering/wave-board-viewer.html`.
 
 | Field | Value |
 |---|---|
-| Wave | `light-table-wave-july` |
 | Integration branch | `integ/light-table-wave-july` |
-| Wave tip at time of writing | `e89e8739` — **it moves; other sessions merge into it** |
-| Workline label | **OCD** |
+| Integration branch | `integ/light-table-wave-july` |
+| Integration branch tip at time of writing | `e89e8739` — **it moves; other sessions merge into it** |
+| Wave label | **OCD** |
 | Feature branch | `fix/video-face-marker-tracking` |
 | Board status | `Handover` |
 | Registered worktree | `/Users/chm/dev/myClick/.claude/worktrees/elated-maxwell-133bff` |
@@ -96,7 +96,7 @@ that field; ask him what build he is holding.
 
 ### The stack
 
-Each workline holds a "stack" of items — ideas, bugs and tasks that are captured but **not
+Each wave holds a "stack" of items — ideas, bugs and tasks that are captured but **not
 built**. Adding to the stack never starts work. An item is only built when Carl says go **and**
 an analysis reaches ~95% certainty of *how* to address it. Below that, the correct move is to
 tell him the number and the gap, then either ask him (if the gap is about intent) or propose a
@@ -212,7 +212,7 @@ written — see §6.
 
 ### Still un-answered by Carl
 
-- Whether to refresh the stale workline branch onto the wave tip (asked at session start).
+- Whether to refresh the stale wave branch onto the integration branch tip (asked at session start).
 - Whether to merge the two remaining verified branches (below).
 - **Permission for a device build.** Asked, not yet answered. Never install to his phone without
   explicit per-session permission.

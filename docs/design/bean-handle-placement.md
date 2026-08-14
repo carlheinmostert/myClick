@@ -45,4 +45,4 @@ No left-edge collision with the spine. The beans already hide whenever the spine
 
 ## Status
 
-Design locked 2026-07-16 (mockup approved). Build pending Carl's go. Code will touch `RingNavShell` / `PeanutHandle` and the settings/persistence store; lands on the active Stream-chrome branch or its own feature line per the workline decision at build time.
+Design locked 2026-07-16 (mockup approved). Build pending Carl's go. Code will touch `RingNavShell` / `PeanutHandle` and the settings/persistence store; lands on the active Stream-chrome branch or its own feature line per the wave's decision at build time.

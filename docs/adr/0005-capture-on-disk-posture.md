@@ -44,7 +44,7 @@ The normative specification of all of this is myclick-protocol `PROTOCOL.md` §8
 
 ## 5. Amendment 2026-07-28 — the sealed video original is the full sensor frame
 
-*Status: accepted. Scope: Mode A video and Live capture only; stills and Mode B import are unaffected. Triggered by workline AN4 item A24. Reasoning and measurements: [Video capture geometry deferral](../design/video-capture-geometry-deferral.md). Normative form: `PROTOCOL.md` §8.13 and §8.19.*
+*Status: accepted. Scope: Mode A video and Live capture only; stills and Mode B import are unaffected. Triggered by wave AN4 item A24. Reasoning and measurements: [Video capture geometry deferral](../design/video-capture-geometry-deferral.md). Normative form: `PROTOCOL.md` §8.13 and §8.19.*
 
 ### What changed
 

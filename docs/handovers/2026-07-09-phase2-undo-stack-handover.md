@@ -226,7 +226,7 @@ Only after Phase 2 (and usually Phase 3) feel right on device:
 - **Redo** — only if Carl misses it in real use (ADR-0035 already deferred redo; undo-only for now).
 - **Brush tuning** — size / feel polish once the stack and tool rebuilds are in place.
 
-### Also out of scope for this Phase 2 workline
+### Also out of scope for this Phase 2 wave
 - **Merging `feat/general2`** into staging / integ / main
 - Re-opening ADR-0035 decisions
 - Video / Live Photo undo-stack extension (named follow-on; stills only)

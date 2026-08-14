@@ -60,10 +60,10 @@ Grilled and design-locked 2026-07-07 (mockup approved). The full decision record
 ## Repo / branch discipline
 
 - **Code repo:** the myClick iOS worktree; app code lives under `ios/`. All paths below are repo-relative.
-- **Branch / workline:** this is workline **L** = `feat/version-history-page`, based off **`integ/light-table-wave-july`** (registered on the wave board). Merge target is that integration wave, not `staging` directly. Do not rebase onto `main`.
+- **Branch / wave:** this is wave **L** = `feat/version-history-page`, based off **`integ/light-table-wave-july`** (registered on the wave board). Merge target is that integration wave, not `staging` directly. Do not rebase onto `main`.
 - The `.xcodeproj` is git-ignored and XcodeGen-generated: after ADDING or MOVING any file, run `cd ios && xcodegen generate` before building or testing.
 - Push to origin after every task's commit lands (off-machine backup discipline).
-- **This doc lives on `main`** (documents are canonical on `main`); the code lands on the workline. They are committed separately.
+- **This doc lives on `main`** (documents are canonical on `main`); the code lands on the wave's branch. They are committed separately.
 
 ## Global constraints
 
@@ -232,7 +232,7 @@ Each task is TDD: write the failing test, implement, green, refactor. Commit per
 - [ ] Step 2: implement the two surfaces + presenter; mount at root.
 - [ ] Step 3: green; **sim eyeball** both surfaces (temporarily clear `lastSeenReleaseVersion` to force them); light + dark.
 
-**Register in the Library:** copy the approved mockup to `docs/mockups/version-history-mockup.html`, add it + this plan to `docs/library/library.json`, run `python3 scripts/build-library.py`, commit to `main`. (The plan + mockup registration is done in the `main` commit that lands this doc; the app-code tasks above are the workline.)
+**Register in the Library:** copy the approved mockup to `docs/mockups/version-history-mockup.html`, add it + this plan to `docs/library/library.json`, run `python3 scripts/build-library.py`, commit to `main`. (The plan + mockup registration is done in the `main` commit that lands this doc; the app-code tasks above are the wave.)
 
 ---
 

@@ -122,4 +122,4 @@ Launch with `-RingRotate`. Everything below is new behaviour; without the arg th
 
 - **Do not merge to `integ/post-2217-wave`.** Carl was explicit. #1056 is a draft and will not merge on its own.
 - The **`app-shell` and `light-table-editing` Help contracts** are not updated. That is correct while the rotation is dev-gated — #1056 carries a `help-impact: none` exemption saying so. **Whatever change flips this on by default owns those contracts.**
-- No wave board row exists for this workline. The cloud session could not reach the docs worktree on `main`.
+- This work was never registered as a wave on the board. The cloud session could not reach the docs worktree on `main`.

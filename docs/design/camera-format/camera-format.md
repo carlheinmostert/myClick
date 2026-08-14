@@ -18,7 +18,7 @@
 
 ## Status
 
-**Locked for implementation** on workline **AR** (`feat/camera-aspect-ratio-and-quality`), targeting `integ/light-table-wave-july`.
+**Locked for implementation** on wave **AR** (`feat/camera-aspect-ratio-and-quality`), targeting `integ/light-table-wave-july`.
 
 Workshop date: 2026-07-23. Implement against this doc + the interactive mockup.
 
@@ -179,7 +179,7 @@ While `CaptureMode.video` is recording: ignore Format changes; do not reconfigur
 | --- | --- |
 | This doc | Locked decisions + build spec |
 | [`docs/mockups/camera-format-sheet-prototype.html`](../../mockups/camera-format-sheet-prototype.html) | Interactive mock — L1 icon, sheet variant B (Clouds), masks, recording lock |
-| Workline | `AR-feat/camera-aspect-ratio-and-quality` |
+| Wave | `AR-feat/camera-aspect-ratio-and-quality` |
 | Feature branch | `feat/camera-aspect-ratio-and-quality` (base/merge: `integ/light-table-wave-july`) |
 
 ## Floating toolbar model updates

@@ -8,8 +8,8 @@
 > existing row without the new field must keep working unchanged, because 39 live
 > rows and a generated viewer read the old shape today.
 
-**Goal:** make a workline's *spawned* branches — the extra branches cut when a
-stacked item graduates to its own build — first-class members of that workline,
+**Goal:** make a wave's *spawned* branches — the extra branches cut when a
+stacked item graduates to its own build — first-class members of that wave,
 so they are visible on the board, addressable by the helper, and impossible to
 lose when the session merges or closes.
 
@@ -58,11 +58,11 @@ Markdown skill definitions (`wb-session-*`).
 
 ## 1. Context — what breaks today
 
-A wave board row holds exactly one branch, in `featureBranch`. A workline that
+A wave board row holds exactly one branch, in `featureBranch`. A wave that
 cuts a second branch has nowhere to record it.
 
 That happens routinely. When a stack item graduates and gets built, the build is
-often cut on its own branch off the workline's branch. This is confirmed
+often cut on its own branch off the wave's branch. This is confirmed
 parentage, not a naming coincidence — measured on 2026-07-18:
 
 - `feat/lt-live-photo-timer` descends from `feat/live-photo-output` (row U)
@@ -73,7 +73,7 @@ parentage, not a naming coincidence — measured on 2026-07-18:
 Three failures follow.
 
 **Spawned branches are invisible.** Eleven `feat/lt-*` branches exist; ten are
-unmerged and none are on the board. Nine `af/*` branches (workline AF) merged to
+unmerged and none are on the board. Nine `af/*` branches (wave AF) merged to
 integ without the board ever knowing. Four `feat/gdpr-popi-wave-1-81x` branches
 likewise.
 
@@ -116,7 +116,7 @@ identity for every existing reader. The row gains `branches[]`:
 }
 ```
 
-**Roles.** Exactly one `head` per row — the workline's main branch, the one
+**Roles.** Exactly one `head` per row — the wave's main branch, the one
 `featureBranch` names. A `spawn` is a child meant to land. A `probe` is a spike,
 bench run or debug branch that never merges and never blocks a close; making
 this an explicit role is what stops the gate becoming noise Carl learns to route
@@ -130,7 +130,7 @@ stored `merged` is never trusted over git.
 **Merge target, per branch.** A spawn defaults to its parent's branch; the head
 defaults to the wave's `integrationBranch`. Both are overridable, because both
 patterns are already in the history: the `af/*` family merged straight to integ,
-while workline V merged into `feat/general2`.
+while wave V merged into `feat/general2`.
 
 **`stackId`** optionally links a branch back to the stack item that spawned it.
 The stack and the branch list are otherwise unrelated — the stack is local
@@ -253,7 +253,7 @@ This test, run against the live repo, correctly identified the Live Photo,
 attention-badge and GDPR children, and correctly left the
 `chore/help-review-*-preview` branches unowned.
 
-Worktree nesting and name prefixes (`af/*` under workline AF) are used only as a
+Worktree nesting and name prefixes (`af/*` under wave AF) are used only as a
 **tiebreak and as a display hint**, never as the primary signal — a branch whose
 name suggests a parent it does not descend from must not be adopted on the
 strength of its name.
@@ -280,7 +280,7 @@ two sanctioned exceptions (green verified, red delete).
   `~/.claude/skills/` as plain directories. Measured 2026-07-18, three of the six
   differ — `start` (144 vs 172 lines), `handover` (60 vs 99), `continue`
   (77 vs 86) — with the **user copies ahead** in every case, carrying the
-  "Workspace = workline" and worktree-isolation rules the repo copies never
+  "Workspace = wave" and worktree-isolation rules the repo copies never
   received. `myclick-ci` is duplicated too, currently in sync. Until this is
   collapsed to one copy, an edit lands on whichever copy the agent opened and the
   drift widens. Reconciling it is the first task in §5, deliberately ahead of
@@ -328,8 +328,8 @@ two sanctioned exceptions (green verified, red delete).
 - **Retro-fixing the 20+ orphans' content.** `reconcile` adopts them onto rows;
   it does not judge whether their code should land.
 - **Child rows on the board.** Considered and rejected: the board is at 39 rows
-  and labels are at AK, and a spawn is a slice of one workline rather than a
-  workline of its own.
+  and labels are at AK, and a spawn is a slice of one wave rather than a
+  wave of its own.
 - **Widening the stack table.** Its six columns stay as they are.
 
 ## 11. Relates to

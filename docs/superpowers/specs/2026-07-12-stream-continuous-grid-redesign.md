@@ -61,7 +61,7 @@ Move bucket indication **off the grid entirely** (chosen over an in-grid seam or
 - **Bucketing decision (2026-07-12, settled).** Buckets are now **day-periods**, not gap-clusters: **Morning 05:00–12:00**, **Afternoon 12:00–17:00**, **Evening 17:00–05:00 next day** (anything before 05:00 folds into the prior day's Evening). This replaces the gap-clustering as the source of bucket boundaries — the spine ticks, the floating date bubble, and the scroll→bucket resolution all divide on these fixed day-periods. Read the `StreamGapCluster` references above as "the bucket-boundary source", now the day-period divider rather than the gap-clustering algorithm.
 - **Same-wave companions.** Two related changes ship in this same wave: (a) the per-photo state mnemonic — an **unseen dot** that becomes a **heart once seen**, and a **crossed-eye + heart** once the photo is hidden; and (b) the scrub-strip-must-clear-the-spine fix (the build-1638 overlap noted in [Components](#components)) — both land together with the continuous grid, not as a later pass.
 - Exact bubble label wording (relative vs absolute thresholds; whether a period shows a time or a date range).
-- Whether this rides its own feature branch / build, separate from the current `feat/rats-and-mice` device-test wave (recommended: its own workline).
+- Whether this rides its own feature branch / build, separate from the current `feat/rats-and-mice` device-test wave (recommended: a wave of its own).
 
 ## Testing
 

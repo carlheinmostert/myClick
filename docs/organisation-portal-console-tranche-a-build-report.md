@@ -20,7 +20,7 @@ the production deploy and device verification; the deploy is prepared but not
 run, and the verification is yours.
 
 Branch `feat/org-console-tranche-a`, cut from `staging`, registered on the wave
-board as a spawn of workline A. Five commits:
+board as a spawn of wave A. Five commits:
 
 | SHA | What |
 |---|---|
