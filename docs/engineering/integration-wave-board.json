@@ -3404,7 +3404,8 @@
             {
               "id": "A-T95",
               "text": "On the Light Table film strip, play a clip with a person in it and watch the face marker. PASS: it sits calm on the face instead of trembling in place frame to frame. On someone walking it follows them, trailing only very slightly. [A92]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2584"
             },
             {
               "id": "A-T96",
@@ -4317,7 +4318,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3d27204f",
+      "tip": "7aa09019",
       "deviceBuild": null
     }
   ],
