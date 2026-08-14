@@ -331,19 +331,16 @@ export function licenceControl(row, dash) {
     )}</option></select><span class="sub">We could not read your seat totals, so this cannot be changed until that read works.</span>${heldWhenUnknown}`;
   }
 
-  // A21: photographer includes streaming (ADR-0042). Grey Streaming when this
-  // row already holds Photographer — choosing it would only be refused after the
-  // press. The reason names the inclusion, not another Organisation.
-  const photographerBlocksStreaming = current === "photographer";
-
+  // A21: photographer includes streaming (ADR-0042) — holding BOTH Organisation
+  // seats is forbidden. That is not the same as refusing a downgrade. Photographer
+  // → Streaming is a replace (set_organisation_member_licence drops photographer,
+  // then assigns streaming). Keep Streaming choosable when a streaming seat is
+  // spare; only "none spare" greys it. The server still refuses add-on-top paths
+  // that would leave both seats assigned.
   const option = (value, spareCount) => {
     const selected = current === value ? " selected" : "";
-    let available = current === value || value === null || spareCount > 0;
-    let suffix = available ? "" : " - none spare";
-    if (value === "streaming" && photographerBlocksStreaming) {
-      available = false;
-      suffix = " - already included in Photographer";
-    }
+    const available = current === value || value === null || spareCount > 0;
+    const suffix = available ? "" : " - none spare";
     return `<option value="${escapeHtml(value ?? "")}"${selected}${
       available ? "" : " disabled"
     }>${escapeHtml(productLabel(value))}${suffix}</option>`;

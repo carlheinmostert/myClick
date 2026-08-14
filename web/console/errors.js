@@ -172,8 +172,10 @@ function secondSeatBody({ product, subjectLabel }) {
   );
 }
 
-// A21 — they already have photographer (sending + receiving). Do not name the
-// other Organisation. Do not invent an Apple cancellation path.
+// A21 — add-on-top refusal only (e.g. sponsor_stream_seat / invitation hold while
+// a photographer seat is still held). The Members picker Photographer → Streaming
+// path is a replace and never surfaces this sentence. Do not name the other
+// Organisation. Do not invent an Apple cancellation path.
 function sendingReceivingBody({ subjectLabel }) {
   const who = subjectLabel || "This person";
   return (
