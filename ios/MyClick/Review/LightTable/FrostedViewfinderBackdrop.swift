@@ -132,10 +132,44 @@ struct FrostedViewfinderBackdrop: View {
         ZStack {
             Color.black
             if let frame {
-                Image(decorative: frame, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: blurRadius, opaque: true)
+                // CONTAINMENT (A66, Carl 2026-08-13 on build 2412). The fill is hosted inside a `Color.clear` and
+                // CLIPPED, so this layer's LAYOUT SIZE is exactly what it was proposed — never the fill's
+                // overflow. That is load-bearing, not tidiness.
+                //
+                // A bare `.resizable().scaledToFill()` with no frame pin reports its OVERFLOWED extent as its
+                // size, and a `ZStack` sizes to the union of its children, so the whole backdrop reported the
+                // overflow and every parent that measured through it measured a PHANTOM screen. With the 3:4
+                // frames this camera publishes, a portrait proposal inflated ~45% on the width: 375x728 was
+                // reported as 546 wide (the `-LoupeDiagnostic` dump: screen 546x820 vs resolvedScreen 375x812),
+                // 402x778 as 583.5, 402x874 as 655.5. Downstream, the loupe anchored its correct 375-wide
+                // true-glass container at the phantom's centre and the whole frame slid 85.5pt right — inset on
+                // the left, right edge and the render-progress ring's vertical segments off-glass, backdrop
+                // painting out past the frame on the other side.
+                //
+                // This was convicted ONCE BEFORE and only half-fixed: the viewfinder's back-layer copy was
+                // reverted to `Color.black` (`ViewfinderView.swift`, "~45% inflation") while the two copies
+                // inside the Light Table overlay survived. Containing it HERE closes all three sites at the
+                // source, so no future call site has to remember. It is monotone-safe: layout can only shrink
+                // back to what was proposed, never grow.
+                //
+                // A `Color` fill takes the proposal exactly, and an `.overlay` never resizes its host. That is the
+                // house idiom for exactly this: `RingNavShell`'s frozen-frame layer is the same shape
+                // (`Color.black.overlay { Image…scaledToFill() }.clipped()`) and its comment records the same
+                // number — "~655pt on a 402pt screen … handles flew off-edge, surfaces spilled". The filmstrip's
+                // deliberate spill uses it too ("the spill is VISUAL ONLY and does not expand the pinned
+                // surface"). This backdrop was simply the copy nobody had come back to. The blur stays INSIDE
+                // the host so it is applied to the
+                // full overflowing image exactly as before and the clip takes the surplus afterwards; blurring
+                // after the clip would sample the cut edges instead. The picture still fills the glass and is
+                // still cropped by it — only the reported size changes.
+                Color.clear
+                    .overlay {
+                        Image(decorative: frame, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: blurRadius, opaque: true)
+                    }
+                    .clipped()
                     .brightness(brighten)
                     .saturation(0.85)
                     .overlay(showsSheen ? Color(white: 0.92).opacity(0.18) : Color.clear)

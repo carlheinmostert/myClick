@@ -20,6 +20,7 @@ import CoreGraphics
 /// first link — the controller MEASURING the truth off the video track rather than the asset — is pinned
 /// BEHAVIOURALLY in `EmbeddedRenderMovieControllerTests` (the audio-tail fixture), not structurally: that
 /// site is reachable with a real asset, and a behavioural pin catches any spelling of the revert.
+@MainActor
 final class VideoMarkerMovieTruthTests: XCTestCase {
 
     // MARK: - fixtures
@@ -215,7 +216,8 @@ final class VideoMarkerMovieTruthTests: XCTestCase {
                                                currentSeconds: 10,
                                                durationSeconds: movieTruth.videoDurationSeconds,
                                                movieTiming: movieTruth),
-            posterPixelSize: size)
+            posterPixelSize: size,
+            smoother: nil)
         XCTAssertEqual(drawn.count, 1)
         XCTAssertEqual(drawn[0].rect.minX, 300, accuracy: 0.001,
                        "the strip's marker must come from the frame on screen, not from 79% of it")
@@ -228,7 +230,8 @@ final class VideoMarkerMovieTruthTests: XCTestCase {
                                                currentSeconds: 10,
                                                durationSeconds: movieTruth.videoDurationSeconds,
                                                movieTiming: nil),
-            posterPixelSize: size)
+            posterPixelSize: size,
+            smoother: nil)
         XCTAssertEqual(compressed[0].rect.minX, 237, accuracy: 0.001)
     }
 

@@ -254,6 +254,24 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// `decodeIfPresent` shape as every field above it); nil means no ask is owed.
     var reRenderOwed: Bool? = nil
 
+    /// A89 — THE VERDICT-RULE EPOCH THIS RENDER'S PIXELS ARE KNOWN TO BE CONSISTENT WITH
+    /// (`VideoVerdictRuleEpoch.current` at the time it was stamped).
+    ///
+    /// READ THE NAME PRECISELY: it is "consistent with", not "made under", and the difference is deliberate.
+    /// The launch reconciler stamps the current epoch on a stale clip it has just PROVEN the new rule cannot
+    /// change (`VideoTrackTimeline.clearanceStats` reports the floor touching nothing on it), without
+    /// re-rendering it. Those pixels were made under an older rule and are byte-identical to what today's rule
+    /// would produce, so recording them as current is the truth, and it is what stops the reconciler
+    /// re-examining every untouched clip on every launch forever.
+    ///
+    /// Written by `setVideoRender` (in the same upsert as the render it describes, so the two cannot tear
+    /// across a crash) and by the reconciler. Nil means a render sealed before this field existed: unknown
+    /// rather than current, so the reconciler examines it exactly as it would a stale stamp.
+    ///
+    /// Privacy-inert: a digest of two published tuning constants, carrying nothing about the subject.
+    /// OPTIONAL so legacy sidecars decode cleanly — the same `decodeIfPresent` shape as every field above it.
+    var renderRuleEpoch: String? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
