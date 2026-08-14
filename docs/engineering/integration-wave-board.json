@@ -4304,6 +4304,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A19"
+            },
+            {
+              "branch": "feat/org-invite-carries-licence",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A28"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4323,7 +4330,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "68162774",
+      "tip": "90c357fc",
       "deviceBuild": null
     }
   ],
