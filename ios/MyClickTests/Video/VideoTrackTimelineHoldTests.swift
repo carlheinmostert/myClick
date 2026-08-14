@@ -208,18 +208,41 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
         XCTAssertEqual(actual.height, expected.height, accuracy: 0.0001)
     }
 
-    // MARK: - Markers deliberately unchanged
+    // MARK: - Markers hold with the blur (A93)
 
-    /// VANISH, NOT FREEZE stays true for the MARKER surface. The render now holds a box across a missed
-    /// frame; the strip marker still disappears. That asymmetry is deliberate — whether the marker should
-    /// freeze too is a separate open question, and this change does not answer it.
-    func test_faces_stillEmptyOnAMissedFrame() {
+    /// A MARKER DRAWS WHEREVER THE BLUR DOES. The asymmetry this test used to pin — render holds, marker
+    /// vanishes — was recorded here as "a separate open question", and the device answered it on
+    /// 2026-08-14: with detection on a cadence and interior gaps to ~11 frames, the marker blinked out for
+    /// most of a real clip's timeline, a tap aimed at a visible marker landed on a gap frame and fell
+    /// through to play/pause, and every one of those frames had a BLUR on it with no marker describing it.
+    /// The held marker is hidden, identity-less, and carries its track id so the menus act on it.
+    func test_faces_holdWithTheBlurOnAMissedFrame() {
         let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0, 5])])
-        XCTAssertTrue(timeline.faces(onFrame: 1, nativeSize: CGSize(width: 100, height: 100),
-                                     transform: .identity).isEmpty,
-                      "markers still vanish on a missed frame — the render holding a box must not change that")
-        XCTAssertFalse(timeline.blurBoxes(onFrame: 1).isEmpty,
-                       "...while the render DOES hold — this is the intended asymmetry")
+        let held = timeline.faces(onFrame: 1, nativeSize: CGSize(width: 100, height: 100),
+                                  transform: .identity)
+        XCTAssertEqual(held.count, 1, "the blur is on this frame, so its marker must be too")
+        XCTAssertEqual(held[0].id, timeline.tracks[0].id,
+                       "a held marker carries the track id — that is what makes it TAPPABLE")
+        XCTAssertTrue(held[0].isHidden, "a held marker exists because something is obscured")
+        XCTAssertFalse(held[0].isMatch, "a gap frame carries no observation to claim an identity from")
+        XCTAssertNil(held[0].name, "no observation, no name")
+        XCTAssertEqual(held[0].rect, timeline.blurBoxes(onFrame: 1, nativeSize: CGSize(width: 100, height: 100),
+                                                        transform: .identity)[0],
+                       "the marker and the blur are the same law, so they must be the same rect")
+    }
+
+    /// The bounds travel with the blur's own: past a track's last sighting the trailing hold runs to
+    /// `maxHeldMisses` and then BOTH surfaces go empty — a marker never outlives the blur it describes.
+    func test_heldMarkers_expireExactlyWithTheBlur() {
+        let timeline = VideoTrackTimeline(tracks: [obscureTrack(frames: [0, 5])])
+        let native = CGSize(width: 100, height: 100)
+        let inBound = 5 + VideoTrack.maxHeldMisses
+        XCTAssertFalse(timeline.faces(onFrame: inBound, nativeSize: native, transform: .identity).isEmpty,
+                       "inside the trailing bound the blur holds, so the marker holds")
+        XCTAssertTrue(timeline.faces(onFrame: inBound + 1, nativeSize: native, transform: .identity).isEmpty,
+                      "past the bound the blur is gone and the marker must be gone with it")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: inBound + 1).isEmpty,
+                      "…and that emptiness is the blur's own, not a marker-only rule")
     }
 
     // MARK: - Sizing

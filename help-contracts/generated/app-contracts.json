@@ -630,7 +630,7 @@
           "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
         },
         {
-          "hash": "22a3a85713c1fbb4259b9070993313dc9fbd90521f39a3bf5c06c03454a8b1ba",
+          "hash": "b6f151e06fa1ed6291608bc99713f9819f2556f836a976f311ddc67578e36377",
           "id": "video-face-markers-follow-smoothly",
           "load_bearing": false,
           "roles": [
@@ -640,7 +640,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it."
+          "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it. The marker also does not blink out on the frames where the camera's detector briefly lost the face - wherever the picture holds a blur, a marker describes it, so a blurred person is always there to tap."
         },
         {
           "hash": "f3e2ee5a3f142e786fc4f1afff841820e41ffe9af3c663556ec1fd16d6fb93a3",

@@ -558,8 +558,9 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     ///      measured truth to offer (the async-load window; a test exercising the timeline alone). It is
     ///      the documented compression above, bounded by that window.
     ///
-    /// An index past the last observation is RETURNED, not clamped to it: `faces(onFrame:)` reads empty
-    /// there, which is the vanish-not-freeze law both surfaces state. The truth arms clamp to the MOVIE's
+    /// An index past the last observation is RETURNED, not clamped to it: `faces(onFrame:)` reads the
+    /// obscuring law there — a held marker within the trailing bound, empty past it (A93 replaced the old
+    /// vanish-not-freeze marker law with "a marker draws wherever the blur does"). The truth arms clamp to the MOVIE's
     /// last frame instead, so an audio-tail playhead (time past the video's end — Pass 2 flushes the whole
     /// audio tail) holds the LAST video frame's markers over the last video frame's frozen picture rather
     /// than stepping on without it. A non-finite or negative time reads as frame 0 (a loop restart wraps
@@ -584,13 +585,42 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         return min(max(raw, 0), maxFrame)
     }
 
-    /// Track-backed `FaceRecord`s present on a specific Pass-1 frame — the mid-clip scrub surface (#679).
-    /// Same upright mapping as `posterFaces` (preferredTransform + origin normalize). Empty when no track
-    /// has an observation on `frameIndex` (honest empty state for "person enters at 2s").
+    /// Track-backed `FaceRecord`s for a specific Pass-1 frame — the mid-clip scrub surface (#679).
+    /// Same upright mapping as `posterFaces` (preferredTransform + origin normalize).
+    ///
+    /// A MARKER DRAWS WHEREVER THE BLUR DOES — A93/A94 family, device-diagnosed 2026-08-14. Markers used to
+    /// draw on OBSERVED frames only ("vanish, not freeze"), while the render has held blur boxes across
+    /// missed frames since A67. The asymmetry was recorded as an open question at the time
+    /// (`VideoTrackTimelineHoldTests` said so in as many words), and the device answered it: real clips
+    /// observe faces on well under half their frames (detection runs on a cadence, and tracks carry interior
+    /// gaps to ~11 frames), so the marker BLINKED — invisible for most of the clip's timeline, and a tap
+    /// aimed at a visible marker routinely landed on a gap frame and fell through to play/pause. Meanwhile
+    /// every one of those gap frames HAD a blur on it with no marker describing it, which violates the
+    /// marker's own stated contract ("the marker only describes the blur").
+    ///
+    /// So the held arm consults `VideoTrack.obscuringBox` — the SAME law the render blurs by, same interior
+    /// holds, same trailing bound, same expiry — and emits a hidden marker wherever that law says a blur is
+    /// on screen. What this deliberately does NOT change: a recognised person's clear blink (no blur there,
+    /// so no marker — exactly as before), anything past a track's expiry, and the honest empty state before
+    /// a person's first observation. A held marker carries its track id, so the strip and loupe menus act on
+    /// it exactly as on an observed one.
     func faces(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
         let mapping = Self.displayMapping(nativeSize: nativeSize, transform: transform)
         return tracks.compactMap { track -> FaceRecord? in
-            guard let obs = track.observations.first(where: { $0.frameIndex == frameIndex }) else { return nil }
+            guard let obs = track.observations.first(where: { $0.frameIndex == frameIndex }) else {
+                // THE HELD ARM. `obscuringBox` returns a rect on exactly the un-observed frames the render
+                // blurs (A67/A87 holds); a marker there is hidden by construction — the box exists because
+                // something is being obscured — and carries no identity, score, or reveal state, because the
+                // frame carries no observation to read them from.
+                guard let held = track.obscuringBox(onFrame: frameIndex) else { return nil }
+                return FaceRecord(
+                    id: track.id,
+                    rect: held.applying(mapping),
+                    isMatch: false,
+                    isHidden: true,
+                    source: "detected",
+                    shape: "rect")
+            }
             let mapped = obs.rect.applying(mapping)
             let editorial = track.editorialReveal == true
             let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: frameIndex)
@@ -624,8 +654,11 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// native -> display mapping from `displayMapping`, both of which `faces(onFrame:)` and the native
     /// `blurBoxes` also go through, so no two callers can drift on either question. This used to be written as
     /// `faces(...).filter(\.isHidden)`, which shared the mapping but tied the box set to the MARKER surface;
-    /// once the render started holding boxes across missed frames (A67) and markers deliberately did not, that
-    /// spelling would have quietly made the poster the one blur path still failing open.
+    /// during the era when the render held boxes across missed frames (A67) and markers deliberately did not,
+    /// that spelling would have quietly made the poster the one blur path still failing open. (A93 has since
+    /// pointed the markers' held arm at `obscuringBox` too, so the two surfaces agree again — but this stays
+    /// written against the blur law directly, so the agreement is by construction rather than by routing one
+    /// surface through the other's record type.)
     ///
     /// In practice the hold cannot fire here today: the only caller asks for frame 0, and a hold looks strictly
     /// backwards, so there is never an earlier observation to hold from. This is written to agree with Pass 2
