@@ -3439,10 +3439,10 @@
             }
           ],
           "stack": {
-            "count": 89,
+            "count": 92,
             "building": 0
           },
-          "notes": "WAVE 2 PROMOTED 2026-08-14: PR #1167 merged on 9 green checks (the wall caught one real semantic-merge break, fixed as a22118c9; help gate cleared with four true contract facts, no exemption). Staging 631a3a2f tagged deploy-staging-2026-08-14-1 -> dev TestFlight build 2581 uploaded and attached (HTTP 204). help-pr: myclick-help#96 (refreshed to carry the new facts). Migrations already current through 0126. Old deploy tags pruned. Remaining on this row: A-T50 verdict, second-phone tests, older audio-era leftovers - all fold into the TestFlight round.",
+          "notes": "Build 2584 on Carl's iPhone 12 mini 2026-08-14. A66+A92+A89 merged to integ as 0ee92441 (4,333 tests green on the merged tree, 7 conflicts resolved incl. one real semantic break: integ's enumerated marker loop for the A-B rig a11y hook vs A92's smoothing). Repo was SHALLOW - that faked baseMismatch (5 merged commits read as unmerged) and pinned the build stamp at a stale 2086; fetch --unshallow fixed both. A46 declared out of this wave by Carl; A89 taken in. Owed: A-T95..A-T100 (new) + A-T4/13, T48, T49, T51, T81.",
           "onDeviceBuild": null,
           "build": "2584",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -4323,7 +4323,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e0b1665",
+      "tip": "d063bf4f",
       "deviceBuild": null
     }
   ],
