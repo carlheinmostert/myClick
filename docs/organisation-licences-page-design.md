@@ -1,6 +1,6 @@
 # Organisation console — the Licences page
 
-*Status: Draft for founder review (2026-08-14). Records the design settled in conversation for the Organisation console's **Licences** page: what an Organisation owns, what it is committed to paying, and how an administrator adds to it and sees the new commitment before committing. It supersedes the Licences room described in [organisation-portal-console-design.md §9](organisation-portal-console-design.md) and the "Request these changes" framing that tranche A built, which is rejected here as unfamiliar to the people using it. Pricing is [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)'s and is not re-decided. The operator-set discount is [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md)'s and is not re-decided either. **The largest thing to know before reading: none of the money in this design exists yet.** There is no payment rail, no price table, no invoice, and the RPC behind the button mints nothing — see [What does not exist yet](#10-what-does-not-exist-yet).*
+*Status: Draft for founder review (2026-08-14). **Updated later the same day by three founder decisions, all of which land on the money in §4: prices are exclusive of VAT, so the invoice block gains a tax line and "Total a month" becomes the gross; prices live in a canonical SQL function rather than a table, which settles [§12](#12-open-questions) question 1; and an Organisation administrator SEES the discount while still being unable to SET it, which is a new decision rather than a reading of [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md). The first two are recorded in [ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md), the third in [ADR-0055 §2.1](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md); this document carries what they do to the page.** Records the design settled in conversation for the Organisation console's **Licences** page: what an Organisation owns, what it is committed to paying, and how an administrator adds to it and sees the new commitment before committing. It supersedes the Licences room described in [organisation-portal-console-design.md §9](organisation-portal-console-design.md) and the "Request these changes" framing that tranche A built, which is rejected here as unfamiliar to the people using it. Pricing is [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)'s and is not re-decided. The operator-set discount is [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md)'s and is not re-decided either. **The largest thing to know before reading: none of the money in this design exists yet.** There is no payment rail, no price table, no invoice, and the RPC behind the button mints nothing — see [What does not exist yet](#10-what-does-not-exist-yet).*
 
 ## Table of contents
 
@@ -9,7 +9,7 @@
 3. [Decisions taken in this session](#3-decisions-taken-in-this-session)
 4. [The page, region by region](#4-the-page-region-by-region)
    - [4.1 What you own](#41-what-you-own)
-   - [4.2 The discount line](#42-the-discount-line)
+   - [4.2 The discount and tax lines](#42-the-discount-and-tax-lines)
    - [4.3 Flow](#43-flow)
    - [4.4 Add to it](#44-add-to-it)
    - [4.5 The order](#45-the-order)
@@ -48,9 +48,9 @@ Everything described in §4 can be clicked in it: the steppers move, the floor m
 
 Recorded so the build does not have to re-argue them.
 
-1. **Pricing is [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)'s and is not re-opened here.** Streaming R49 a month; Photographer R99 a month, which includes Streaming and carries 200 GB of Flow per holder per month; Flow packs flat at R0.50 a GB. **No seat volume curve ships** — [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) considered one and rejected it, and ADR-0042 §4 records the same follow-up as closed on those terms. The page therefore has no tier table, no "from R—", and no bulk band to explain.
+1. **Pricing is [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)'s and is not re-opened here.** Streaming R49 a month; Photographer R99 a month, which includes Streaming and carries 200 GB of Flow per holder per month; Flow packs flat at R0.50 a GB. **All of those are net of VAT** — see decision 10. **No seat volume curve ships** — [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) considered one and rejected it, and ADR-0042 §4 records the same follow-up as closed on those terms. The page therefore has no tier table, no "from R—", and no bulk band to explain.
 
-2. **The discount is operator-set, and the page shows list prices with a discount line beneath, invoice-style.** ADR-0055 §3 puts the discount behind a function granted to neither `anon` nor `authenticated`, so the Organisation's own administrator cannot set it — and today cannot even see it (§11). Carl's words: *show list, then a discount line, like a normal invoice.* That is the shape every person who has ever read an invoice already knows, and it keeps the negotiated number visible without implying it is a control. **If there is no discount, there is no discount line** — a row reading "Discount R0.00" invites the question "how do I get one?", which is a sales conversation, not a console.
+2. **The discount is operator-set, shown to the administrator, and the page renders it invoice-style — list prices with a discount line beneath.** ADR-0055 §3 puts the *setting* behind a function granted to neither `anon` nor `authenticated`. That the administrator nonetheless **sees** the number is a separate decision, taken 2026-08-14 and recorded in [ADR-0055 §2.1](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) — §3 constrained setting and was always silent on seeing, so this design was relying on a decision nobody had taken. Carl's words: *show list, then a discount line, like a normal invoice.* That is the shape every person who has ever read an invoice already knows, and it keeps the negotiated number visible without implying it is a control. **If there is no discount, there is no discount line** — a row reading "Discount R0.00" invites the question "how do I get one?", which is a sales conversation, not a console.
 
 3. **No large "commitment" banner.** An earlier sketch put the monthly total in a big block at the top of the page. Rejected: the figure is already obvious from the table that produces it, and a big number is not the right way to scare people. The total sits where a total belongs, at the foot of the rows it is the sum of.
 
@@ -65,6 +65,10 @@ Recorded so the build does not have to re-argue them.
 8. **Explanations live in hints, not paragraphs.** Carl: *avoid having masses of text to explain things on the pages directly.* See [§8](#8-explanations-live-in-hints-not-paragraphs).
 
 9. **Flow packs keep the merged runway.** Per-pack FIFO with a start and an end date per purchase was asked for, examined, and rejected once the model was understood. See [§9](#9-flow-packs-keep-the-merged-runway).
+
+10. **Prices are exclusive of VAT, so the page prints four lines and not two** (founder decision, 2026-08-14; [ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md)). R99, R49 and R0.50 a GB are net figures. The money block therefore reads subtotal, discount, tax, total — and **"Total a month" is the gross**, because the gross is what the school's finance office pays and what a bursar budgets. A page that summed net prices and labelled the result the monthly commitment would be understating the bill by the tax, on the one screen in the product built for somebody spending money. The **rate is not written into this document** and must not be typed into the console: it is statutory, it moves, and it lives beside the prices as one value (decision 11).
+
+11. **Prices live in a canonical SQL function, not in a table** (founder decision, approved 2026-08-14; [ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md)). This settles [§12](#12-open-questions) question 1, which asked where prices live. A table needs a writer function and an admin surface, and nobody is going to build either for four numbers — so a price change would in practice be a migration or an operator hand-editing production, neither of which has a diff or a reviewer. A canonical file under `supabase/schema/functions/` ([ADR-0050](adr/0050-canonical-function-files-one-file-per-function.md)) changes through a pull request and the CI gate, which is the review a price deserves. The mock's hard-coded constants (§2) are replaced by a read of that function, not by a second copy of the numbers in JavaScript.
 
 ## 4. The page, region by region
 
@@ -85,19 +89,24 @@ Two things worth stating because they will be asked. **The monthly figure is com
 
 The Licence column carries the one piece of product doctrine this page is responsible for repeating, in a hint rather than in prose: *a licence is the right to a role, never the grant of it.* Assigning a Photographer seat does not make anybody a photographer of anyone's children — they still ask, and the Click's admin still approves ([ADR-0025](adr/0025-photographer-role-request-and-approve.md), and [slice 1 §3](organisation-portal-slice-1-design.md) decision 2). This is the single most expensive misunderstanding available on this page and it gets one sentence, on demand.
 
-### 4.2 The discount line
+### 4.2 The discount and tax lines
 
-Beneath the rows, three lines in the invoice idiom:
+Beneath the rows, four lines in the invoice idiom:
 
 ```
 Subtotal              R1 772.00
 Discount, 10%          -R177.20
-Total a month         R1 594.80
+VAT                     R239.22
+Total a month         R1 834.02
 ```
 
-The discount line carries a hint: *Agreed with myClick. It cannot be changed from this console — ask your contact if it needs to.* That sentence does two jobs at once. It tells the truth about where the number came from, and it forecloses the support ticket asking where the control is.
+**The prices in the table above are net of VAT** ([ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md), decision 10), so the tax is its own line and the total beneath it is the gross. That ordering is not cosmetic: tax is charged on the discounted amount, so the discount line has to sit above it. The figures above are worked at 15% for illustration — **the rate is not a constant of this design.** It is statutory, it changes, and it is read from the same canonical function as the prices (decision 11); nothing in the console or in this document should carry a second copy of it.
 
-When `discount_percent` is zero the middle line is not rendered at all, and "Total a month" simply equals the subtotal.
+The tax line is labelled and never folded into the total, because a school reclaims it and a finance office needs to see it separately. If myClick is not a registered VAT vendor on the day a school is first invoiced — an accountant's question, deliberately unanswered in ADR-0042 §2.8 — then the rate is zero, **the line is not rendered at all**, and the total equals the discounted subtotal. That is the same rule the discount line already follows, for the same reason: a line reading "VAT R0.00" is a question, not information.
+
+The discount line carries a hint: *Agreed with myClick. It cannot be changed from this console — ask your contact if it needs to.* That sentence does two jobs at once. It tells the truth about where the number came from, and it forecloses the support ticket asking where the control is. That the administrator sees the number at all is [ADR-0055 §2.1](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md)'s decision of 2026-08-14; that they cannot set it is ADR-0055 §3's, unchanged.
+
+When `discount_percent` is zero the discount line is not rendered at all, and the tax is computed on the plain subtotal.
 
 ### 4.3 Flow
 
@@ -132,8 +141,12 @@ Beneath the three rows, the pending order, which appears only when something has
 +3 Photographer seats  (8 to 11)
 250 GB Flow top-up  -  R125.00 once
 
-New total R1 861.65 a month, plus R125.00 once
+New total R2 141.42 a month incl. VAT, plus R143.75 once
 ```
+
+**The figures a reader can check, since somebody will.** Eleven Photographer seats at R99 and twenty Streaming seats at R49 is R2 069.00 net; less the 10% discount, R1 862.10; plus tax at the illustrative 15%, **R2 141.42**. The 250 GB pack is R125.00 net, R143.75 with tax. *(The pack is shown here at list — whether a negotiated discount reaches a Flow top-up as well as a seat is [§12](#12-open-questions) question 7, and it is genuinely undecided.)* The figure this replaces read "R1 861.65 a month", which was 45 cents short of its own arithmetic before any tax was added; it is corrected here rather than left to be found on an invoice.
+
+Both halves of the line are gross, and deliberately: a person deciding whether to place an order is deciding whether to spend the gross. The net and the tax are visible immediately above, in §4.2's block, for the reader who needs to split them.
 
 and the button, with the terms beside it rather than buried:
 
@@ -282,11 +295,13 @@ Stated plainly, because it is the largest gap between this design and shipping i
 
   That last comment is worth noticing for two reasons. The schema already calls a seat-change request an **Order**, which is the framing this design adopts. And it states in the schema itself that invoices do not exist.
 
-- **Prices would need a home.** Every rand figure on this page — R99, R49, R0.50 a GB — currently lives only in ADR-0042 and in whatever renders it. Nothing in the database knows what a Photographer seat costs. The mock hard-codes them in a script tag, which is honest for a mock and is not a shippable answer.
+- **Prices have a home now, and it is empty.** Every rand figure on this page — R99, R49, R0.50 a GB, and the tax rate that decision 10 adds — still lives only in ADR-0042 and in whatever renders it, and nothing in the database knows what a Photographer seat costs. What changed on 2026-08-14 is that the *shape* of the answer is settled: a canonical function file under `supabase/schema/functions/` ([ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md), decision 11), not a table. It is a new function, so it needs no migration ordinal ([ADR-0050](adr/0050-canonical-function-files-one-file-per-function.md)); it is a granted read, so its grant is restated on every recreate and asserted in a test. The mock still hard-codes the numbers in a script tag, which is honest for a mock and is not the shippable answer.
 
-- **The discount is not readable by the console.** `set_organisation_discount` is operator-only — `revoke all ... from public, anon, authenticated`, headed `-- OPERATOR ONLY — granted to NOBODY` — which is ADR-0055 §3 working as designed. But the read is missing too: `discount_percent` does not appear in `get_organisation_dashboard`, and the string `discount` does not appear anywhere in `web/console/`. To render the discount line in §4.2 the dashboard read has to start returning it. Worth being precise about the decision this implies: the administrator **sees** the discount, as a number on an invoice, and **cannot set** it. Those are different things and only the second is what ADR-0055 locked down.
+- **No tax exists anywhere in the schema.** The word VAT appears in no table, no function and no column comment, which is what made decision 10 necessary in the first place. Whatever renders the money block reads the rate from the price function alongside the prices, and an order records the tax it was quoted at in the same way it records the price — a rate change must no more restate a placed order than a discount change does (§5).
 
-To ship this page as designed, then, the work is: somewhere for prices to live, an order entity that records what was quoted, a provisioning path that actually mints and retires seats on commit, a place for the top-up history, and the discount added to the dashboard read. The invoice itself is deliberately not on that list — see decision 5.
+- **The discount is not readable by the console.** `set_organisation_discount` is operator-only — `revoke all ... from public, anon, authenticated`, headed `-- OPERATOR ONLY — granted to NOBODY` — which is ADR-0055 §3 working as designed. But the read is missing too: `discount_percent` does not appear in `get_organisation_dashboard`, and the string `discount` does not appear anywhere in `web/console/`. To render the discount line in §4.2 the dashboard read has to start returning it. The decision this implied is now taken and written down where it belongs: the administrator **sees** the discount and **cannot set** it ([ADR-0055 §2.1](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md), 2026-08-14), because §3 constrained setting and had always been silent on seeing. **Adding the column is a drop-and-recreate of a granted function**, so its revoke and grant are restated in the same change and asserted in a test — the repo's scar is migration 0018, where `create_account` sat `anon`-executable for fourteen migrations after exactly this kind of edit.
+
+To ship this page as designed, then, the work is: the price function written and read (decision 11), an order entity that records what was quoted — including the tax rate it was quoted at — a provisioning path that actually mints and retires seats on commit, a place for the top-up history, and the discount added to the dashboard read. The invoice itself is deliberately not on that list — see decision 5.
 
 ## 11. Where the code contradicts this design
 
@@ -319,7 +334,7 @@ That instruction is correct **for the function as it stands**, and it is the thi
 
 Things the decisions above do not settle.
 
-1. **Where do prices live?** A table the server reads, a constants file the console and server share, or the ADR remaining the only source with both ends hard-coding it. It becomes urgent the moment an order has to record what was quoted, because that recording is meaningless without an authoritative figure to record. Related: whether a price is ever per-Organisation, which the discount arguably already makes true by another route.
+1. ~~**Where do prices live?**~~ **Settled 2026-08-14: a canonical SQL function, not a table** ([ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md), decision 11). The question as posed offered a table, a shared constants file, or the ADR remaining the only source with both ends hard-coding it; the answer is the one that puts a price change through a pull request and the CI gate rather than through a migration or a hand-edited production row. The tail of the question is **not** settled and is worth keeping: whether a price is ever genuinely per-Organisation, which the operator-set discount arguably already makes true by another route. The discount is the right shape for that — a field on the organisation, not a second catalogue — and a school needing a different *list* price is the thing that would send this decision back for review.
 
 2. **Is an order editable after placing?** The placed state in §4.5 shows the order and its state but offers no action. If an administrator adds three seats and immediately realises it should have been two, the answer today is a support request. Options are a withdraw window, an edit-before-invoice window, or placing a second corrective order — with the caveat that seats have already provisioned, so a correction is a real retirement of a real seat and hits the floor rules in §7.
 
@@ -330,3 +345,5 @@ Things the decisions above do not settle.
 5. **What the invoice state machine actually is.** Decision 5 keeps invoice generation out of the beta, but the console still has to display a state. "Invoiced, awaiting payment" implies at least a placed / invoiced / paid / overdue progression, and something has to write those transitions while the invoice itself is being produced by a human out of band.
 
 6. **The hint component's name and home.** §8 establishes a pattern the console does not have, and `.hint` already means the opposite thing in `console.css`. The name, the file it lives in, and its keyboard and screen-reader behaviour need settling once, before the Members redesign reuses it.
+
+7. **Does a negotiated discount reach a Flow top-up, or only the seats?** Raised by putting a tax line beneath the discount line (§4.2) and finding that the once-off pack sits outside both. ADR-0055 §2.5 says commission is computed on **all** organisation spend including Flow top-ups and **after** the discount, which reads as though the discount does apply — but that sentence is about what a salesperson earns, not about what a school is charged, and it is thin evidence to price a pack on. ADR-0042 §2.6 meanwhile is emphatic that pack pricing is flat and proportional with no volume discount, which is a different question again (that one is about size, this one is about the customer). §4.4 shows the pack at list until this is answered.

@@ -1,12 +1,22 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.13, 2026-08-04*
+*Prepared for Cat · By Carl-Hein Mostert · v2.14, 2026-08-14*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.14 — 2026-08-14 (the school volume curve is retired; prices are ex-VAT)
+
+§5's school pricing carried a **pending-rebase banner and a live volume curve underneath it** — a tier table charging R45, R39 and R29 a licence, prose saying schools buy "on the same volume curve as everyone else", and a closing line calling the curve "the only differentiator". That curve belongs to the retired single-licence model, and it is not merely stale: **both** [ADR-0042](adr/0042-flow-pricing-photographer-metered.md) and [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) reject it. ADR-0055 says plainly that no curve ships and that a discount is a negotiated field only an operator can set. A banner saying "treat the figures below as the old model" is not enough when the figures below are prices, in the section a school's bursar reads: the brief is the single source of truth for this product, and a price it publishes is a price somebody will quote.
+
+So the banner and the curve are both gone, and §5 now states the shipped model: **flat R99 Photographer seats, flat R49 Streaming seats a school may sponsor for a parent, Flow packs at R0.50/GB, and no published curve at all.** The worked table keeps the school-size profiles, which were the useful part, and computes them at the real price. Two things the old section got wrong beyond the curve are corrected in the same pass. Flow is **not** "pooled across the account" for a school — each seat carries 200 GB private to its holder and an Organisation pools only the prepaid pack ([ADR-0055 §2.3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md), as amended 2026-08-09) — and a school's differentiator is the **Organisation**, not a price band.
+
+**Every price in the brief is now stated as exclusive of VAT** (§4 and §5), following the founder decision of the same day recorded in [ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md). Nothing in the ADRs or the schema had said the word VAT at all, which is survivable for an app-store price and is not survivable on a South African invoice to a school. The rate is deliberately not printed here or anywhere else in the documents — it is statutory and it moves — and whether myClick is a registered VAT vendor on the day the first school is invoiced is an accountant's question that ADR-0042 declines to answer.
+
+**Not changed:** §14's revenue projection. Its prices are the same R99 / R49 / R0.50 it already used, and it already stated that no volume curve is published — only the ex-VAT clarification is added to its assumptions. The adoption, sponsorship and commission numbers remain founder calls.
 
 ### v2.13 — 2026-08-04 (the free tier becomes a 30-day Photographer trial)
 
@@ -377,6 +387,8 @@ This model was reworked after the storage decision to host photos on Cloudflare 
 | **Streaming** | R49 | Receive photos of your child into your private Stream. Flat — never metered, because you can't control how much a school sends you. |
 | **Photographer** | R99 | Take and publish photos, Streaming included, plus **200 GB of Flow a month**. |
 
+**Every price in this brief is exclusive of VAT** ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md) §2.8). R49 and R99 are net figures; anything we invoice shows the net, any negotiated discount, the tax and the gross as separate lines, and the gross is what gets paid. We deliberately don't print the rate anywhere in these documents — it is statutory and it changes — and whether we are a registered VAT vendor on the day we first invoice a school is a question for the accountant, not for a design document.
+
 **Your first 30 days are free, and they are the whole product.** Signing up gives you a free **Photographer** licence for 30 days — not a cut-down version, the real thing. You shoot in any Click you belong to, you publish, and because a Photographer licence carries Streaming, you receive too. One licence, one clock, both halves of the product. There is nothing to choose and no card to enter. When the 30 days are up, that free licence stops granting anything and you pick a licence and pay.
 
 **After that, there is no free tier.** Enrolling a child and being a protected subject stay free forever — a subject never pays, and that is not going to change. But *shooting* and *receiving* are the paid acts. (This retires the old "one free personal licence, good for your own family, forever". That permanent right is gone; the 30 days replace it. A household then buys one licence and shares it.)
@@ -400,7 +412,7 @@ Two things are worth being plain about, because they are easy to misread. Being 
 
 **The assignment moment is still the billing moment.** When a Click admin proposes the photographer role to a member, the same screen carries the licence: *"Anna at Greenfield wants you to be a photographer at Greenfield Admin Photos — that needs a Photographer licence (R99/mo), either your own or one Anna assigns from the school's."* The consent moment and the billing moment stay one moment, at the point of peak demonstrated value.
 
-> **Being rebased (see [ADR-0042](adr/0042-flow-pricing-photographer-metered.md)):** how the R99 Photographer licence scales for a *school* buying many seats (§5 below) is still owed. The year-3 revenue picture (§14) is now rebased onto this two-licence + Flow model, including the new parent Streaming line. Treat the §5 bulk-seat figures as pending until the school-pricing rebase lands.
+> **Settled 2026-08-14 (see [ADR-0042](adr/0042-flow-pricing-photographer-metered.md) and [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md)):** how the R99 Photographer licence scales for a *school* buying many seats used to be an owed rebase, and the answer turned out to be that **it doesn't scale — it stays R99**. No volume curve ships. What a school negotiates is a discount, which only we can set, and which we deliberately don't publish. §5 below is written to that model; the year-3 revenue picture (§14) already was.
 
 ---
 
@@ -472,7 +484,7 @@ There are real product implications to schools being a v1.0 user:
 - **Batch processing UX** — a single school event yields 500-2000 photos. The Mode B flow needs to handle batches, not one-photo-at-a-time. Process entire batch in background, present a review-by-grid screen for any flagged photos (low confidence, multiple ambiguous matches), bulk export.
 - **Capturer ACL with admin-only or staff-only defaults** — schools don't want parents capturing under the school's institutional Click; the admin sets `can_capture` for selected staff only.
 - **Per-child per-purpose consent (deferred to v1.1, but data-model ready)** — a parent might consent to school internal photos but NOT to public socials. v1.0 ships with a single per-Click consent toggle; v1.1 can split this into purposes (internal-only, internal-and-newsletter, internal-and-public-socials) once we have school feedback.
-- **Identity-free provenance stamp** — output photos carry an in-file stamp (EXIF `UserComment` + a custom XMP block) recording mode, the opaque Click ids, kept/obscured counts, date, and app version — no names on the file. This is the audit trail that survives the photo into the school's CMS and into any compliance review; it is the *same* stamp every developed photo carries, not a Mode-B-only feature. See "What's actually written on the photo" above and [ADR-0014](../adr/0014-unified-photo-provenance.md).
+- **Identity-free provenance stamp** — output photos carry an in-file stamp (EXIF `UserComment` + a custom XMP block) recording mode, the opaque Click ids, kept/obscured counts, date, and app version — no names on the file. This is the audit trail that survives the photo into the school's CMS and into any compliance review; it is the *same* stamp every developed photo carries, not a Mode-B-only feature. See "What's actually written on the photo" above and [ADR-0014](adr/0014-unified-photo-provenance.md).
 - **Format support** — initial Mode B supports HEIC and JPEG (the formats schools actually deliver from photographers and from staff iPhones). RAW formats (DNG / NEF / CR3 / ARW) deferred to v1.2.
 
 ### How we know who's really opting in (and why we don't need KYC)
@@ -517,24 +529,40 @@ The consent model travels properly. The parent's opt-in to "Greenfield Admin Pho
 
 ### Pricing for schools
 
-> **Pending rebase ([ADR-0042](adr/0042-flow-pricing-photographer-metered.md)).** This section was written against the retired single-licence volume curve. Under the current model a school buys **Photographer licences (R99/mo each — Streaming + 200 GB Flow included, Flow pooled across the account)** and tops up with prepaid **Flow Expansion Packs (R0.50/GB)**; parents who want to receive hold the flat **Streaming licence (R49/mo)**. How the R99 seat scales in bulk for a school is an owed pricing decision — treat the figures below as the old model until rebased.
+*Rebased 2026-08-14. This section used to publish a volume curve — R45 / R39 / R29 a licence by tier, off the retired single-licence model. **There is no curve.** [ADR-0042](adr/0042-flow-pricing-photographer-metered.md) replaced the single licence with two flat ones, and [ADR-0055 §3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md) considered a published bulk-seat curve for schools specifically and rejected it: no curve ships, and what a school negotiates is a **discount**, a field only we can set. The old figures are gone rather than banner-warned, because a price in this brief is a price somebody will quote.*
 
-Schools buy photographer licences in bulk on the same volume curve as everyone else (see §4). The school account purchases N licences and assigns each one to a specific staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). Each licensed staffer can then be granted `can_capture` in any of the school's Clicks.
+**A school buys exactly what everybody else buys, at exactly the same price.** There is no institutional price list and no tier to qualify for:
 
-Typical SA private-school sizes:
+| What the school buys | Price a month | For what |
+|---|---|---|
+| **Photographer seat** | R99 | A staff member who shoots and publishes. Streaming included, and 200 GB of Flow a month that belongs to whoever holds the seat. |
+| **Streaming seat** | R49 | Optional, and the interesting one — the school may **sponsor** a parent's licence so its photographs are actually visible to the families they are of. |
+| **Flow Expansion Pack** | R0.50/GB, prepaid | Bought when a photographer outgrows their own 200 GB. Rolls over, and it is the one thing the whole Organisation shares. |
 
-| School profile | Pupils | Typical capturer staff | Tier | Per-licence/mo | Total/mo |
-|---|---|---|---|---|---|
-| Small private school | Under 100 | 2 (head + one teacher) | 2-4 | R45 | R90 |
-| Medium private school | 100-500 | 5 (marketing + head + 2 teachers + sports coach) | 5-19 | R39 | R195 |
-| Large private school | 500-1,500 | 15 (marketing team + various coaches + senior staff) | 5-19 | R39 | R585 |
-| Enterprise school or district | 1,500+ | 30 | 20-49 | R29 | R870 |
+**All figures net of VAT** ([ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md)). A school's invoice shows the net, any discount, the tax, and the gross — and the gross is the figure the bursar budgets.
 
-Schools may need additional capacity for special events (e.g., contracted event photographer at graduation); the volume curve continues linearly, so adding a 4th or 31st licence is incremental, not tier-bumping.
+The Organisation owns the seats and assigns each one to a staff member's personal account (marketing officer, sports coach, headmaster's PA, contracted event photographer). A seat is the **licence** to be a photographer and never the grant of it: which of the school's Clicks a staffer may actually shoot under is still requested by them and approved by that Click's admin, inside the app.
 
-The school pays one bill, gets one management UI to allocate, transfer, and revoke seats. Parents pay nothing for their children to appear in or be enrolled for school photos — that protection is always free. Receiving those photos into a private Stream is a separate choice: a household holds a **Streaming licence (R49/mo)** to receive, and a parent who wants to *shoot and publish* in their own non-school Clicks (a class WhatsApp Click, a friend group) holds a **Photographer licence (R99/mo)** on their own account.
+What that costs, at the school sizes we expect — the same profiles as before, priced at the real R99:
 
-There is no separate "Institutional plan" name. The volume curve is the only differentiator — and the school's procurement person sees a familiar per-seat structure that maps cleanly to budgeting conventions.
+| School profile | Pupils | Photographer seats | Seats a month (ex VAT) |
+|---|---|---|---|
+| Small private school | Under 100 | 2 (head + one teacher) | R198 |
+| Medium private school | 100-500 | 5 (marketing + head + 2 teachers + sports coach) | R495 |
+| Large private school | 500-1,500 | 15 (marketing team + various coaches + senior staff) | R1,485 |
+| Enterprise school or district | 1,500+ | 30 | R2,970 |
+
+On top of that sits whatever the school chooses to spend on the other two lines: sponsored Streaming seats at R49 a parent, and Flow packs when a busy photographer runs past their 200 GB. A big school sponsoring its parent body is a far larger number than its staff seats, and that is the intended shape of the business.
+
+Adding a seat for a one-off — a contracted photographer at graduation — is simply one more R99. There is no tier to bump into and none to fall out of.
+
+**On Flow, one thing schools get wrong and we should not.** Each Photographer seat's 200 GB is **private to the person holding it**; it is not a pot the staff share. The only thing an Organisation pools is the prepaid pack, which whoever overflows first draws on first ([ADR-0055 §2.3](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md), as amended 2026-08-09). The reason is the same principle that runs through the whole pricing model — you are metered for what you control — and the practical effect is that one teacher shooting a gala never pauses her colleagues, and quiet staff never quietly subsidise the loudest.
+
+**Discounts exist and we don't publish them.** A negotiated percentage sits on the Organisation, only we can set it, and the school's own administrators see it on their console the way anyone sees a discount on an invoice — list prices, one discount line beneath, the total below that ([ADR-0055 §2.1](adr/0055-organisation-commercial-entity-outside-the-encryption-boundary.md)). Publishing a curve would concede the discount to every school before the conversation starts; publishing nothing keeps it a conversation.
+
+The school pays one bill and gets one portal to allocate, transfer and revoke seats. Parents pay nothing for their children to appear in or be enrolled for school photos — that protection is always free. Receiving those photos into a private Stream is a separate choice: a household holds a **Streaming licence (R49/mo)** to receive, or the school sponsors it for them, and a parent who wants to *shoot and publish* in their own non-school Clicks (a class WhatsApp Click, a friend group) holds a **Photographer licence (R99/mo)** on their own account.
+
+There is no separate "Institutional plan" name and no institutional price list. **The Organisation is the differentiator, not a price band** — it owns the licensing so it survives the marketing officer who bought it leaving, it pools the pack, it can sponsor parents, and it gets one invoice. The procurement person sees a familiar flat per-seat structure that maps cleanly to budgeting conventions, with a negotiated discount on top if they earn one.
 
 ---
 
@@ -1099,7 +1127,7 @@ Nothing here charges a family to *protect* a child: enrolling a child's biometri
 
 **Assumptions** (conservative; the honest uncertainties are called out below):
 
-- Photographer licence R99/mo; Streaming licence R49/mo; Flow packs R0.50/GB.
+- Photographer licence R99/mo; Streaming licence R49/mo; Flow packs R0.50/GB. **All net of VAT** ([ADR-0042 §2.8](adr/0042-flow-pricing-photographer-metered.md)) — so is every rand in the tables below, which is the right basis for a revenue projection but is not what a customer pays.
 - School photographer seats priced at the flat R99. There is **no published volume curve** — a discount is a negotiated field only an operator can set (ADR-0055 §3), so any curve lowers the supply side by whatever is conceded.
 - One Streaming licence per receiving household (families share one, Flow pooled, up to six).
 - A ~514,000-pupil base across the modelled adopting schools ≈ **~350,000 receiving households**.
