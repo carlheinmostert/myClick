@@ -260,13 +260,14 @@ test("setOrganisationInvitationLicence is a VOID write, so success must not read
   );
 });
 
-test("inviteOrganisationMembersByEmail names all four parameters the function declares", async () => {
+test("inviteOrganisationMembersByEmail names all five parameters the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
   await makeApi(client).inviteOrganisationMembersByEmail({
     organisationId: "org-1",
     addresses: ["a@x.test", "b@x.test"],
     role: "member",
     expiry: "2026-08-23T00:00:00.000Z",
+    product: "photographer",
   });
   assert.deepEqual(client.calls, [
     {
@@ -276,6 +277,12 @@ test("inviteOrganisationMembersByEmail names all four parameters the function de
         p_addresses: ["a@x.test", "b@x.test"],
         p_role: "member",
         p_expiry: "2026-08-23T00:00:00.000Z",
+        // A28. The seat is reserved by the SAME transaction that mints the row, so
+        // this parameter is what makes the invitation email able to name a licence
+        // instead of hedging about whether one was held. A call that dropped it would
+        // silently go back to minting licence-less invitations, which is the exact
+        // defect A28 exists to close.
+        p_product: "photographer",
       },
     },
   ]);

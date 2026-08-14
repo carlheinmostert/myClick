@@ -1,5 +1,14 @@
 name: Console tests
 
+# WHAT IT RUNS, AS OF A28: tests/console/*.test.mjs AND
+# supabase/functions/_shared/*.test.mjs. The second was added on 2026-08-14 because it
+# ran in NO workflow at all — `grep -rn '_shared' .github/workflows/` matched nothing —
+# which is this file's own founding complaint, repeated one directory over, about the
+# copy that goes to a stranger's inbox and cannot be corrected afterwards. Both are the
+# same shape: plain `node --test`, node: builtins only, no Deno, no network, no
+# database. They are separate STEPS so a broken email never reports as a broken
+# console.
+#
 # WHY THIS WORKFLOW EXISTS
 #
 # tests/console/ had never run in CI, not once, until this file. Verified on this
@@ -109,7 +118,11 @@ concurrency:
 
 jobs:
   console-tests:
-    name: Console tests (tests/console)
+    # A28 widened this job to the shared email/notification core beside it, and the
+    # name says so: both suites are `node --test` over node: builtins with no network
+    # and no database, and a check whose name hides half of what it runs is the
+    # misreporting this file refuses everywhere else.
+    name: Console tests (tests/console + functions/_shared)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -130,3 +143,30 @@ jobs:
       # their own clock as a constant.
       - name: Run the console suite
         run: node --test tests/console/*.test.mjs
+
+      # ---------------------------------------------------------------------------
+      # A28 — THE EMAIL COPY, WHICH UNTIL NOW RAN IN NO WORKFLOW AT ALL.
+      #
+      # supabase/functions/_shared/*.test.mjs is the same shape as the suite above:
+      # plain node --test, node: builtins only, no Deno, no network, no database. Its
+      # own header said so out loud — "there is no Deno test job in CI and no node
+      # --test job either, so this file is run by hand" — and that is the same "a test
+      # nobody runs is worse than no test" this whole workflow was written to end. It
+      # covered the ONE artefact in this repo that goes to a stranger's inbox and
+      # cannot be corrected afterwards.
+      #
+      # WHY IT IS A SEPARATE STEP RATHER THAN A WIDER GLOB. One `node --test` over both
+      # paths would report a broken email as "Run the console suite", and the console
+      # suite is not where anybody would look. Separate steps put the failure under its
+      # own name in the same check.
+      #
+      # BOTH FILES IN THAT DIRECTORY, not just email-core: app-notifications-core is
+      # the same shape, was equally unrun, and is green (verified 2026-08-14 — 62 tests
+      # across the two files, 0 failures). Naming the glob rather than the file means
+      # the next core split beside them is covered the day it lands.
+      #
+      # The Deno halves (email.ts, app-notifications.ts, and the edge functions) are
+      # still uncovered here, deliberately: they are the thin IO layers those .mjs
+      # files were split out from precisely so the logic could be tested without Deno.
+      - name: Run the shared email/notification core suite
+        run: node --test supabase/functions/_shared/*.test.mjs

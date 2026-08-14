@@ -234,13 +234,21 @@ export function makeApi(client) {
     //
     // A25: the console always passes role 'member'. Seat Admin is granted later
     // from the Members table, never on the invite path.
-    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }) {
+    //
+    // A28: it also passes a PRODUCT, and never null. The seat is reserved inside the
+    // mint, in the same transaction, before the email is queued -- which is what lets
+    // the invitation email name the licence instead of hedging about whether one was
+    // held. An address the Organisation has no spare seat for is still minted, and its
+    // email is held back rather than sent licence-less; that comes back as the
+    // invited_awaiting_seat outcome on its row.
+    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry, product }) {
       return unwrap(
         await client.rpc("invite_organisation_members_by_email", {
           p_organisation_id: organisationId,
           p_addresses: addresses,
           p_role: role,
           p_expiry: expiry,
+          p_product: product,
         }),
         "invite_organisation_members_by_email",
       );
