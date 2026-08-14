@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-13",
+    "updatedAt": "2026-08-14",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "39eb6beb",
+      "tip": "a22118c9",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3406,7 +3406,7 @@
             "count": 89,
             "building": 0
           },
-          "notes": "WAVE IS CONTRACT-COMPLETE AND PROMOTION-READY. integ/post-2217-wave at 22ad72f4; branch at fb9d474a; the merged tree is BIT-IDENTICAL to the branch tip (85ff74d0), which is already device-verified and suite-green, so it owes no retest. Help gate: validate exit 0 (19 contracts, 94 facts, 0 gaps), check-deterministic exit 0, and impact's FIRST tooth now passes with ZERO missing contracts - all eleven impacted areas carry their own contract in the diff. THE ONLY REMAINING BLOCKER IS THE SECOND TOOTH, and it is a human step by design: 'help-pr: https://github.com/carlheinmostert/myclick-help/pull/N' in the promotion PR body. Verified by simulation that supplying it gives exit 0. NO help-impact: none exemption was used anywhere - that path returns early and would have suppressed the help-PR requirement for all eleven contracts including the ten with genuinely user-visible changes. DEVICE: build 2375 is BUILT AND VERIFIED but NOT INSTALLED - phone is on 2369. 2375 is the first build carrying the portrait countdown fix (A68), the band label no-truncate fix and the state-dot removal, all three of which Carl found by eye rather than any test. HOUSEKEEPING: the local integ/post-2217-wave ref is stale at 68a2414f, so /Users/chm/dev/myclick-wave-refresh needs a pull before anyone works there.",
+          "notes": "WAVE 2 PROMOTED 2026-08-14: PR #1167 merged on 9 green checks (the wall caught one real semantic-merge break, fixed as a22118c9; help gate cleared with four true contract facts, no exemption). Staging 631a3a2f tagged deploy-staging-2026-08-14-1 -> dev TestFlight build 2581 uploaded and attached (HTTP 204). help-pr: myclick-help#96 (refreshed to carry the new facts). Migrations already current through 0126. Old deploy tags pruned. Remaining on this row: A-T50 verdict, second-phone tests, older audio-era leftovers - all fold into the TestFlight round.",
           "onDeviceBuild": "Not merged",
           "build": "2375",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -4268,7 +4268,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "a393dc7e",
+      "tip": "631a3a2f",
       "deviceBuild": null
     },
     {
@@ -4277,7 +4277,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0ba69920",
+      "tip": "c26d909d",
       "deviceBuild": null
     }
   ],
