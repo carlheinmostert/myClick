@@ -73,9 +73,10 @@ test("every control on the Organisation screen is inside the admin region", () =
 // be filled with controls at runtime, which is exactly how the address block got
 // in, so the containers themselves are enumerated.
 //
-// org-name / org-role / org-sub take textContent in paintHeader. org-state takes
-// renderNotice output. None of them ever receives a control.
-const ALLOWED_OUTSIDE_ADMIN = ["org-name", "org-role", "org-sub", "org-state"];
+// org-name / org-role take textContent in paintHeader. org-crumb is the quiet
+// breadcrumb (overview meta / room path). org-state takes renderNotice output.
+// None of them ever receives a write control.
+const ALLOWED_OUTSIDE_ADMIN = ["org-name", "org-role", "org-crumb", "org-state"];
 
 test("the containers outside the admin region are an enumerated list", () => {
   const outside = screenOrg.slice(0, screenOrg.indexOf(`<div id="admin-region"`));

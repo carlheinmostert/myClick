@@ -216,9 +216,68 @@
   #dashboard-notice:not(:empty), #members-notice:not(:empty), #audit-notice:not(:empty),
   #invite-outcome:not(:empty), #org-state:not(:empty) { display: block; margin-bottom: 22px; }
 
-  .backrow { margin: 0 0 22px; }
-  .room-actions { margin: 0 0 20px; }
-  .room-actions .btn { margin-top: 0; }
+  .room-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin: 0 0 18px;
+  }
+  .room-head h2 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  /* Quiet breadcrumb: Org / Room. Org is the overview link. */
+  .crumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 28px;
+    font-size: 14px;
+    color: var(--muted);
+  }
+  .crumb .crumb-link {
+    appearance: none;
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--accent-text);
+    cursor: pointer;
+  }
+  .crumb .crumb-link:hover { text-decoration: underline; }
+  .crumb .crumb-link:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 3px;
+    border-radius: 3px;
+  }
+  .crumb .sep { color: color-mix(in srgb, var(--muted) 70%, transparent); }
+  .crumb .here { color: var(--fg); font-weight: 500; }
+  .crumb .meta { margin-left: 4px; }
+
+  .field-hint {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .status-line {
+    margin: 0 0 18px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .basket .note { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+  .basket .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+    align-items: center;
+  }
+  .card .meta { margin: 4px 0 12px; color: var(--muted); font-size: 13px; }
 
   /* A23 overview cards — visual language from the locked mock. */
   .nav-cards {

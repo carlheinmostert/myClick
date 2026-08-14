@@ -16,6 +16,7 @@ import {
   organisationSurface,
   renderOrganisationList,
   renderOverviewCards,
+  renderOrgCrumb,
   renderDashboard,
   renderMemberRows,
   renderInviteOutcomes,
@@ -182,11 +183,24 @@ function clearNotice(id) {
 function paintHeader(row) {
   el("org-name").textContent = row.name;
   el("org-role").textContent = roleLabel(row.role);
-  el("org-sub").textContent = `${row.member_count} members - ${row.seat_count} seats`;
+  paintCrumb();
+}
+
+function paintCrumb() {
+  const row = current.row;
+  el("org-crumb").innerHTML = renderOrgCrumb({
+    orgName: row?.name ?? "",
+    room: adminRoom,
+    memberCount: row?.member_count,
+    seatCount: row?.seat_count,
+  });
 }
 
 function paintOverview() {
-  el("overview-region").innerHTML = renderOverviewCards(current.dashboard);
+  el("overview-region").innerHTML = renderOverviewCards(
+    current.dashboard,
+    current.rows,
+  );
 }
 
 function paintLicenses() {
@@ -215,23 +229,11 @@ function paintAudit() {
 function showAdminRoom(room) {
   adminRoom = room;
   const overview = room === "overview";
-  el("room-back").hidden = overview;
   el("overview-region").hidden = !overview;
   el("licenses-region").hidden = room !== "licenses";
   el("members-room").hidden = room !== "members";
   el("audit-room").hidden = room !== "audit";
-  // Room title in the lede under the org name.
-  if (overview) {
-    el("org-sub").textContent = current.row
-      ? `${current.row.member_count} members - ${current.row.seat_count} seats`
-      : "";
-  } else if (room === "licenses") {
-    el("org-sub").textContent = "Licenses";
-  } else if (room === "members") {
-    el("org-sub").textContent = "Members";
-  } else if (room === "audit") {
-    el("org-sub").textContent = "Audit log";
-  }
+  paintCrumb();
 }
 
 // Re-read the named regions, repaint them, and hand the fresh rows back.
@@ -289,6 +291,8 @@ async function reload(regions) {
       current.rows = fresh.rows = await api.listOrganisationMemberRows(organisationId);
       clearNotice("members-notice");
       paintMembers();
+      // Overview Members card counts Admins from these rows.
+      if (adminRoom === "overview") paintOverview();
     } catch (e) {
       current.rows = null;
       // INTO THE SIBLING NOTICE, NEVER OVER THE REGION. #member-rows lives INSIDE
@@ -462,8 +466,7 @@ el("admin-region").addEventListener("click", async (event) => {
     return;
   }
   if (act === "back-overview") {
-    showAdminRoom("overview");
-    paintOverview();
+    goOverview();
     return;
   }
   // The steppers and the basket reset are LOCAL. They touch no database, so they
@@ -491,6 +494,19 @@ el("admin-region").addEventListener("change", async (event) => {
   );
   if (!select) return;
   await runSelectAction(select);
+});
+
+function goOverview() {
+  showAdminRoom("overview");
+  paintOverview();
+}
+
+// Breadcrumb lives outside #admin-region (plain members still see org meta), so
+// its overview link cannot ride the admin-region click dispatcher.
+el("org-crumb").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-act='back-overview']");
+  if (!button) return;
+  goOverview();
 });
 
 el("open-invite-modal").addEventListener("click", () => {

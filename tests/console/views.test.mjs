@@ -557,18 +557,29 @@ test("overview is three cards: Licenses, Members, Audit log", () => {
   assert.ok(!/nav-card[^>]*>\s*<strong>[^<]*Fourth/i.test(html));
 });
 
-test("Members card People count is everyone on the table (in + invited)", () => {
-  const html = renderOverviewCards({ ...DASH, member_count: 10, invited_count: 3 });
-  assert.match(html, /People<\/span><span class="value">13</);
+test("Members card shows Members, Admins, Awaiting — not People", () => {
+  const html = renderOverviewCards(
+    { ...DASH, member_count: 10, invited_count: 3 },
+    [
+      { role: "admin", member_status: "active" },
+      { role: "admin", member_status: "active" },
+      { role: "member", member_status: "active" },
+    ],
+  );
+  assert.match(html, /Members<\/span><span class="value">13</);
+  assert.match(html, /Admins<\/span><span class="value">2</);
+  assert.match(html, /Awaiting<\/span><span class="value">3</);
+  assert.ok(!/People<\/span>/.test(html));
 });
 
-test("Licenses card shows Photographer / Streaming / Flow remaining", () => {
-  // DASH: photographer 8 owned, 3 assigned, 0 held -> 5 remaining; streaming 40/12/0 -> 28;
-  // pack_available 380.
+test("Licenses card shows used / available, never spare or remaining", () => {
+  // DASH: photographer 3 used / 8 owned; streaming 12 / 40; Flow used 120 / pack 500.
   const html = renderOverviewCards(DASH);
-  assert.match(html, /Photographer<\/span><span class="value">5</);
-  assert.match(html, /Streaming<\/span><span class="value">28</);
-  assert.match(html, /Flow remaining<\/span><span class="value">380 GB</);
+  assert.match(html, /Photographer<\/span><span class="value">3 \/ 8</);
+  assert.match(html, /Streaming<\/span><span class="value">12 \/ 40</);
+  assert.match(html, /Flow<\/span><span class="value">120 \/ 500 GB/);
+  assert.ok(!/remaining/i.test(html));
+  assert.ok(!/spare/i.test(html));
 });
 
 test("audit rows name when, who, what, detail, and empty invoice as a dash", () => {
@@ -752,22 +763,23 @@ test("the Seats accordion and cohort-link sections are gone from the page", () =
   assert.ok(html.includes(`id="audit-region"`));
 });
 
-test("A25: Create invitations opens a modal; Invite sends; no role picker", () => {
-  assert.match(html, /id="open-invite-modal"[^>]*>Create invitations</);
+test("A25: Invite opens a modal; Invite sends; no role picker", () => {
+  assert.match(html, /id="open-invite-modal"[^>]*>Invite</);
   assert.match(html, /id="invite-button"[^>]*>Invite</);
   assert.ok(!html.includes(`id="invite-role"`), "invite path must not offer a role");
   assert.ok(!/>\s*Send invitations\s*</.test(html), "the button promises to send again");
-  assert.match(html, /We email each address a link to accept/);
-  assert.match(html, /Everyone is invited as a Member/);
+  assert.match(html, /Invited as Member/);
+  assert.match(html, /We email each address a link/);
 });
 
-test("the paste hint does not promise a mail-client To: paste works, because it does not", () => {
+test("the quiet invite modal keeps one short hint on the control", () => {
   assert.ok(
     !/mail client's To: field[^<]*will\s+work/i.test(html),
     "the page promises a To:-field paste works again",
   );
-  assert.match(html, /Addresses only/, "the page no longer warns that names are refused");
-  assert.match(html, /strip the names off first/);
+  assert.match(html, /addresses only/i);
+  assert.match(html, /field-hint/);
+  assert.ok(!/strip the names off first/.test(html), "room essay leaked back into the modal");
 });
 
 // EVERY id main.js REACHES FOR, INCLUDING THE ONES IT DOES NOT SPELL AT THE CALL

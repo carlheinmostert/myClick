@@ -18,7 +18,7 @@ Playwright-core automation for the Organisation console, fenced under `tests/por
 Cases under `cases/`:
 
 - **signin-overview** — test-door sign-in, open the test Organisation, assert three cards (Licenses / Members / Audit log), no cohort UI, dashboard RPC returns one row.
-- **invite-mint-revoke** — Members → Create invitations modal → mint bare address → standing awaiting email verification → cancel → DB `invitation_cancelled`.
+- **invite-mint-revoke** — Members → Invite modal → mint bare address → standing awaiting email verification → cancel → DB `invitation_cancelled`.
 - **licence-allocate-return** — allocate Photographer to self and take it back (skips loud with `SKIP_NO_SEATS` until the test org has spare seats).
 
 Against the A23 three-card IA (invite modal Members-only, audit log, no cohort UI, A20 no-account invite standing).

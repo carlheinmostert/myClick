@@ -86,7 +86,8 @@
         <h1 id="org-name"></h1>
         <span class="role" id="org-role"></span>
       </div>
-      <p class="lede" id="org-sub"></p>
+      <!-- Quiet tool: org name → overview, then / room. No "Back to dashboard". -->
+      <nav class="crumb" id="org-crumb" aria-label="Breadcrumb"></nav>
 
       <!-- Carries the plain-member and suspended-Organisation explanations. Both
            are ordinary states of the product, not failures, so nothing here is
@@ -99,12 +100,9 @@
            permission system.
 
            A23: three cards on the overview; each room replaces this body. No left
-           nav, not accordions. Back sits inside this region so a plain member never
-           sees a navigation chrome they cannot use. -->
+           nav, not accordions. Breadcrumb (outside this region) is the only room
+           chrome — a plain member never sees room links they cannot use. -->
       <div id="admin-region" hidden>
-        <div class="backrow" id="room-back" hidden>
-          <button class="btn quiet small" type="button" data-act="back-overview">Back to dashboard</button>
-        </div>
         <div id="dashboard-notice"></div>
 
         <!-- Overview: three nav cards. -->
@@ -113,26 +111,12 @@
         <!-- Licenses room: seat steppers, pack, basket, delivered meter. -->
         <div id="licenses-region" hidden></div>
 
-        <!-- Members room: create-invitations entry + table. -->
+        <!-- Members room: Invite button → modal + table. No room essays. -->
         <div id="members-room" hidden>
-          <div class="room-actions">
-            <button class="btn" id="open-invite-modal" type="button">Create invitations</button>
+          <div class="room-head">
+            <h2>Members</h2>
+            <button class="btn" id="open-invite-modal" type="button">Invite</button>
           </div>
-          <p class="hint">
-            One table. A member shows as the email address this Organisation has on record
-            for them, and the seat they hold is a column on their row rather than a row of
-            its own. Where we hold no address the row shows the account id and says why.
-            Every row keeps its account id: hover over the name to see it. Somebody you
-            remove keeps their address on their row, so you can still tell who they were.
-            A photographer's Flow bar is their own 200 GB up to the divider, then their
-            share of the shared pack past it - nobody can spend anybody else's 200 GB.
-          </p>
-          <p class="hint">
-            You can give somebody a seat before they arrive. Set it on their row the
-            moment you invite them - the seat is held for them, comes out of your
-            available seats straight away, and switches on when they join. Cancelling
-            the invitation, or letting it run out, hands the seat back.
-          </p>
           <div id="members-notice"></div>
           <div id="members-region">
             <table>
@@ -142,13 +126,11 @@
           </div>
         </div>
 
-        <!-- Audit log room (A24). -->
+        <!-- Audit log room (A24). No essay — the table is the room. -->
         <div id="audit-room" hidden>
-          <p class="hint">
-            Monetary-impact actions only: seats, basket requests, invitations, role and
-            standing changes. Nothing here is a sign-in or a page view. Rows are kept
-            forever and cannot be edited.
-          </p>
+          <div class="room-head">
+            <h2>Audit log</h2>
+          </div>
           <div id="audit-notice"></div>
           <div id="audit-region">
             <table>
@@ -165,23 +147,14 @@
        browser's rather than ours. Its contents are written by views.js. -->
   <dialog id="confirm-dialog" class="confirm"></dialog>
 
-  <!-- A25: invitations are created in a modal. Members only — no role picker. -->
+  <!-- Invite stays button → modal. Members only — no role picker. One short hint. -->
   <dialog id="invite-dialog" class="confirm invite-dialog">
     <form method="dialog" id="invite-form">
-      <strong>Create invitations</strong>
-      <p class="hint">
-        Type or paste addresses, separated by commas, semicolons, tabs or new lines.
-        Addresses only, so strip the names off first: a display name comes back refused.
-        Everyone is invited as a Member; Seat Admin is granted later from the Members table.
-      </p>
+      <strong>Invite members</strong>
       <label for="invite-addresses">Email addresses</label>
       <textarea id="invite-addresses" rows="4" spellcheck="false"
-                placeholder="parent@example.org, teacher@example.org"></textarea>
-      <p class="hint">
-        We email each address a link to accept. People without myClick yet get the
-        same invitation — the email offers the app download and they accept after
-        signing up at that address. A held licence becomes active when they accept.
-      </p>
+                placeholder="one per line, or comma-separated — addresses only"></textarea>
+      <p class="field-hint">Invited as Member. Seat Admin is granted later from the table. We email each address a link.</p>
       <div id="invite-outcome"></div>
       <div class="confirm-buttons">
         <button type="submit" class="btn quiet" value="cancel">Close</button>

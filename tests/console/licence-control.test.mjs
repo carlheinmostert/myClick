@@ -180,14 +180,21 @@ test("a row's OWN product is never disabled, however exhausted that type is", ()
   assert.equal(optionDisabled(html, "streaming"), true, "the type they do NOT hold is still gone");
 });
 
-// A21: photographer includes streaming. Even when streaming seats are spare, the
-// Streaming option stays impossible to choose on a photographer row — with a
-// reason that names the inclusion, not another Organisation.
-test("a photographer row greys Streaming as already included, even when streaming is spare", () => {
+// A21 gap (2026-08-14): photographer → streaming is a downgrade/replace, not
+// "add streaming on top". Streaming must stay choosable when spare; the Members
+// write drops photographer then assigns streaming in one transaction. Greying it
+// as "already included" was the live console bug that blocked the picker.
+test("a photographer row can choose Streaming when streaming is spare (downgrade replace)", () => {
   const html = licenceControl(PHOTOGRAPHER, BOTH_SPARE);
-  assert.equal(optionDisabled(html, "streaming"), true);
-  assert.match(html, /Streaming - already included in Photographer/);
+  assert.equal(optionDisabled(html, "streaming"), false);
+  assert.ok(!/already included in Photographer/.test(html));
   assert.equal(optionDisabled(html, "photographer"), false);
+});
+
+test("a photographer row still greys Streaming only when no streaming seat is spare", () => {
+  const html = licenceControl(PHOTOGRAPHER, NO_STREAMING);
+  assert.equal(optionDisabled(html, "streaming"), true);
+  assert.match(html, /Streaming - none spare/);
 });
 
 test("a member holding a streaming seat keeps streaming selectable when streaming is exhausted", () => {

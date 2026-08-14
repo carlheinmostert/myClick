@@ -1,4 +1,4 @@
-// Case: Members room → Create invitations modal → mint → cancel → assert DB.
+// Case: Members room → Invite modal → mint → cancel → assert DB.
 
 export const name = "invite-mint-revoke";
 
