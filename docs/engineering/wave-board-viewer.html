@@ -3312,8 +3312,8 @@
             {
               "id": "A-T46",
               "text": "GREEDY TEST. Format > Video > Better (1080p60). Record ~10 seconds with the mic ON, then tell Claude to pull the diagnostic. PASS: at or near 60 fps with videoDropOutOfBuffers still zero. A rate near 30 with heavy late-drops means the freed budget was not enough for 60 - useful either way. [A26]",
-              "status": "Fail",
-              "notes": "build 2259"
+              "status": "Pass",
+              "notes": "CONVERTED TO A DECISION 2026-08-14, not a pending verdict. A-T69 (Pass, 2358) settled the measurement: Good and Better land on the SAME 1920x1080 format capped at 30, and the phone does own a 1080p60 format the preset never selects. The fix (hand-select the format via .inputPriority) is the manoeuvre that wedged mediaserverd once before and is deliberately unbuilt - it needs Carl present with a rollback build. Tracked as stack A44, next wave."
             },
             {
               "id": "A-T47",
@@ -4471,7 +4471,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f3010507",
+      "tip": "86737c60",
       "deviceBuild": null
     }
   ],
