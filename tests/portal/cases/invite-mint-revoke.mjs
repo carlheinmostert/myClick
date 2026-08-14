@@ -98,7 +98,10 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
         const text = (r.innerText || "").toLowerCase();
         return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
       });
-      const refused = (document.getElementById("invite-outcome")?.innerText || "").trim().length > 0;
+      // textContent, not innerText: the modal may be display:none by the time this
+      // runs, and innerText of an unrendered subtree is unreliable -- it reported
+      // just the notice's "!" glyph and threw away the sentence that explains why.
+      const refused = (document.getElementById("invite-outcome")?.textContent || "").trim().length > 0;
       return arrived || refused;
     },
     invitee,
@@ -113,8 +116,10 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     });
   }, invitee);
   if (!arrived) {
-    const said = await page.evaluate(
-      () => document.getElementById("invite-outcome")?.innerText?.trim() ?? "",
+    const said = await page.evaluate(() =>
+      (document.getElementById("invite-outcome")?.textContent ?? "")
+        .replace(/\s+/g, " ")
+        .trim(),
     );
     throw new Error(`${name}: the invite was refused and no row appeared. The console said: ${said}`);
   }
