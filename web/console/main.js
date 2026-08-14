@@ -474,14 +474,6 @@ el("admin-region").addEventListener("click", async (event) => {
     mark.setAttribute("aria-expanded", String(!wasOpen));
     return;
   }
-  // THE LICENCE PANEL COMMITS HERE, ON A POINTER PRESS. See "THE LICENCE PANEL
-  // COMMITS ON A PRESS" below for why `change` cannot be the trigger, and
-  // isPointerPress for why `click` alone cannot be either.
-  const option = licenceOption(event.target);
-  if (option) {
-    if (isPointerPress(event)) scheduleCommit(option);
-    return;
-  }
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const act = button.dataset.act;
@@ -548,30 +540,9 @@ async function copyInviteLink(button) {
   }
 }
 
-// THE LICENCE PANEL COMMITS ON A PRESS, NOT ON AN ARROW KEY (A34).
-//
-// It used to commit on `change`, on the stated grounds that a radio group fires
-// change "exactly where the <select> fired it". That is false, and it was the
-// defect. A <select> fires change on COMMIT -- the popup opens on ArrowDown, arrows
-// move inside it without committing, and one event ends the whole traversal. A radio
-// group fires change on EVERY ARROW KEY. Wired to the write, one ArrowRight on an
-// admin's panel sent None -> Streaming, which setMemberLicence classes as neither a
-// reduction nor a photographer grant, so it took no confirmation and allocated a
-// billed streaming seat out of the Organisation pool in silence. And it could not be
-// recovered from: the write repaints the tbody, focus went to <body>, and the second
-// arrow press that would have reached Photographer went nowhere.
-//
-// So the trigger is a PRESS -- and `click` is NOT the same thing as a press on a
-// radio, which is the trap the first draft of this fix walked into. Measured in
-// Chromium against the shipped markup (tests/console/preview/members-table.html):
-// one ArrowRight on a licence panel produces keydown, then a PointerEvent `click`
-// with detail 0 and pointerType "", then `change`. The arrow key synthesises the
-// click as part of the radio's activation behaviour, so a handler on plain `click`
-// writes on an arrow key exactly as the `change` handler did. A real mouse press on
-// the same control is detail 1, pointerType "mouse".
-//
-// So a pointer press is `click` with a click COUNT, and the keyboard is handled
-// explicitly below, on keydown. Arrow keys move the dot and write nothing.
+// The licence column is a three-state radio panel (A33), so it fires on change
+// rather than on click -- exactly where the <select> it replaced fired, which is why
+// runLicenceChange below barely moved.
 //
 // TWO ACTS, ONE HANDLER. A member's row writes through
 // set_organisation_member_licence and names an ACCOUNT; an invited row writes through
@@ -579,175 +550,51 @@ async function copyInviteLink(button) {
 // identical because it IS the same decision -- which seat this person gets -- so the
 // selector takes both and runLicenceChange branches once, rather than two near-copies
 // of the same disable / confirm / re-read dance.
-
-// Any radio in the licence panel, blocked or wired. Blocked first, because a blocked
-// panel carries no data-act at all.
-function licenceOption(target) {
-  return (
-    target?.closest?.(`input[data-blocked]`) ??
-    target?.closest?.(`input[data-act="licence"], input[data-act="invitation-licence"]`) ??
-    null
-  );
-}
-
-// A press from a pointing device, as opposed to the click a radio synthesises when
-// an arrow key moves the dot. `detail` on a MouseEvent is the click COUNT: 1 or more
-// from a mouse, a pen or a tap, and 0 on the keyboard-synthesised one. It is also 0
-// on a click dispatched by a script, which is the behaviour we want -- nothing on
-// this page should be able to allocate a billed seat without a person pressing it.
-function isPointerPress(event) {
-  return Number(event?.detail) > 0;
-}
-
-const LICENCE_UNCOMMITTED = "Nothing is written yet. Press Enter or Space to choose this.";
-
-// The dot moved. Nothing is written, and the panel says so -- into the cell's
-// aria-live region, which is the same sentence a screen-reader user hears and a
-// sighted keyboard user reads. Without it, arrowing across the panel would look
-// exactly like a control that does nothing.
-el("admin-region").addEventListener("change", (event) => {
-  const option = licenceOption(event.target);
-  if (!option) return;
-  if (option.defaultChecked) clearTransient(option.name);
-  else sayTransient(option.name, LICENCE_UNCOMMITTED, { sticky: true });
-});
-
-// THE KEYBOARD'S COMMIT. Enter does nothing at all to a radio outside a <form>, and
-// Space's own activation goes through the same keyboard-synthesised click the arrow
-// key was measured producing -- which isPointerPress refuses, and rightly, because
-// nothing distinguishes it from the arrow's. So both keys are taken here.
-//
-// preventDefault stops Space scrolling the page out from under the table, and also
-// cancels the activation behaviour, so there is no synthesised click to arrive
-// afterwards. A double commit is impossible either way: if one did arrive,
-// isPointerPress would refuse it.
-//
-// The dot is already on the option by the time either arrives: the arrow keys put it
-// there, and Tab lands on whichever one the row actually holds (which commitLicence
-// then declines to rewrite). So there is nothing to select here, only to commit.
-const COMMIT_KEYS = new Set(["Enter", " ", "Spacebar"]);
-el("admin-region").addEventListener("keydown", (event) => {
-  if (!COMMIT_KEYS.has(event.key)) return;
-  const option = licenceOption(event.target);
-  if (!option) return;
-  event.preventDefault?.();
-  scheduleCommit(option);
-});
-
-// NOTHING A PRESS SETS OFF RUNS INSIDE THE PRESS.
-//
-// A commit can open a modal <dialog>, and opening one from inside the event that
-// asked for it is the classic way to have it shut again straight away: the rest of
-// that event is still to come, and it lands on whatever the dialog has just focused.
-// A radio still has its activation behaviour to run after the click event finishes
-// dispatching -- that is what fires `input` and `change`, measured firing AFTER the
-// click here -- and Enter still has its keyup.
-//
-// `change` as the trigger hid this, because `change` IS the activation behaviour: by
-// the time it fired, the click was entirely over. Moving the commit onto the press
-// moved it in front of all that, and the Members case in tests/portal caught it --
-// the confirmation rendered and then was not open, which is a dialog that opened and
-// closed with an empty returnValue, read as a refusal. A task boundary puts the old
-// ordering guarantee back without putting the arrow-key write back with it.
-//
-// Nothing awaits the commit: it repaints the regions it touches and reports its own
-// failures into the members notice, exactly as it does when a button starts it.
-function scheduleCommit(option) {
-  setTimeout(() => {
-    void commitLicence(option);
-  }, 0);
-}
-
-async function commitLicence(option) {
-  // Pressing the option this row already holds writes nothing. `defaultChecked` is
-  // the `checked` attribute the renderer emitted, so it stays the truth however far
-  // the arrow keys have moved the dot.
-  if (option.defaultChecked) {
-    clearTransient(option.name);
-    return;
-  }
+el("admin-region").addEventListener("change", async (event) => {
   // A BLOCKED PANEL IS LIVE AND SAYS WHY, rather than dead and silent. When the seat
   // totals could not be read the radios carry no write wiring at all, so nothing can
   // reach either RPC -- and this is what stops the press being a no-op the
-  // administrator has to guess at.
-  //
-  // IT RESTORES RATHER THAN REPAINTS, and that is the whole of the fix. The repaint
-  // that used to sit here replaced every node in the tbody, which minted the
-  // aria-live region microseconds before the message was written into it (a live
-  // region populated in the same task as its insertion is not reliably announced)
-  // and threw the keyboard user's focus to <body>. Restoring from the inputs' own
-  // `checked` attributes puts the panel back to exactly the same truth, leaves the
-  // live region where it has been since the last paint, and leaves focus alone.
-  if (option.dataset.blocked) {
-    restoreLicenceGroup(option);
-    sayTransient(option.name, option.dataset.blocked);
+  // administrator has to guess at. The repaint puts the panel back to the truth,
+  // because the browser has already moved the dot.
+  const blocked = event.target.closest?.(`input[data-blocked]`);
+  if (blocked) {
+    // The repaint comes FIRST and the message second, in that order and not the
+    // other way round: repainting replaces every node in the table, so a message
+    // written into the old panel would be thrown away by the very next statement.
+    // The panel is found again afterwards by its group name.
+    const group = blocked.name;
+    const message = blocked.dataset.blocked;
+    paintMembers();
+    sayTransient(group, message);
     return;
   }
-  await runLicenceChange(option);
-}
-
-// Every licence radio currently painted. Nothing here builds a selector out of a
-// group name: a group name is derived from an id the database returned, and
-// interpolating that into querySelector would be the same class of injection
-// escapeHtml exists to prevent, one language over.
-function licenceRadios() {
-  return el("member-rows").querySelectorAll?.(`input[type="radio"]`) ?? [];
-}
-
-// Put a panel back to what the server last told us, without a repaint. The `checked`
-// ATTRIBUTE (defaultChecked) is untouched by anything the user does, so it is still
-// the row's real product however far the dot has been arrowed.
-function restoreLicenceGroup(option) {
-  for (const input of licenceRadios()) {
-    if (input.name === option.name) input.checked = input.defaultChecked;
-  }
-}
-
-// A panel left mid-arrow when focus leaves it is a panel showing a seat nobody was
-// given. Tabbing away puts it back.
-//
-// A write in flight is exempt: runLicenceChange disables the control (which blurs
-// it) and the confirmation dialog takes focus, and restoring under either would snap
-// the dot back off the option the administrator is being asked about.
-el("admin-region").addEventListener("focusout", (event) => {
-  const option = licenceOption(event.target);
-  if (!option) return;
-  if (committingGroup === option.name) return;
-  if (licenceOption(event.relatedTarget)?.name === option.name) return;
-  restoreLicenceGroup(option);
-  clearTransient(option.name);
+  const control = event.target.closest(
+    `input[data-act="licence"], input[data-act="invitation-licence"]`,
+  );
+  if (!control) return;
+  await runLicenceChange(control);
 });
 
 // Said only when it is needed, and then it goes away. It is positioned out of the
 // table's flow, so a row that says something is not a row that changes height.
 //
-// STICKY for the uncommitted-dot sentence, which must stand until the press it is
-// asking for; timed for everything else. The slot is found by walking the painted
-// inputs and comparing names, for licenceRadios' reason.
+// The panel is found by walking the freshly painted inputs and comparing names
+// rather than by building a selector out of one: a group name is derived from an id
+// the database returned, and interpolating that into querySelector would be the
+// same class of injection escapeHtml exists to prevent, one language over.
 let transientTimer = null;
-function transientSlot(group) {
-  for (const input of licenceRadios()) {
+function sayTransient(group, message) {
+  const inputs = el("member-rows").querySelectorAll?.(`input[data-blocked]`) ?? [];
+  for (const input of inputs) {
     if (input.name !== group) continue;
-    return input.closest?.(".lic-cell")?.querySelector?.(".transient") ?? null;
+    const slot = input.closest?.(".lic-cell")?.querySelector?.(".transient");
+    if (!slot) return;
+    slot.textContent = message ?? "";
+    slot.classList?.add("show");
+    clearTimeout(transientTimer);
+    transientTimer = setTimeout(() => slot.classList?.remove("show"), 4000);
+    return;
   }
-  return null;
-}
-
-function sayTransient(group, message, { sticky = false } = {}) {
-  const slot = transientSlot(group);
-  if (!slot) return;
-  slot.textContent = message ?? "";
-  slot.classList?.add("show");
-  clearTimeout(transientTimer);
-  if (!sticky) transientTimer = setTimeout(() => slot.classList?.remove("show"), 4000);
-}
-
-function clearTransient(group) {
-  const slot = transientSlot(group);
-  if (!slot) return;
-  clearTimeout(transientTimer);
-  slot.classList?.remove("show");
-  slot.textContent = "";
 }
 
 function goOverview() {
@@ -862,17 +709,7 @@ async function runAction(button, act) {
   }
 }
 
-// Which licence group has a write in flight, so focusout does not undo a panel the
-// administrator is being asked a question about. null when nothing is being written.
-let committingGroup = null;
-
 async function runLicenceChange(control) {
-  // Where to put the keyboard back. Every exit from here either repaints the tbody
-  // (which detaches this very input) or disables and re-enables the control (which
-  // blurs it either way), so without this a licence press dumps a keyboard user at
-  // the top of the document and the next arrow key goes nowhere.
-  const place = { group: control.name, value: control.value };
-  committingGroup = control.name;
   control.disabled = true;
   const standing = el("members-notice").innerHTML;
   try {
@@ -920,21 +757,6 @@ async function runLicenceChange(control) {
     noticeInto("members-notice", result.failure.title, result.failure.body);
   } finally {
     control.disabled = false;
-    committingGroup = null;
-    clearTransient(place.group);
-    refocusLicence(place);
-  }
-}
-
-// Put the keyboard back on the option that was pressed, after whatever repainted the
-// table has finished. Matched on group name and value rather than kept as a node
-// reference, because the node the administrator pressed no longer exists.
-function refocusLicence({ group, value }) {
-  for (const input of licenceRadios()) {
-    if (input.name === group && input.value === value) {
-      input.focus?.();
-      return;
-    }
   }
 }
 
