@@ -3636,7 +3636,7 @@
             "count": 92,
             "building": 0
           },
-          "notes": "Build 2584 on Carl's iPhone 12 mini 2026-08-14. A66+A92+A89 merged to integ as 0ee92441 (4,333 tests green on the merged tree, 7 conflicts resolved incl. one real semantic break: integ's enumerated marker loop for the A-B rig a11y hook vs A92's smoothing). Repo was SHALLOW - that faked baseMismatch (5 merged commits read as unmerged) and pinned the build stamp at a stale 2086; fetch --unshallow fixed both. A46 declared out of this wave by Carl; A89 taken in. Owed: A-T95..A-T100 (new) + A-T4/13, T48, T49, T51, T81.",
+          "notes": "CLOSING RECORD, build 2584 on Carl's iPhone 12 mini 2026-08-14. A66+A92+A89 merged to integ as 0ee92441; 4,333 tests green on the merged tree. Seven merge conflicts resolved, one a real semantic break (integ's enumerated marker loop feeding the A-B rig a11y hook vs A92's smoothing - taking either side whole would have silently dropped one). The repo was SHALLOW: that faked baseMismatch (five already-merged commits read as unmerged) and pinned the build stamp at a stale 2086 below builds already tested; fetch --unshallow fixed both permanently.\n\nEVERY OPEN STACK ITEM IS DECLARED - nothing carried forward quietly.\nCARRIED TO THE NEXT WAVE, one coherent programme (make video recognition fast, whole and nameable): A70 association/occlusion handoff; A74 render performance; A52 Pass-1 cost measured on the 12 mini (526-1054ms PER FRAME, every frame - a 2-minute clip took 33 minutes; Pass 2 is not the problem at 0.1-150ms/frame) - declared with A74 by Carl 2026-08-14 as the same problem measured from two ends; A86 reveal-travels; A34 naming a person on video; A85 detector double-report; A44 1080p60 (attended only); A29 enrol prompt; A27 protocol amendment (drafted, at 95); A46 long-render trap (Carl's call 2026-08-14 - real, but a design job not a finish-the-lap job).\nDECLARED OUT OF SCOPE WITH REASONS: A4 and A75 (board/CI tooling), A80 (simulator law), A41 (shared toolbar law - Carl may argue it back in; it bit him on a mic tap).\nIN FLIGHT ON THIS BUILD, not undeclared: A40 (mic control in Photo mode) is what A-T81 tests.\n\nSTACK TRUTH: 92 items - 40 verified, 32 built, 15 stacked (all declared above), 5 dropped. The 25 built items with no linked board test stay built: `verified` is a claim Carl tested it, never a claim the build was green.\n\nOWED TO CLOSE: A-T95..A-T100 (new, this build) plus A-T4/T13, T48, T49, T51, T81. A-T11/T14/T32 need a SECOND PHONE and belong to the TestFlight round, not this one.",
           "onDeviceBuild": null,
           "build": "2584",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-audio-capture.md",
@@ -4517,7 +4517,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d063bf4f",
+      "tip": "b10edc31",
       "deviceBuild": null
     }
   ],
