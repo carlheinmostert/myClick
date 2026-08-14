@@ -332,7 +332,12 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
     // would lose for good, and it carries the link for every address that was
     // actually invited.
     // A25: role is always member. The invite modal has no join-as picker.
-    async createInvitations({ organisationId, addresses, expiry }) {
+    //
+    // A28: it DOES carry a licence, and the seat is reserved by the same transaction
+    // that mints the row -- so by the time this resolves, either a seat is held and
+    // the email is queued, or no seat was found and the email is deliberately not.
+    // There is nothing to wait for in between and nothing here retries.
+    async createInvitations({ organisationId, addresses, product, expiry }) {
       const result = await perform({
         call: () =>
           api.inviteOrganisationMembersByEmail({
@@ -340,6 +345,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
             addresses,
             role: "member",
             expiry,
+            product,
           }),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
@@ -347,6 +353,12 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
       if (!result.ok) return result;
 
       const outcomes = result.value ?? [];
+      // ONLY THE ROWS WHOSE EMAIL WAS ACTUALLY QUEUED. An invited_awaiting_seat row is
+      // minted and held UNSENT on purpose, so its email_state is 'awaiting_seat' and
+      // will never reach 'sent' or 'failed' -- waiting on it would spend the whole
+      // poll budget and then report "the invitation email has not left yet" about a
+      // batch that behaved exactly as designed. The modal already says which addresses
+      // are waiting and why.
       const invitedIds = outcomes
         .filter((row) => row?.outcome === "invited" && row.invitation_id)
         .map((row) => row.invitation_id);

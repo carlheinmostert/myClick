@@ -423,5 +423,9 @@
   dialog.confirm p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
   dialog.confirm label { margin-top: 14px; }
   dialog.confirm textarea { margin-top: 0; }
+  /* The invite modal's licence picker carries its own spare count in the option
+     text ("Photographer - 12 spare"), which is longer than anything the members
+     column ever renders, so it is not held to that column's width. */
+  dialog.confirm select { max-width: 100%; min-width: 240px; }
   .confirm-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
   .confirm-buttons .btn { margin-top: 0; }

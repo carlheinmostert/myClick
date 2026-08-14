@@ -33,14 +33,36 @@
 -- reason, as 0112's contact_email_status — escapeHtml(null) renders a silently blank
 -- cell, which is a no-silent-fallback violation.
 --
+--   awaiting_photographer_seat
+--   awaiting_streaming_seat
+--                        (A28) live, and NOTHING HAS BEEN EMAILED: the invitation was
+--                        minted promising that licence and no seat of it could be
+--                        reserved. email_state = 'awaiting_seat' and the promised
+--                        product is on the row (0127). The word NAMES THE PRODUCT
+--                        rather than saying "waiting for a seat", because the admin's
+--                        next act is to give them one and the row is the only place
+--                        that remembers which one was meant. Sorted FIRST: it is the
+--                        only standing on this table where nobody has been told
+--                        anything at all
+--   awaiting_seat        (A28) the same state with a product this vocabulary has no
+--                        word for yet. Unreachable while licence_product has two
+--                        values, and here because a third would otherwise render as a
+--                        blank cell, which is the no-silent-fallback failure this
+--                        whole closed vocabulary exists to prevent
 --   awaiting_email_verification
 --                        addressee_email is not null, not revoked, not expired,
---                        used_count = 0  (A20 — was 'invited'; the email starts
---                        the journey, so the standing names what we are waiting for)
+--                        used_count = 0, and the email is on its way  (A20 — was
+--                        'invited'; the email starts the journey, so the standing
+--                        names what we are waiting for)
 --   invitation_expired   ... expiry < now()
 --   invitation_cancelled ... revoked_at is not null
 --   active               organisation_membership.state = 'active'
 --   removed              organisation_membership.state = 'removed'
+--
+-- THE A28 WORDS ARE STILL DERIVED, NOT STORED, which is what keeps this paragraph
+-- true. What 0127 stores is the PROMISE — which licence this invitation was minted
+-- for — and the promise is a fact about the invitation, not a stage in the ladder. The
+-- standing is computed from it here, in one place, exactly as every other word is.
 --
 -- A REDEEMED ADDRESSED INVITATION IS NOT RETURNED AT ALL. used_count > 0 means the
 -- person is now a member, and they are already on this list as a member row. Showing
@@ -320,6 +342,16 @@ as $$
                case
                    when i.revoked_at is not null then 'invitation_cancelled'
                    when i.expiry < now()         then 'invitation_expired'
+                   -- A28. Held back for want of a seat: nothing has been emailed, and
+                   -- the word names the product so the row remembers what was meant.
+                   when i.email_state = 'awaiting_seat'
+                        and i.awaiting_licence_product = 'photographer'
+                                                 then 'awaiting_photographer_seat'
+                   when i.email_state = 'awaiting_seat'
+                        and i.awaiting_licence_product = 'streaming'
+                                                 then 'awaiting_streaming_seat'
+                   when i.email_state = 'awaiting_seat'
+                                                 then 'awaiting_seat'
                    else 'awaiting_email_verification'
                end                                               as member_status,
                null::timestamptz                                 as joined_at,
@@ -367,18 +399,27 @@ as $$
       from all_rows r
      -- PINNED ORDER: the people who need an action first, then the roster in tenure
      -- order. Tests assert it, so it is a contract rather than a default.
+     --
+     -- A28 PUTS THE HELD ROWS AHEAD OF EVERYTHING, and the relative order of every
+     -- word that existed before is unchanged. They are first because they are the only
+     -- rows on this table where nothing at all has happened yet: no email has gone, so
+     -- the person does not know they were invited, and only the administrator can move
+     -- it. An expired invitation at least reached somebody.
      order by case r.member_status
-                  when 'awaiting_email_verification' then 0
-                  when 'invitation_expired'          then 1
-                  when 'invitation_cancelled'        then 2
-                  when 'active'                      then 3
-                  else 4
+                  when 'awaiting_photographer_seat'  then 0
+                  when 'awaiting_streaming_seat'     then 0
+                  when 'awaiting_seat'               then 0
+                  when 'awaiting_email_verification' then 1
+                  when 'invitation_expired'          then 2
+                  when 'invitation_cancelled'        then 3
+                  when 'active'                      then 4
+                  else 5
               end,
               coalesce(r.joined_at, r.invited_at);
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members, removed members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_photographer_seat, awaiting_streaming_seat, awaiting_seat, awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, and A28 added the three awaiting-a-seat words for an invitation minted promising a licence that could not be seated - nothing has been emailed to those people, so they sort FIRST, and the word names the product because giving them one is the administrator''s next act. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;
