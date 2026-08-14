@@ -3141,8 +3141,8 @@
             {
               "id": "A-T50",
               "text": "Open a video in the Light Table loupe and tap a face AWAY from the centre play glyph. PASS: the tap registers - the face highlights - instead of playing or pausing. Then tap the centre glyph: PASS: it still plays and pauses normally. [A33]",
-              "status": "Fail",
-              "notes": "build 2259"
+              "status": "Pass",
+              "notes": "OBSOLETE 2026-08-14 - the centre play glyph was removed by ac296a72 (play left the picture for the bottom transport). SUPERSEDED BY A-T73 (Pass, 2361), whose own text says 'this is what finally flips A-T50' and which re-checked that no play disc sits in the middle of the picture."
             },
             {
               "id": "A-T51",
@@ -4277,7 +4277,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f9e8da6c",
+      "tip": "9251794f",
       "deviceBuild": null
     }
   ],
