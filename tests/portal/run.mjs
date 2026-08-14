@@ -41,6 +41,48 @@ async function runSmoke() {
   });
 }
 
+// THE ORDER THINGS HAPPENED IN, which the page state alone cannot tell you.
+//
+// A dialog found shut can be one that never opened, one that opened and was
+// confirmed, or one that opened twice; a write that was refused can be the only
+// write or the second of two. Those are different defects and they look identical in
+// a state dump, so this records the two things that separate them: every open and
+// close of a <dialog>, and every RPC the page issues, in order.
+//
+// It records the RPC NAME off the URL and nothing else -- no bodies, no headers, no
+// tokens -- because this is printed into a public CI log.
+function traceScript() {
+  globalThis.__portalTrace = [];
+  const at = () => `+${Math.round(performance.now())}ms`;
+  const show = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () {
+    globalThis.__portalTrace.push(`${at()} showModal(${this.id}) alreadyOpen=${this.open}`);
+    try {
+      return show.call(this);
+    } catch (e) {
+      globalThis.__portalTrace.push(`${at()} showModal(${this.id}) THREW ${e.name}`);
+      throw e;
+    }
+  };
+  addEventListener(
+    "close",
+    (event) => {
+      const d = event.target;
+      if (d instanceof HTMLDialogElement) {
+        globalThis.__portalTrace.push(`${at()} close(${d.id}) returnValue=${d.returnValue}`);
+      }
+    },
+    true,
+  );
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = function (input, init) {
+    const url = String(typeof input === "string" ? input : input?.url ?? "");
+    const rpc = url.match(/\/rest\/v1\/rpc\/([a-z_]+)/)?.[1];
+    if (rpc) globalThis.__portalTrace.push(`${at()} rpc ${rpc}`);
+    return realFetch.call(this, input, init);
+  };
+}
+
 // WHAT THE PAGE LOOKED LIKE WHEN THE CASE GAVE UP.
 //
 // A Playwright timeout says which locator it was waiting on and nothing about why
@@ -79,6 +121,8 @@ async function pageState(page) {
         `  checked licences: ${licences || "(none painted)"}`,
         `  members-notice: ${notice("members-notice")}`,
         `  dashboard-notice: ${notice("dashboard-notice")}`,
+        `  trace:`,
+        ...(globalThis.__portalTrace ?? ["    (not recorded)"]).slice(-40).map((l) => `    ${l}`),
       ].join("\n");
     });
     return `  page state at failure:\n${state}`;
@@ -102,6 +146,7 @@ async function runLive() {
   try {
     for (const c of CASES) {
       const page = await browser.newPage();
+      await page.addInitScript(traceScript);
       const started = Date.now();
       try {
         const detail = await c.run({
