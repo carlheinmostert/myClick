@@ -43,28 +43,35 @@ import Foundation
 /// the same frame-to-frame reversal the shimmer did, concentrated into fewer frames.
 enum TrackMarkerSmoothing {
 
-    /// The SAME tunables the live viewfinder overlay runs at, deliberately rather than incidentally.
+    /// The replay tunables: the viewfinder's set, with the AT-REST FLOOR on a Feel dial of its own.
     ///
-    /// A marker over a face at roughly 30 Hz is one visual object, and a person who has watched the
-    /// viewfinder outline settle should not meet a differently-behaved outline on the Light Table. Tying
-    /// them means there is ONE thing to tune if Carl wants it calmer or livelier, and that a device
-    /// verdict on either surface is a verdict on both. It is a real coupling and it is stated here so it
-    /// is a decision rather than an accident: should the two ever need to diverge, `RectOneEuro.filtered`
-    /// already takes its params per call and this constant becomes a Light-Table-specific set.
+    /// THE COUPLING TO THE VIEWFINDER WAS TRIED FIRST AND JUDGED ON DEVICE. The first ship ran both
+    /// surfaces at the identical `OneEuroParams.default`, reasoning that one visual object deserves one
+    /// behaviour and one dial. Carl failed it on build 2584 (A-T95/A-T96): the tracking half passed
+    /// ("follows the face better") and the at-rest half did not — a basically-still face still jittered,
+    /// on the strip and the loupe EQUALLY, which is what discriminated the cause to this floor rather
+    /// than plate-scale rounding. The viewfinder's floor is tuned for glass where handheld motion masks
+    /// the residual; a replayed clip on a calm screen has no such mask. So the divergence the original
+    /// comment reserved ("this constant becomes a Light-Table-specific set") is now exercised: the FLOOR
+    /// is Light-Table-specific, live on Settings > Developer > Feel, and the viewfinder's own set is
+    /// untouched.
     ///
-    /// It is also, independently, the best point measured on the Light Table's own data. Against the
-    /// device dump the shipped default cuts centre shimmer by 67% (65-75% per clip) and the box's WIDTH
-    /// breathing by 79%, for 0.062 face widths of mean trailing during genuine motion and 0.172 at the
-    /// 95th percentile. Scanning minCutoff over 0.2 to 2.0 and beta over 0.005 to 0.08 found nothing that
-    /// improves both axes; every neighbour trades one for the other.
+    /// Only `minCutoff` diverges, because the two complaints map to different dials: at rest the adaptive
+    /// cutoff sits AT the floor, so at-rest shimmer is governed by `minCutoff` alone; during motion the
+    /// cutoff opens with the subject's own speed through `beta`, which is the half Carl passed and the
+    /// half that stays shared.
     ///
-    /// THE OUTLINE IS SMOOTHED HARDER THAN THE POSITION, and that falls out of the filter rather than being
-    /// asked for. `RectOneEuro` runs an independent adaptive cutoff per component, and a face's WIDTH
-    /// changes far more slowly than its position does — a subject walking sideways is not growing — so the
-    /// width channel's cutoff stays near its floor while the x channel's opens up. That is why the two cuts
-    /// differ (79% against 67%) and it is the right asymmetry: a breathing outline reads as jitter even
-    /// when the marker's centre is dead still, and unlike position there is nothing to lag behind.
-    static let params = OneEuroParams.default
+    /// The measured numbers that stand behind the shared half, against the device dump: the viewfinder
+    /// point cuts centre shimmer by 67% (65-75% per clip) and the box's WIDTH breathing by 79%, for 0.062
+    /// face widths of mean trailing during genuine motion and 0.172 at the 95th percentile. THE OUTLINE IS
+    /// SMOOTHED HARDER THAN THE POSITION and that falls out of the filter rather than being asked for:
+    /// `RectOneEuro` runs an independent adaptive cutoff per component, and a width changes far more
+    /// slowly than a position, so the width channel rides its floor while the x channel opens up.
+    static var params: OneEuroParams {
+        var p = OneEuroParams.default
+        p.minCutoff = CGFloat(MarkerSmoothingTuning.shared.floor)
+        return p
+    }
 
     /// How long a track may be ABSENT before its filter is re-seeded rather than resumed, in seconds.
     ///
@@ -123,6 +130,32 @@ enum TrackMarkerSmoothing {
         let box = filter.filtered(raw, dt: CGFloat(dt), params: params)
         return TrackState(filter: filter, box: box, seconds: seconds)
     }
+}
+
+/// A92 — the Light Table markers' AT-REST FLOOR, live-tunable on Settings > Developer > Feel.
+///
+/// THE SHAPE MIRRORS `GlazeTuning` EXACTLY (the AF80 idiom): the default lives here ONCE, `AppSettings`
+/// persists an override under a `feel.*` key and writes through on every slider move, and the consumer
+/// (`TrackMarkerSmoothing.params`) reads the shared instance at each tick so the slider applies live —
+/// no rebuild, no re-open, the jitter visibly dies (or swims) under Carl's thumb while a clip plays.
+/// An install where Feel was never opened reads the seeded default and behaves bit-identically.
+///
+/// LOWER IS CALMER. At rest the One Euro cutoff sits at this floor, so the residual shimmer on a still
+/// face is governed by this one number; too low and a slowly drifting face starts to swim behind its
+/// marker. That trade is a FEEL call, which is why it is a dial rather than a constant: the first shipped
+/// value (the viewfinder's 0.4) was measured best on the dump and still failed Carl's eye on glass
+/// (A-T95/96, build 2584).
+final class MarkerSmoothingTuning: ObservableObject {
+    static let shared = MarkerSmoothingTuning()
+
+    /// THE SHIPPED VALUE — the viewfinder's floor, derived rather than restated (AF73: a retyped constant
+    /// is how a reset button ends up resetting to the wrong number). The dial exists because this value
+    /// failed A-T95/96 at rest; once Carl names a calmer one on glass, THIS default moves there and the
+    /// dial stays for the next re-ask.
+    static let defaultFloor: Double = Double(OneEuroParams.default.minCutoff)
+
+    /// The live floor `TrackMarkerSmoothing.params` reads. Seeded by `AppSettings` at launch.
+    @Published var floor: Double = MarkerSmoothingTuning.defaultFloor
 }
 
 /// The live filter state for ONE marker surface, keyed by TRACK id.

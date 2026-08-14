@@ -426,4 +426,54 @@ final class TrackMarkerSmoothingTests: XCTestCase {
         XCTAssertEqual(sealedAfter[0].rect, CGRect(x: 108, y: 0, width: 40, height: 40),
                        "the sealed observation must still read exactly as Pass 1 wrote it")
     }
+
+    // MARK: - the Feel dial (A-T95/96 repair)
+
+    /// The dial exists because the viewfinder's floor failed Carl's eye at rest (A-T95/96, build 2584).
+    /// The floor must flow from the shared tuning into the params every tick reads — and moving it must
+    /// leave the VIEWFINDER's own set untouched, which is the whole shape of the fix.
+    func test_feelDial_floorFlowsThroughAndViewfinderIsUntouched() {
+        let before = MarkerSmoothingTuning.shared.floor
+        defer { MarkerSmoothingTuning.shared.floor = before }
+
+        MarkerSmoothingTuning.shared.floor = 0.11
+        XCTAssertEqual(TrackMarkerSmoothing.params.minCutoff, 0.11, accuracy: 0.0001,
+                       "the dial must reach the params the smoother actually runs at")
+        XCTAssertEqual(OneEuroParams.default.minCutoff, CGFloat(MarkerSmoothingTuning.defaultFloor),
+                       accuracy: 0.0001,
+                       "moving the Light Table dial must never move the viewfinder's own floor")
+        XCTAssertEqual(TrackMarkerSmoothing.params.beta, OneEuroParams.default.beta,
+                       "only the floor diverges — the tracking channel Carl passed stays shared")
+    }
+
+    /// A lower floor smooths harder at rest: same jittery input, less residual wobble. This pins the dial's
+    /// direction (LOWER IS CALMER) behaviourally, so a sign slip in the wiring cannot survive.
+    func test_feelDial_lowerFloorIsCalmerAtRest() {
+        let before = MarkerSmoothingTuning.shared.floor
+        defer { MarkerSmoothingTuning.shared.floor = before }
+
+        /// Total path length of the drawn centre across a jittery-but-stationary input at a given floor.
+        func wobble(atFloor floor: Double) -> CGFloat {
+            MarkerSmoothingTuning.shared.floor = floor
+            var state: TrackMarkerSmoothing.TrackState?
+            var previous: CGFloat?
+            var travelled: CGFloat = 0
+            for i in 0..<60 {
+                // +-1pt alternating shimmer around a fixed 40pt box — a still face as the detector sees it.
+                let jitter: CGFloat = (i % 2 == 0) ? 1 : -1
+                let raw = CGRect(x: 100 + jitter, y: 50, width: 40, height: 40)
+                let next = TrackMarkerSmoothing.advance(state: state, to: raw, seconds: Double(i) / 30.0)
+                state = next
+                if let p = previous { travelled += abs(next.box.midX - p) }
+                previous = next.box.midX
+            }
+            return travelled
+        }
+
+        let atDefault = wobble(atFloor: MarkerSmoothingTuning.defaultFloor)
+        let lowered = wobble(atFloor: 0.1)
+        XCTAssertLessThan(lowered, atDefault * 0.6,
+                          "dropping the floor from \(MarkerSmoothingTuning.defaultFloor) to 0.1 must cut " +
+                          "at-rest wobble substantially — the dial's direction is wrong or it is not wired in")
+    }
 }
