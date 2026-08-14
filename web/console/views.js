@@ -445,10 +445,21 @@ export const SEAT_TOTALS_UNREAD =
 
 // THE LICENCE COLUMN (A33). A three-state panel -- None / Streaming / Photographer
 // -- built from RADIO INPUTS rather than from buttons of our own. Arrow-key
-// navigation, the roving tab stop and every assistive-technology behaviour come
-// with the input for free, `change` still fires exactly where the <select> fired
-// it, and the project rule is framework-first: never hand-roll what the platform
-// gives you.
+// navigation, the roving tab stop and every assistive-technology behaviour come with
+// the input for free, and the project rule is framework-first: never hand-roll what
+// the platform gives you.
+//
+// A RADIO GROUP'S `change` IS NOT A COMMIT, AND THE FIRST DRAFT OF THIS COMMENT SAID
+// IT WAS ("change still fires exactly where the <select> fired it"). It does not. A
+// <select> fires change when the popup CLOSES -- one event for a three-state
+// traversal -- while a radio group fires change on every ARROW KEY, before the
+// person has chosen anything. Wired straight to the write, one ArrowRight on an
+// admin's panel allocated a billed streaming seat from the Organisation pool with no
+// confirmation, and the repaint that followed threw the keyboard user's focus to
+// <body> so the second arrow press went nowhere. main.js now commits on a POINTER
+// PRESS, or on Enter or Space, and treats change as the dot moving and nothing more.
+// Not on plain `click` either: an arrow key synthesises one of those too, which was
+// measured. See "THE LICENCE PANEL COMMITS ON A PRESS" in main.js.
 //
 // THE SELECTED STATE IS FILLED, NOT BLUE (founder answer, 2026-08-14). The licence
 // somebody holds is DATA. Blue on this console means "this is the thing you press",
@@ -511,8 +522,10 @@ export function licenceControl(row, dash) {
   // here -- one takes an account and is entirely about a member's active state.
   //
   // WITH THE TOTALS UNREAD THERE IS NO WIRING AT ALL, so a press cannot reach either
-  // write. data-blocked is what main.js reads instead, to say why and repaint the
-  // panel back to the truth.
+  // write. data-blocked is what main.js reads instead, to say why and put the panel
+  // back to the truth -- from the inputs' own `checked` attributes rather than by
+  // repainting the table, so the sentence lands in a live region that was already on
+  // the page and the keyboard user keeps their place.
   const wiring = !spare
     ? ` data-blocked="${escapeHtml(SEAT_TOTALS_UNREAD)}"`
     : invitation
@@ -955,25 +968,57 @@ export function memberNotes(row, rows, viewerAccountId) {
   return notes;
 }
 
-// THE FOUR FAULT-SHAPED NOTES, AND THE SHORT WORD EACH ONE PUTS IN STATUS.
+// THE FAULT-SHAPED NOTES, AND THE SHORT WORD EACH ONE PUTS IN STATUS.
 //
 // A hint may hold an EXPLANATION. It may never hold the only notice that something
 // is wrong (founder rule, 2026-08-14). Without a word in the Status column a broken
 // row looks exactly like a healthy one -- one small mark among eleven -- and an
 // administrator scanning for a person never sees it.
 //
-// There are four, not one:
+// There are seven, not one:
 //
-//   seat stuck      a live addressed invitation whose addressee is already a member.
-//                   Nothing an admin can press makes this row disappear, and the
-//                   seat stays billed and unassignable for up to fourteen days.
-//   no device       an ACTIVE member with no identity key. They receive nothing, and
-//                   nothing about the rest of the row says so.
-//   extra seat(s)   a second Organisation seat this one-seat-per-row table cannot
-//                   show -- a billed seat nobody can find.
-//   seats unknown   the seat-totals read failed, so the licence control cannot be
-//                   used. The sentence saying why moved into a hint, and a hint is
-//                   not allowed to be the only notice.
+//   seat stuck           a live addressed invitation whose addressee is already a
+//                        member. Nothing an admin can press makes this row disappear,
+//                        and the seat stays billed and unassignable for up to
+//                        fourteen days.
+//   no device            an ACTIVE member with no identity key. They receive nothing,
+//                        and nothing about the rest of the row says so.
+//   extra seat(s)        a second Organisation seat this one-seat-per-row table
+//                        cannot show -- a billed seat nobody can find.
+//   over Flow            a photographer past their allowance and inside the grace
+//                        window. Publishing stops for them on a date the hint names.
+//   paused               a photographer whose grace window has run out. They cannot
+//                        publish at all.
+//   Flow unknown         a photographer row whose flow_state is null, blank or a word
+//                        this console does not know. The server cannot produce it
+//                        (list_organisation_member_rows returns a state for every
+//                        photographer seat), which is exactly why it is a fault
+//                        rather than a silent fallback.
+//   seats unknown        the seat-totals read failed, so the licence control cannot
+//                        be used. The sentence saying why moved into a hint, and a
+//                        hint is not allowed to be the only notice.
+//
+// THE THREE FLOW WORDS WERE ADDED ON 2026-08-14, and they are here for the reason
+// the other four are. The Flow sentences moved out of the visible Flow cell and into
+// the licence cell's hint when the bar lost its two lines of text -- so a
+// photographer who cannot publish at all rendered with Status reading "Active" and
+// nothing else on the row saying otherwise. The 6px bar carries no state class, so
+// paused, grace and ok draw identically; the only other notice is the org-level
+// count in the Licenses room, which names no person and which an administrator
+// standing in the Members room never sees.
+//
+// warning and critical are NOT faults. They are a photographer using what they were
+// given, the bar and its figure show exactly where they stand, and a word on every
+// busy photographer's row is a word worth nothing.
+//
+// AND THEY ARE SHORT, BECAUSE THIS COLUMN IS PAID FOR IN PIXELS. td.status is
+// nowrap, so every character is table width. "publishing paused" was the first draft
+// and took the worst realistic row -- a paused photographer holding a hidden second
+// seat, beside the longest address the bench carries -- to a natural 1270px against
+// a 1232px region: a sideways scrollbar, which is the failure this whole change was
+// written to remove. "paused" is 1211. The word is the NOTICE and the hint is the
+// explanation ("Publishing is paused for them. Their colleagues are unaffected."),
+// which is the division the fault rule already sets out.
 //
 // The order is the order the notes are created in, so Status and Comment tell the
 // same story in the same sequence. "seats unknown" comes last because it is a fact
@@ -992,11 +1037,38 @@ export function memberFaults(row, rows, options = {}) {
     if (extra) {
       faults.push({ word: num(row.extra_licence_count) === 1 ? "extra seat" : "extra seats", why: extra });
     }
+    const flow = flowFault(row);
+    if (flow) faults.push(flow);
   }
   if (canAdmin && !dash && licenceIsWritable(row)) {
     faults.push({ word: "seats unknown", why: SEAT_TOTALS_UNREAD });
   }
   return faults;
+}
+
+// The Flow states that are faults, gated on the row HAVING a Flow position at all.
+//
+// The gate is flow_bundled_gb, exactly as renderFlowBar and flowWords gate: all six
+// Flow columns are null for a member with no photographer seat, and a Flow word
+// about somebody who cannot publish in the first place would be an invention.
+export function flowFault(row) {
+  if (row.flow_bundled_gb === null || row.flow_bundled_gb === undefined) return null;
+  switch (row.flow_state) {
+    case "ok":
+    case "warning":
+    case "critical":
+      return null;
+    case "grace":
+      return { word: "over Flow", why: flowStateNote(row) };
+    case "paused":
+      return { word: "paused", why: flowStateNote(row) };
+    default:
+      // Null, blank, or a state added server-side that this console has never heard
+      // of. member_status gets a visible "No status recorded" for the identical
+      // condition (memberStatusLabel); the Flow state is owed the same, or the one
+      // row whose state we cannot read is the one row that looks healthy.
+      return { word: "Flow unknown", why: flowStateNote(row) };
+  }
 }
 
 // The Status cell: the state word, then every fault word, then a hint carrying the

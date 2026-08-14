@@ -59,6 +59,19 @@
       { ...MEMBER, account_id: "acc-nodevice", address: "t.mokoena@greenfieldprep.co.za", has_identity_key: false },
       { ...PHOTOGRAPHER, extra_licence_count: 2, flow_consumed_gb: 250, flow_pack_drawn_gb: 50, flow_state: "grace" },
       { ...PHOTOGRAPHER, account_id: "acc-p2", address: "j.pretorius@greenfieldprep.co.za", flow_consumed_gb: 12 },
+      // THE WIDEST STATUS THIS TABLE CAN DRAW, which is why it is on the bench: a
+      // paused photographer holding a hidden second seat reads
+      // "Active - extra seats - publishing paused". The width budget is measured
+      // against this row, not against a healthy one.
+      {
+        ...PHOTOGRAPHER,
+        account_id: "acc-p3",
+        address: "s.naidoo@greenfieldprep.co.za",
+        extra_licence_count: 2,
+        flow_consumed_gb: 260,
+        flow_pack_drawn_gb: 60,
+        flow_state: "paused",
+      },
       { ...MEMBER, account_id: "acc-blank", address: null, address_status: "none_recorded" },
       INVITATION,
       HELD_INVITATION,

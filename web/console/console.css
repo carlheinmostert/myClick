@@ -80,16 +80,23 @@
      written to avoid. Both halves of the fix are needed and neither is enough
      alone: the status vocabulary got shorter, and the page got wider.
 
-     min() rather than a flat 1280, so a 1280 laptop keeps a margin instead of
-     running the table into both bezels -- BEHIND A MEDIA QUERY, because "100% - 48px"
-     is unconditional and takes 48px off a phone too. On a 375px screen the wrap was
-     375 wide and the min() made it 327: a 13% narrower sign-in form, on one of the
-     three screens this change is not allowed to touch. Below the breakpoint the rule
-     is exactly what it always was. */
+     THERE IS NO BREAKPOINT, AND THE ONE THAT WAS HERE COST 48px OF TABLE AND A
+     SCROLLBAR. It read `@media (min-width: 1200px) { max-width: min(1280px, 100% -
+     48px) }`, to keep a bezel margin on a 1280 laptop. The content box was therefore
+     viewport-48 below 1200 and viewport-96 above it: measured, 1151px at a 1199
+     viewport with the table quiet, and 1104px at 1200 with 26px hidden behind a
+     sideways scrollbar. WIDENING THE WINDOW BY ONE PIXEL INTRODUCED THE SCROLL THIS
+     RULE EXISTS TO REMOVE, and any hard breakpoint does it -- the step is the whole
+     margin, wherever the breakpoint is put.
+
+     So the margin at 1280 is the 24px of padding below, and nothing else. That is
+     less air than the min() gave and it is what pays for the Status column: the
+     fault words a photographer's Flow state puts there (over Flow, paused) take the
+     worst realistic row from a natural 1130px to 1211px, which fits in the 1232px
+     this leaves and does not fit in the 1184px the min() left. Measured on
+     tests/console/preview/members-table.html at a 1280 viewport, worst row a paused
+     photographer holding a hidden second seat: natural table 1211, region 1232. */
   .wrap { max-width: 1280px; margin: 0 auto; padding: 56px 24px 96px; }
-  @media (min-width: 1200px) {
-    .wrap { max-width: min(1280px, 100% - 48px); }
-  }
   #screen-signin, #screen-join, #screen-picker { max-width: 620px; margin: 0 auto; }
   [hidden] { display: none !important; }
 
@@ -183,8 +190,20 @@
 
      A32 MADE THIS THE LAST RESORT RATHER THAN THE EVERYDAY CASE. It stays -- a
      phone, or one pathological address, still needs it -- but at a desk the six
-     columns now fit: measured at a 1280 viewport, 1099px of content in an 1184px
-     region, with the scrollbar quiet. */
+     columns now fit. Re-measured 2026-08-14 on tests/console/preview/members-table.html
+     at a 1280 viewport, after the Flow fault words joined the Status column: 1211px
+     of content in a 1232px region on the worst row the bench can draw (a paused
+     photographer holding a hidden second seat, beside the longest address on the
+     table), with the scrollbar quiet. The figure this said before -- 1099 in 1184 --
+     was taken before either the words or the page width moved.
+
+     ONE STATE STILL SCROLLS, and it is the degraded one: when the seat-totals read
+     FAILS, every row picks up "- seats unknown" as well, and the same bench measures
+     1328 against the 1232. It was already 1248 there before the Flow words existed,
+     so the scroll is not new -- but it is deeper. It is left alone deliberately: the
+     alternative is dropping a fault word from a row that has two faults, and a hint
+     may never be the only notice that something is wrong. A console whose licence
+     column has stopped working is a console already telling you so. */
   #members-region, #audit-region { overflow-x: auto; }
   #members-region table { min-width: 720px; }
 
@@ -318,6 +337,23 @@
     white-space: normal; pointer-events: none;
   }
   .tip:hover > .tip-body, .tip-mark[aria-expanded="true"] + .tip-body { display: block; }
+  /* THE FIRST ROW OPENS DOWNWARDS, or its hint is not readable anywhere.
+     #members-region carries overflow-x: auto, and per CSS an auto on one axis forces
+     the other to auto as well -- so the region clips vertically too, and there is
+     only the header's height of room above row 0. Measured on the shipped page: a
+     58px popover on the first invitation row with 23px of it cut off, losing the
+     whole of its first line. The inline copy beside it is ellipsis-clipped by
+     design, so on that one row the text was unreachable in BOTH places. Rows 1 and
+     below have the row above to open into and are unaffected. */
+  #members-region tbody tr:first-child .tip-body,
+  #audit-region tbody tr:first-child .tip-body {
+    bottom: auto; top: calc(100% + 8px);
+  }
+  /* The Change column sits against the region's right edge, where a centred popover
+     hangs past it into the same clip. Anchored to the mark instead, it grows
+     leftwards over the table. The copy-invite hint holds the invitation URL, which
+     is the out-of-band recovery path -- not a box worth losing characters off. */
+  td.actions .tip-body { left: auto; right: 0; transform: none; }
   .tip-line { display: block; }
   .tip-line + .tip-line { margin-top: 7px; }
   .tip-line.link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }

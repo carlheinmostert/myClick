@@ -38,9 +38,17 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
   });
 
   // A33: the licence column is a three-state RADIO PANEL, not a <select>. Same two
-  // acts, same data-act values, same change event -- the option is CHECKED rather
-  // than selected, and which one is showing is read off `checked` rather than off
-  // `value`. Own row is labelled "You"; every radio carries data-account.
+  // acts, same data-act values -- the option is CHECKED rather than selected, and
+  // which one is showing is read off `checked` rather than off `value`. Own row is
+  // labelled "You"; every radio carries data-account.
+  //
+  // A34: THE WRITE IS NO LONGER ON `change`. A radio group fires change on every
+  // arrow key, so the panel commits on a real press instead. `.check()` is what
+  // makes this case still drive it: Playwright performs an actual mouse click, which
+  // carries the click count a keyboard-synthesised one does not. Setting `checked`
+  // from script, or dispatching a change, would write nothing at all now -- which is
+  // the point, and is why this case is the only place the whole path is exercised
+  // against a real browser.
   const option = (value) =>
     page.locator(
       `#member-rows input[data-act="licence"][data-account="${session.userId}"][value="${value}"]`,

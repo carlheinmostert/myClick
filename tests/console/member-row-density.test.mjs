@@ -20,7 +20,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { renderMemberRows, memberFaults, memberNotes } from "../../web/console/views.js";
+import { renderMemberRows, memberFaults, memberNotes, flowFault } from "../../web/console/views.js";
 import {
   MEMBER,
   PHOTOGRAPHER,
@@ -34,6 +34,10 @@ const css = readFileSync(
   fileURLToPath(new URL("../../web/console/console.css", import.meta.url)),
   "utf8",
 );
+
+// The stylesheet with its prose taken out. Several of these comments quote the rules
+// they replaced, so a check for the ABSENCE of a rule has to read the rules.
+const rules = css.replace(/\/\*[\s\S]*?\*\//g, "");
 
 // The worst realistic table this console can be asked to draw: somebody with no
 // device, somebody holding a hidden second seat, a photographer in overflow, an
@@ -145,12 +149,22 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   // The arithmetic only balances because of these four. A later change that widens
   // one of them has to walk past this case to do it.
   assert.match(css, /\.wrap \{ max-width: 1280px;/, "the page is back at 1040");
-  // The margin a 1280 laptop keeps is behind a breakpoint, because "100% - 48px" is
-  // unconditional and would take 48px off a phone as well -- a narrower sign-in form
-  // on one of the three screens this change is not allowed to touch.
-  assert.match(
-    css,
-    /@media \(min-width: 1200px\) \{\s*\n\s*\.wrap \{ max-width: min\(1280px, 100% - 48px\); \}/,
+  // THERE IS NO BREAKPOINT, AND ONE HERE COSTS 48px OF TABLE AND A SCROLLBAR. A
+  // `@media (min-width: 1200px) { max-width: min(1280px, 100% - 48px) }` shipped in
+  // an earlier draft of this change, to keep a bezel margin on a 1280 laptop. It
+  // made the content box viewport-48 below the breakpoint and viewport-96 above it:
+  // measured, 1151px at a 1199 viewport with the table quiet, 1104px at 1200 with
+  // 26px behind a sideways scrollbar. Widening the window by ONE PIXEL introduced
+  // the scroll this whole file exists to prevent, and the step is the whole margin
+  // wherever the breakpoint is put. The bezel margin at 1280 is the 24px of padding
+  // and nothing else, which is what leaves the Status column room for a fault word.
+  //
+  // Read off the RULES rather than the file: the comment above that rule quotes the
+  // media query it replaced, and a check against the raw text would be tripped by
+  // the sentence explaining why the thing is gone.
+  assert.ok(
+    !/@media \(min-width: 1200px\)/.test(rules),
+    "the breakpoint is back, and with it the 1200-1225 band that scrolls sideways",
   );
   assert.match(css, /#screen-signin, #screen-join, #screen-picker \{ max-width: 620px/,
     "the three read-only screens must stay exactly as they were");
@@ -212,6 +226,41 @@ const FAULTS = [
     status: "Active - extra seats",
     why: /Holds 2 more seats/,
   },
+  // THE THREE FLOW FAULTS. This change moved the Flow sentences out of a visible
+  // cell and into the licence hint, and stopped there -- so a photographer who
+  // cannot publish at all rendered "Active" with nothing else on the row saying
+  // otherwise. The bar carries no state class, so paused and ok draw identically at
+  // 6px, and the only other notice is the org-level count in the Licenses room,
+  // which names no person and which an administrator standing in the Members room
+  // never sees. Exactly the argument that put "seats unknown" in Status.
+  {
+    what: "a photographer whose grace window has run out and who cannot publish",
+    rows: [{ ...PHOTOGRAPHER, flow_state: "paused", flow_consumed_gb: 250 }],
+    at: 0,
+    status: "Active - paused",
+    why: /Publishing is paused for them/,
+  },
+  {
+    what: "a photographer over their allowance, with a date publishing stops",
+    rows: [
+      {
+        ...PHOTOGRAPHER,
+        flow_state: "grace",
+        flow_consumed_gb: 250,
+        flow_grace_expires_at: "2026-08-20T00:00:00Z",
+      },
+    ],
+    at: 0,
+    status: "Active - over Flow",
+    why: /Publishing pauses for them on 2026-08-20/,
+  },
+  {
+    what: "a photographer row whose Flow state the server did not give us",
+    rows: [{ ...PHOTOGRAPHER, flow_state: null }],
+    at: 0,
+    status: "Active - Flow unknown",
+    why: /No Flow state recorded/,
+  },
 ];
 
 for (const fault of FAULTS) {
@@ -244,6 +293,33 @@ test("a healthy row carries no fault word at all, so the marked rows stand out",
   assert.deepEqual(memberFaults(MEMBER, [MEMBER], { dash: DASH, canAdmin: true }), []);
   const html = renderMemberRows([MEMBER], null, { canAdmin: true, dash: DASH });
   assert.equal(cells(rows(html)[0])[1], "Active");
+  // And a busy photographer is not a broken one. warning and critical are somebody
+  // using what they were given, with a bar and a figure saying exactly where they
+  // stand; a word on every busy photographer's row would be the same nothing.
+  for (const state of ["ok", "warning", "critical"]) {
+    assert.equal(flowFault({ ...PHOTOGRAPHER, flow_state: state }), null, state);
+  }
+  // A member with no photographer seat has all six Flow columns null. There is no
+  // Flow position to report and a word about one would be an invention.
+  assert.equal(flowFault(MEMBER), null);
+  assert.equal(flowFault({ ...MEMBER, flow_state: "paused" }), null);
+});
+
+test("the FIRST row's hint opens downwards, or nothing on that row is readable", () => {
+  // #members-region carries overflow-x: auto, and per CSS an auto on one axis forces
+  // the other to auto too -- so the region clips vertically as well, and .tip-body
+  // opens upwards into a header's worth of room. Measured on the shipped page: a
+  // 58px popover on the first row with 23px cut off, losing its whole first line,
+  // while the inline copy beside it is ellipsis-clipped by design. On that one row
+  // the text was unreachable in BOTH places.
+  assert.match(
+    css,
+    /#members-region tbody tr:first-child \.tip-body,\s*\n\s*#audit-region tbody tr:first-child \.tip-body \{\s*\n\s*bottom: auto; top: calc\(100% \+ 8px\);/,
+  );
+  // And the Change column, which sits against the region's right edge, anchors to
+  // its mark rather than centring past it. The copy-invite hint holds the invitation
+  // URL -- the out-of-band recovery path, not a box worth losing characters off.
+  assert.match(css, /td\.actions \.tip-body \{ left: auto; right: 0; transform: none; \}/);
 });
 
 test("a plain member's table is the same table, with no control and no wiring on it", () => {
