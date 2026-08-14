@@ -143,6 +143,7 @@ async function runLive() {
 
   const browser = await chromium.launch({ headless: true });
   const results = [];
+  const traces = [];
   try {
     for (const c of CASES) {
       const page = await browser.newPage();
@@ -170,6 +171,14 @@ async function runLive() {
           console.error(await pageState(page));
         }
       } finally {
+        // THE TRACE OF EVERY CASE, KEPT PAST ITS PAGE. Each case gets a fresh page
+        // and closes it, so by the time one fails the earlier pages are gone --
+        // and a write a LATER case is refused for can only have been made by an
+        // EARLIER one. Collected here so the whole run can be read at once.
+        traces.push({
+          name: c.name,
+          lines: await page.evaluate(() => globalThis.__portalTrace ?? []).catch(() => []),
+        });
         await page.close().catch(() => {});
       }
     }
@@ -180,6 +189,12 @@ async function runLive() {
 
   const failed = results.filter((r) => !r.ok);
   if (failed.length) {
+    // Every case's trace, in order, so a refusal in one can be read against what
+    // the ones before it actually did.
+    for (const t of traces) {
+      console.error(`  trace ${t.name}:`);
+      for (const line of t.lines) console.error(`    ${line}`);
+    }
     throw new Error(
       `portal-e2e: ${failed.length} case(s) failed: ${failed.map((f) => f.name).join(", ")}`,
     );
