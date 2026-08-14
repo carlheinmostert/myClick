@@ -432,6 +432,31 @@ test("any other key is left to the platform", async () => {
   assert.equal(control.writes, 0);
 });
 
+test("THE COMMIT RUNS AFTER THE PRESS, NOT INSIDE IT", async () => {
+  // A commit can open a modal <dialog>, and opening one from inside the event that
+  // asked for it is the classic way to have it shut again straight away: the rest of
+  // that event is still to come and lands on whatever the dialog just focused. A
+  // radio still has its activation behaviour after the click event -- that is what
+  // fires `change`, measured firing AFTER the click -- and Enter still has its keyup.
+  //
+  // `change` as the old trigger hid this, because change IS the activation
+  // behaviour. Moving the commit onto the press moved it in front of all that, and
+  // tests/portal caught it against a real browser: the confirmation rendered, and
+  // then was not open. So the press schedules and returns, and this is the case that
+  // says so -- the handler must have finished with nothing written.
+  page.confirmAnswer = "confirm";
+  const before = issued.length;
+  const control = licenceOption("acc-1", "streaming");
+  await page.fire("admin-region", "click", { target: control, detail: 1 });
+
+  assert.equal(control.writes, 0, "the commit ran inside the press");
+  assert.deepEqual(issued.slice(before), [], "the press itself reached the server");
+
+  await flush();
+  assertDriven(control, "the licence panel");
+  assert.ok(issued.slice(before).length > 0, "the scheduled commit never ran at all");
+});
+
 test("PRESSING THE OPTION THIS ROW ALREADY HOLDS WRITES NOTHING", async () => {
   // A radio fires `click` when it is pressed whether or not it was already checked,
   // so without this a tap on the settled state issues an RPC that changes nothing --

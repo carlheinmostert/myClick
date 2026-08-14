@@ -479,7 +479,7 @@ el("admin-region").addEventListener("click", async (event) => {
   // isPointerPress for why `click` alone cannot be either.
   const option = licenceOption(event.target);
   if (option) {
-    if (isPointerPress(event)) await commitLicence(option);
+    if (isPointerPress(event)) scheduleCommit(option);
     return;
   }
   const button = event.target.closest("button[data-act]");
@@ -626,13 +626,37 @@ el("admin-region").addEventListener("change", (event) => {
 // there, and Tab lands on whichever one the row actually holds (which commitLicence
 // then declines to rewrite). So there is nothing to select here, only to commit.
 const COMMIT_KEYS = new Set(["Enter", " ", "Spacebar"]);
-el("admin-region").addEventListener("keydown", async (event) => {
+el("admin-region").addEventListener("keydown", (event) => {
   if (!COMMIT_KEYS.has(event.key)) return;
   const option = licenceOption(event.target);
   if (!option) return;
   event.preventDefault?.();
-  await commitLicence(option);
+  scheduleCommit(option);
 });
+
+// NOTHING A PRESS SETS OFF RUNS INSIDE THE PRESS.
+//
+// A commit can open a modal <dialog>, and opening one from inside the event that
+// asked for it is the classic way to have it shut again straight away: the rest of
+// that event is still to come, and it lands on whatever the dialog has just focused.
+// A radio still has its activation behaviour to run after the click event finishes
+// dispatching -- that is what fires `input` and `change`, measured firing AFTER the
+// click here -- and Enter still has its keyup.
+//
+// `change` as the trigger hid this, because `change` IS the activation behaviour: by
+// the time it fired, the click was entirely over. Moving the commit onto the press
+// moved it in front of all that, and the Members case in tests/portal caught it --
+// the confirmation rendered and then was not open, which is a dialog that opened and
+// closed with an empty returnValue, read as a refusal. A task boundary puts the old
+// ordering guarantee back without putting the arrow-key write back with it.
+//
+// Nothing awaits the commit: it repaints the regions it touches and reports its own
+// failures into the members notice, exactly as it does when a button starts it.
+function scheduleCommit(option) {
+  setTimeout(() => {
+    void commitLicence(option);
+  }, 0);
+}
 
 async function commitLicence(option) {
   // Pressing the option this row already holds writes nothing. `defaultChecked` is
