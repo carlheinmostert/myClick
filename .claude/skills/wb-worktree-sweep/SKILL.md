@@ -1,13 +1,13 @@
 ---
 name: wb-worktree-sweep
-description: Wave Board worktree sweep — enumerate EVERY git worktree (session, agent, throwaway wb-write-* scratch, and sibling myclick-* dirs), classify each as keep or a merged/orphan/stale removal candidate, show the table, and remove only what Carl approves — then reconcile the board rows with prune. Use when Carl says "clean up worktrees", "worktree cleanup", "sweep worktrees", "prune the worktrees", "too many worktrees", "kill dead/orphan worktrees", or notices worktree bloat.
+description: Wave Board worktree sweep — enumerate EVERY git worktree (session, agent, throwaway wb-write-* scratch, and sibling myclick-* dirs), classify each as keep or a merged/orphan/stale removal candidate, show the table, and remove only what Carl approves — then reconcile the board with prune. Use when Carl says "clean up worktrees", "worktree cleanup", "sweep worktrees", "prune the worktrees", "too many worktrees", "kill dead/orphan worktrees", or notices worktree bloat.
 argument-hint: "[optional: 'merged only' | --stale-days N]"
 ---
 
 # wb-worktree-sweep
 
 The janitor for the ~90 git worktrees this repo accumulates. Where
-`wb-session-close` retires the one workline it is run from, this sweeps ALL
+`wb-session-close` retires the one wave it is run from, this sweeps ALL
 worktrees at once. The brain is `waveboard.py sweep` — read-only, read from
 origin/main; this skill renders its verdict, takes Carl's confirmation, and does
 the removal. It NEVER deletes without an explicit pick from Carl.
@@ -20,17 +20,17 @@ the removal. It NEVER deletes without an explicit pick from Carl.
   **merged** (branch reachable from staging/main, including squash-merged PRs
   via `gh`), **orphan** (throwaway `wb-write-*` scratch, or a git worktree whose
   directory is gone), or **stale** (fully pushed, untouched > 14 days, and not a
-  live board row).
+  live wave on the board).
 - Never a candidate: the primary checkout, `main`/`staging`/prod, THIS session's
   worktree, a locked worktree, anything with uncommitted real work, anything
-  holding commits that exist on no remote, or a not-yet-merged workline
-  registered on the board. (Auto-stamped build files — `BuildInfo.swift`,
+  holding commits that exist on no remote, or the worktree of a not-yet-merged
+  wave registered on the board. (Auto-stamped build files — `BuildInfo.swift`,
   `BuildNumber.xcconfig`, `PendingChanges.swift` — do not count as real dirt.)
 
-A worktree whose branch is an **unmerged member** of a live board row is always
-a keep, and the table must say so. Removing it strands the branch: the worktree
-path is a prune trigger, and pruning the row deletes the only record that the
-branch belongs to that workline.
+A worktree whose branch is an **unmerged member** of a live wave's branch set is
+always a keep, and the table must say so. Removing it strands the branch: the
+worktree path is a prune trigger, and pruning the wave deletes the only record
+that the branch belonged to it.
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "<path>" --branch "<branch>"
@@ -98,9 +98,9 @@ git branch -D "<branch>"               # only if it has a local branch; tolerate
 - Any removal that fails (locked, in use elsewhere) → surface the error inline
   and skip it; never abort the whole run over one item.
 
-## 5. Reconcile the board rows
+## 5. Reconcile the board
 
-Removing a worktree orphans any standing-lane row that pointed at it. Drop those:
+Removing a worktree orphans any standing-lane wave that pointed at it. Drop those:
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) prune
@@ -130,7 +130,8 @@ their error text.
 - The wave-board worktree model (`waveboard.py`, the `wb-session-*` family),
   extended with the bulk sweep the family lacked (sibling to `wb-session-close`).
 - homefit-cleanup-worktrees' classify → show → confirm → remove discipline,
-  made board-aware: live worklines are protected, and rows reconcile via `prune`.
+  made board-aware: live waves are protected, and the board reconciles via
+  `prune`.
 - The build-stamp reality: `BuildInfo.swift`, `BuildNumber.xcconfig`, and
   `PendingChanges.swift` are auto-generated, so a worktree dirty only in those is
   treated as clean.

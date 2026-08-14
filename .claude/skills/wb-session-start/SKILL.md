@@ -1,15 +1,28 @@
 ---
 name: wb-session-start
-description: Waveboard session start — create an isolated worktree, cut a new branch off the right base, move the session into that worktree, and register it as a workline on the wave board. Use when Carl says "start a session", "wave board start", "new workline", "set up a branch for this", or at the top of any substantive piece of work that should be tracked on the board.
+description: Waveboard session start — create an isolated worktree, cut a new branch off the right base, move the session into that worktree, and register it as a wave on the wave board. Use when Carl says "start a session", "wave board start", "new wave", "start a wave", "set up a branch for this", or at the top of any substantive piece of work that should be tracked on the board.
 argument-hint: "[one-line description of the work]"
 ---
 
 # wb-session-start
 
-Set a session up as a tracked **workline** on the wave board: a **new isolated
+Set a session up as a tracked **wave** on the wave board: a **new isolated
 worktree**, a correctly-named **new branch** off the right base, and a
-registered row. The helper (`scripts/waveboard.py`) does every board mutation;
+registered wave. The helper (`scripts/waveboard.py`) does every board mutation;
 this skill orchestrates.
+
+## What a wave is
+
+The wave board manages Carl's work one Claude session at a time. **A wave is one
+row on that board, and it is the whole context for one session** — several
+sessions can be open at once, and each one is working a different wave. Every
+wave targets a branch it will merge into: an integration branch (`integ/<name>`)
+for app code, or the standing `staging` / `main` lane for docs and bench work —
+that target is shipping mechanics, real and necessary, but a separate thing from
+the wave itself. **Everything that comes up in a wave is dealt with in that
+wave**: nothing is quietly carried forward to some future wave, so each item is
+finished, explicitly declared out of scope with a reason, or dropped. Closing a
+wave is meant to feel like finishing something.
 
 > **Why the commands below run the helper via `git show origin/main:`.**
 > `scripts/waveboard.py` lives on `main` only, but these skills run from any
@@ -28,22 +41,22 @@ fresh worktree, cut the branch, move us there, and register it."
 **Every new session gets a new worktree and a new branch.** Never reuse the
 current worktree's existing branch for new work. Never `git switch` inside an
 already-checked-out worktree to "start" a session. That cross-contaminates
-unrelated dirty trees and mixes worklines.
+unrelated dirty trees and mixes waves.
 
 - Starting a session ≠ continuing a session. Continuation is
   **wb-session-continue** (enter an existing handed-off worktree).
 - If the chat happens to be sitting in some other worktree when Carl asks to
   start, treat that path as **context only** — do not cut the new branch there.
 
-## Workspace = workline (hard rule)
+## Workspace = wave (hard rule)
 
-**Before substantive work on a workline, the Cursor workspace root MUST be that
-row’s `worktree`.** After creating the new tree (step 3), **move into it** with
+**Before substantive work on a wave, the Cursor workspace root MUST be that
+wave’s `worktree`.** After creating the new tree (step 3), **move into it** with
 the **EnterWorktree** tool and rename the chat to `<worktree-folder> -
 <branch>` **before** registration or any real work (step 4 — do not skip).
-Never leave the session window on the previous workline’s tree while working
+Never leave the session window on the previous wave’s tree while working
 the new one. Extends Carl’s rename-after-checkout user rule to mid-session
-workline switches.
+wave switches.
 
 ## Step 0 — registration guard (informational only)
 
@@ -54,7 +67,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 - `baseMismatch: true` on the *current* tree → note it, but it does **not**
   block starting a *new* isolated session elsewhere.
 - `registered: true` on the *current* tree → that means this chat is sitting
-  inside some other workline. **Do not stop.** Tell Carl plainly that the
+  inside some other wave. **Do not stop.** Tell Carl plainly that the
   current tree belongs to `<label>-<branch>`, and that the new session will get
   its own worktree/branch so the two stay isolated. Then continue.
 - `registered: false` → continue.
@@ -63,15 +76,15 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 Use **AskUserQuestion**. The choice fixes the base branch and the branch prefix:
 
-| Work type | Base | Prefix | Target lane/wave |
+| Work type | Base | Prefix | What the wave targets |
 | --- | --- | --- | --- |
 | **App code** | `staging` | `feat/` | staging lane |
-| **Integration wave** | chosen `integ/*` | `feat/` | that wave |
+| **Integration branch** | chosen `integ/*` | `feat/` | that integration branch |
 | **Document** | `main` | `docs/` | main lane |
 | **Bench** | `main` | `chore/` | main lane |
 
-For **Integration wave**, ask a **second AskUserQuestion**: list recent `integ/*`
-branches (freshest first, freshest pre-selected) plus **Other**.
+For **Integration branch**, ask a **second AskUserQuestion**: list recent
+`integ/*` branches (freshest first, freshest pre-selected) plus **Other**.
 
 ```bash
 git branch -r --sort=-committerdate --list 'origin/integ/*' | head -n 6
@@ -82,16 +95,20 @@ If Carl types a name that does not exist, offer to **create it off `staging`**
 push it) — only after he confirms.
 
 Under that **same confirmation** (not a second prompt), once the branch is
-pushed, open the wave on the board — otherwise step 5 registers against a wave
-id that does not exist and dies:
+pushed, open that integration branch on the board — otherwise step 5 registers
+against a target that does not exist and dies:
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) wave-create --id <name>
 ```
 
-`<name>` is the wave id without the `integ/` prefix; the branch defaults to
-`integ/<name>`. It is idempotent, so re-running it on an already-open wave is
-safe. It fails loud if the branch was never pushed.
+`<name>` is the integration branch's name without the `integ/` prefix; the
+branch defaults to `integ/<name>`. It is idempotent, so re-running it on a
+branch the board already knows is safe. It fails loud if the branch was never
+pushed. (`wave-create` is the helper's own command name and predates this
+vocabulary — it opens the **integration branch** on the board so waves can
+target it. It does not create a wave in the sense above; only `register` does
+that.)
 
 Never assume the base. If anything is ambiguous, ask.
 
@@ -166,7 +183,7 @@ Then rename the chat to `<worktree-folder> - <prefix>/<slug>` (user rule).
 branch-switch step is needed here, and `SetActiveBranch` is absent from
 some harnesses.
 
-## 5. Register the workline
+## 5. Register the wave
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) register \
@@ -177,16 +194,16 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   --worktree "$PWD"
 ```
 
-(`$PWD` must now be the new worktree.) `--target` is the wave id for an
-integration wave, or `staging` / `main` for a lane. `--merge-target` is
-normally the same as `--base` for lanes, or the wave's integration branch for
-a wave. The helper is idempotent and prints the assigned label and the
-`<label>-<branch>` handle.
+(`$PWD` must now be the new worktree.) `--target` is the integration branch's
+id (the name without `integ/`), or `staging` / `main` for a standing lane.
+`--merge-target` is normally the same as `--base`: the lane branch, or the
+integration branch this wave will merge into. The helper is idempotent and
+prints the assigned wave label and the `<label>-<branch>` handle.
 
-Registration records `<prefix>/<slug>` as the row's **head** member — the
-first entry in its branch set, not a separate thing from it. If the session
-later cuts another branch off this one (a graduated stack item built on its
-own branch, or a throwaway probe), that branch does **not** appear on the row
+Registration records `<prefix>/<slug>` as the wave's **head** branch — the
+first entry in the wave's branch set, not a separate thing from it. If the
+session later cuts another branch off this one (a graduated stack item built on
+its own branch, or a throwaway probe), that branch does **not** join the wave
 automatically — record it as it is cut:
 
 ```bash
@@ -201,7 +218,7 @@ will never merge). An unrecorded spawn is invisible to merge and close.
 
 End with a table:
 
-| Worktree | Branch | Base | Merge target | Wave / lane | Workline | Board commit |
+| Worktree | Branch | Base | Merge target | Integration branch / lane | Wave | Board commit |
 | --- | --- | --- | --- | --- | --- | --- |
 
 Then surface the **session handle** — `<label>-<branch>` — and tell Carl the
@@ -211,10 +228,13 @@ still wants to paste it elsewhere).
 ## Rules
 
 - **Always isolate.** New session ⇒ new worktree + new branch. Never reuse.
-- **Workspace = workline.** **EnterWorktree** + rename **before** register
-  or real work — never work the new line from the old window.
+- **Workspace = wave.** **EnterWorktree** + rename **before** register
+  or real work — never work the new wave from the old window.
 - **Never guess the base.** App code → staging; docs → main; bench → main;
-  integration wave → the chosen `integ/*`.
+  work on an integration branch → the chosen `integ/*`.
+- **Everything raised in this wave gets dealt with in this wave** — that is the
+  bargain the close step collects on. Park items on the wave's stack
+  (**wb-session-stack**), don't defer them to a wave that doesn't exist yet.
 - **Fail loud** on path/branch collisions or any git error — ask, never
   auto-recover.
 - **Leave the previous worktree alone.** Do not clean, stash, commit, or

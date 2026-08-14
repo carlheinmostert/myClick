@@ -1,13 +1,13 @@
 ---
 name: wb-session-update
-description: Waveboard session update — record what changed on this session's workline (status, PR number, build number, a test verdict) onto the wave board row. Use when Carl says "update the wave board", "mark this merged", "log build N", "record PR #NNN", "mark test X pass/fail", or after a meaningful change to the current line of work.
+description: Waveboard session update — record what changed on this session's wave (status, PR number, build number, a test verdict) onto the wave board. Use when Carl says "update the wave board", "mark this merged", "log build N", "record PR #NNN", "mark test X pass/fail", or after a meaningful change to the current line of work.
 argument-hint: "[what changed — e.g. 'PR 612 opened' / 'build 1502' / 'K3 pass']"
 ---
 
 # wb-session-update
 
-Push what changed on this session's workline onto its wave board row. The helper
-does the mutation; this skill gathers the change and confirms.
+Push what changed onto this session's wave — its row on the wave board. The
+helper does the mutation; this skill gathers the change and confirms.
 
 ## Step 0 — registration guard
 
@@ -27,7 +27,7 @@ From the argument or by asking briefly. Map to helper flags:
 
 | You heard | Flag |
 | --- | --- |
-| row status ("merged", "in progress", "open", "handover") | `--status "<value>"` |
+| the wave's status ("merged", "in progress", "open", "handover") | `--status "<value>"` |
 | a PR number | `--pr <n>` (also folds into `prs[]`) |
 | a build number a fix shipped in | `--build <n>` |
 | merge target changed | `--merge-target <branch>` |
@@ -41,13 +41,14 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   [--status …] [--pr …] [--build …] [--test "…"] [--merge-target …]
 ```
 
-(You can address the row by `--label` instead of `--branch` if you prefer.)
+(You can address the wave by `--label` instead of `--branch` if you prefer.
+`update-row` is the helper's command name — the row it updates is this wave.)
 
-## 3. Show the updated row
+## 3. Show the updated wave
 
-The helper prints the row JSON after a successful update. Reflect the change
-back to Carl in one line, plain English (e.g. "K row now Merged, PR #612 logged,
-K3 marked Pass"). If a device build was involved, this is a natural place to
+The helper prints the wave's JSON after a successful update. Reflect the change
+back to Carl in one line, plain English (e.g. "wave K now Merged, PR #612
+logged, K3 marked Pass"). If a device build was involved, this is a natural place to
 also post the scoped test/feedback table for that build.
 
 ## Rules
@@ -56,5 +57,5 @@ also post the scoped test/feedback table for that build.
   only.
 - The board is canonical on main; never hand-edit the JSON. The helper is the
   only writer.
-- Fail loud: if `update-row` errors (e.g. no row for this branch), surface it —
-  don't pretend it worked.
+- Fail loud: if `update-row` errors (e.g. this branch has no wave on the board),
+  surface it — don't pretend it worked.

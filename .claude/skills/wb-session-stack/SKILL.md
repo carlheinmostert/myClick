@@ -15,14 +15,21 @@ merges, or deploys**. "Looks good" / status acknowledgements are **not** a go.
 Only an explicit "go" graduates an item — and a go **starts the confidence
 gate**, it does not start the build.
 
+**The stack belongs to this session's wave, and it does not outlive it.**
+Parking an item is a "not yet, in this wave", never a "later, in some other
+wave". Everything raised here is dealt with here: by the time the wave closes,
+every item is finished, explicitly declared out of scope with a reason, or
+dropped (see **wb-session-close**). Stack freely — but stack knowing the bill
+comes due at the close.
+
 ## Two entry points
 
 This skill does two jobs, and they have different preconditions:
 
-1. **The stack** — add / set / list / reflect. Needs a registered workline, so it
+1. **The stack** — add / set / list / reflect. Needs a registered wave, so it
    runs Step 0 first.
 2. **The confidence gate** — fires before **any** build, stack or not. It needs
-   **no** workline and **no** stack. Skip Step 0 and go straight to the gate; a
+   **no** wave and **no** stack. Skip Step 0 and go straight to the gate; a
    build request that has nothing to do with a stack must never be met with a
    demand to register one. If a stack item *does* exist, record the verdict on it;
    if not, the gate still runs and simply has nowhere to persist the number.
@@ -37,7 +44,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 - `baseMismatch: true` → **STOP** and warn Carl.
 - `registered: false` → run **wb-session-start**'s registration flow first
-  (the stack needs a workline label), then continue.
+  (the stack needs a wave label), then continue.
 - `registered: true` → proceed.
 
 ## Add an item
@@ -47,7 +54,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
   --text "<the item>" --type "<idea|task|bug|question|…>"
 ```
 
-The helper assigns the id `<label><n>` (e.g. `K4`) from the workline label.
+The helper assigns the id `<label><n>` (e.g. `K4`) from the wave's label.
 
 Adding never analyses and never builds. Parking is cheap and a fair share of
 parked ideas get dropped without ever being built — so the gate below runs at
@@ -93,7 +100,7 @@ rather than being re-labelled by guesswork; only Carl knows whether a given
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-list --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
-Stacks live one JSON file per workline at
+Stacks live one JSON file per wave at
 `~/.claude/projects/-Users-chm-dev-myClick/stacks/<branch>.json`. Each item
 carries `id, text, type, state, confidence, gap, link, ts`. The board itself
 holds no stack items — only the summary counts.
@@ -105,7 +112,7 @@ This is the load-bearing habit.
 
 ### What to show by default: OPEN items, and what's ready for testing
 
-**Do not dump every item.** Workline AF reached 56, and reflecting all of them
+**Do not dump every item.** Wave AF reached 56, and reflecting all of them
 after each change is noise nobody reads — which kills the habit the table exists
 to serve. Default to:
 
@@ -196,7 +203,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 Hand the item to the normal build flow, then reflect the stack.
 
 The analysis's **`acceptance` is authored once, and it lands on the board** as
-that row's test. Never retype it as a markdown table in chat: a table typed into
+that wave's test. Never retype it as a markdown table in chat: a table typed into
 chat evaporates with the session, and Carl's verdicts have to survive — they are
 what he signs off, they render in the wave-board viewer, and they carry a
 per-build trail ("still narrow on build 1140. Pass on build 1142") that the stack
@@ -223,8 +230,8 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 ### The build's branch, if it gets its own
 
-When a graduated item is built on its own branch rather than on the workline's
-branch, record it against the row **as the branch is cut**, not later:
+When a graduated item is built on its own branch rather than on the wave's head
+branch, add it to the wave's branch set **as the branch is cut**, not later:
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) branch-add \
@@ -279,7 +286,7 @@ from impatience or from a plain "build it".
 ## Board summary
 
 At a meaningful checkpoint (a handover, a close, or on demand) refresh the
-board's summary count so the row reflects reality:
+board's summary count so the wave reflects reality:
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
