@@ -25,6 +25,7 @@ export {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  NOTICE_FROM_MAILBOX,
   ORGANISATION_INVITE_PATH,
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,

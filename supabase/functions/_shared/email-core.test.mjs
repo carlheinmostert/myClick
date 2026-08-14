@@ -18,6 +18,7 @@ import {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  NOTICE_FROM_MAILBOX,
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
@@ -102,12 +103,45 @@ const inviteDelivery = {
   undeliverable_reason: null,
 };
 
-test("organisation invite subject names the organisation", () => {
+test("organisation invite subject reads as an org message, not a product blast", () => {
   const email = buildOrganisationInvitationEmail(
     "Greenfield Preparatory",
     inviteDelivery.invitation_id,
   );
-  assert.equal(email.subject, "Greenfield Preparatory invited you to myClick");
+  assert.equal(email.subject, "Invitation from Greenfield Preparatory");
+  // Double brand stacking ("myClick Organisation invited you to myClick") is a
+  // common spam-filter cue when the org display name already contains myClick.
+  const stacked = buildOrganisationInvitationEmail(
+    "myClick Organisation",
+    inviteDelivery.invitation_id,
+  );
+  assert.equal(stacked.subject, "Invitation from myClick Organisation");
+  assert.doesNotMatch(stacked.subject, /invited you to myClick/i);
+});
+
+test("organisation invite carries plain text and simple HTML with the same link", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+  );
+  assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
+  assert.match(email.html, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
+  assert.match(email.html, /<a href=/);
+  assert.doesNotMatch(email.html, /\/join\?/);
+  assert.doesNotMatch(email.html, /\/console\?invite=/);
+  assert.equal(
+    organisationInviteUrl(inviteDelivery.invitation_id),
+    "https://myclick.camera/org-invite?invite=77777777-7777-4777-8777-777777777777",
+  );
+});
+
+test("organisation invite HTML escapes a hostile organisation name", () => {
+  const email = buildOrganisationInvitationEmail(
+    '<script>alert(1)</script> Prep',
+    inviteDelivery.invitation_id,
+  );
+  assert.doesNotMatch(email.html, /<script>/);
+  assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep/);
 });
 
 test("organisation invite link is the org-invite page, not /join or console", () => {
@@ -118,10 +152,6 @@ test("organisation invite link is the org-invite page, not /join or console", ()
   assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
   assert.doesNotMatch(email.text, /\/join\?/);
   assert.doesNotMatch(email.text, /\/console\?invite=/);
-  assert.equal(
-    organisationInviteUrl(inviteDelivery.invitation_id),
-    "https://myclick.camera/org-invite?invite=77777777-7777-4777-8777-777777777777",
-  );
 });
 
 test("organisation invite email carries no one-tap sign-in credential", () => {
@@ -129,8 +159,8 @@ test("organisation invite email carries no one-tap sign-in credential", () => {
     "Greenfield Preparatory",
     inviteDelivery.invitation_id,
   );
-  assert.doesNotMatch(email.text, /magic.?link|one-tap|sign-in link|password/i);
-  assert.doesNotMatch(email.text, /\p{Extended_Pictographic}/u);
+  assert.doesNotMatch(email.text + email.html, /magic.?link|one-tap|sign-in link|password/i);
+  assert.doesNotMatch(email.subject + email.text + email.html, /\p{Extended_Pictographic}/u);
 });
 
 test("RESEND_ENDPOINT resolves to the production default when unset", () => {
@@ -157,7 +187,13 @@ test("organisation invite Resend request uses the invitation id for idempotency"
   }));
   const body = JSON.parse(request.init.body);
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
+  assert.equal(body.from, "myClick <support@myclick.camera>");
+  assert.match(body.from, new RegExp(NOTICE_FROM_MAILBOX.replace(".", "\\.")));
   assert.deepEqual(body.to, ["newparent@example.test"]);
+  assert.equal(body.subject, "Invitation from Greenfield Preparatory");
+  assert.equal(typeof body.text, "string");
+  assert.equal(typeof body.html, "string");
+  assert.match(body.html, /Greenfield Preparatory/);
 });
 
 // ---------------------------------------------------------------------------
@@ -287,7 +323,8 @@ test("the Resend request carries the idempotency header, the from address and th
 
   const body = JSON.parse(request.init.body);
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
-  assert.equal(body.from, "support@myclick.camera");
+  assert.equal(body.from, "myClick <support@myclick.camera>");
+  assert.equal(NOTICE_FROM_MAILBOX, "support@myclick.camera");
   assert.deepEqual(body.to, ["parent@example.test"]);
   assert.match(body.subject, /^Greenfield Preparatory has stopped funding/);
   assert.match(body.text, /Greenfield Preparatory/);

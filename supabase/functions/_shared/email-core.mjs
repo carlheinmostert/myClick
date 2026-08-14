@@ -9,7 +9,10 @@
 // practice, untested.
 
 // The one place the sender's identity is written down.
-export const NOTICE_FROM_ADDRESS = "support@myclick.camera";
+// Display name + mailbox on the verified sending domain (DKIM/SPF: myclick.camera).
+// Bare addresses look more like automated blast traffic to iCloud / Gmail.
+export const NOTICE_FROM_MAILBOX = "support@myclick.camera";
+export const NOTICE_FROM_ADDRESS = `myClick <${NOTICE_FROM_MAILBOX}>`;
 
 // Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
 // a test run can point at a local fake and never mail real parents. The override
@@ -56,7 +59,7 @@ export function buildSponsorshipWithdrawnEmail(organisationName) {
       "If this looks wrong, just reply. This address reaches a person.",
       "",
       "myClick",
-      "support@myclick.camera",
+      NOTICE_FROM_MAILBOX,
       "",
     ].join("\n"),
   };
@@ -96,26 +99,60 @@ export function organisationInviteUrl(invitationId, baseOrigin = "https://myclic
 export function buildOrganisationInvitationEmail(organisationName, invitationId, baseOrigin) {
   const org = requireOrganisationName(organisationName);
   const link = organisationInviteUrl(invitationId, baseOrigin);
+  // Subject reads as an organisation message, not a product blast. Avoid stacking
+  // the brand name twice (e.g. "myClick Organisation invited you to myClick"),
+  // which iCloud and Gmail treat more like marketing than a person-to-person invite.
+  const text = [
+    "Hi,",
+    "",
+    `${org} has invited you to join them on myClick.`,
+    "",
+    "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
+    "",
+    `Open this link to continue: ${link}`,
+    "",
+    "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
+    "",
+    "If this looks wrong, just reply. This address reaches a person.",
+    "",
+    "myClick",
+    NOTICE_FROM_MAILBOX,
+    "",
+  ].join("\n");
   return {
-    subject: `${org} invited you to myClick`,
-    text: [
-      "Hi,",
-      "",
-      `${org} has invited you to join them on myClick.`,
-      "",
-      "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
-      "",
-      `Open this link to continue: ${link}`,
-      "",
-      "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
-      "",
-      "If this looks wrong, just reply. This address reaches a person.",
-      "",
-      "myClick",
-      "support@myclick.camera",
-      "",
-    ].join("\n"),
+    subject: `Invitation from ${org}`,
+    text,
+    html: organisationInvitationHtml(org, link),
   };
+}
+
+// Simple multipart HTML twin of the plain-text invite. No tracking pixels, no
+// marketing layout — filters prefer text+html alignment over HTML-only blasts.
+function organisationInvitationHtml(org, link) {
+  const safeOrg = escapeHtml(org);
+  const safeLink = escapeHtml(link);
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head><meta charset="utf-8"><title>Invitation</title></head>',
+    '<body style="font-family: -apple-system, Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; color: #111; max-width: 40rem;">',
+    "<p>Hi,</p>",
+    `<p>${safeOrg} has invited you to join them on myClick.</p>`,
+    "<p>myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>",
+    `<p>Open this link to continue:<br><a href="${safeLink}">${safeLink}</a></p>`,
+    "<p>If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.</p>",
+    "<p>If this looks wrong, just reply. This address reaches a person.</p>",
+    `<p>myClick<br>${escapeHtml(NOTICE_FROM_MAILBOX)}</p>`,
+    "</body></html>",
+  ].join("");
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, opts = {}) {
@@ -150,6 +187,7 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
         to: [delivery.recipient_email],
         subject: email.subject,
         text: email.text,
+        html: email.html,
       }),
     },
   };
