@@ -3422,8 +3422,8 @@
             {
               "id": "A-T98",
               "text": "Open the Light Table on a phone that already had clips developed before this build. PASS: clips the tightened rule affects show the developing treatment and re-develop themselves; when one finishes, a face that used to stay clear through a crossing is now obscured. [A89]",
-              "status": "Pending",
-              "notes": "build 2584"
+              "status": "Pass",
+              "notes": "build 2584/2416. Three clips self-re-developed (42, 35, 306 demotions), recognition skipped, ask survived an app swap mid-queue. Carl eyeballed the crossing clip: the face that used to stay clear through the cross is now obscured."
             },
             {
               "id": "A-T99",
@@ -4323,7 +4323,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1a270f52",
+      "tip": "7d0f63f5",
       "deviceBuild": null
     }
   ],
