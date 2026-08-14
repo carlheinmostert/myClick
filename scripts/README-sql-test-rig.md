@@ -42,9 +42,11 @@ finds it at `/opt/homebrew/opt/libpq/bin/psql` without needing it linked. If you
 scripts/sql-test-rig.sh up
 ```
 
-That parks `supabase/migrations/`, starts the stack empty, applies the three documented deviations,
-replays every migration in filename order, applies the full canonical function set on top
-(ADR-0050), and snapshots the result into the template `myclick_tmpl`. It also keeps a second
+That parks `supabase/migrations/`, starts the stack empty, applies the three pre-chain documented
+deviations, replays every migration in filename order, applies the full canonical function set on
+top (ADR-0050), applies the fourth deviation — which has to follow the canonical apply, because it
+stubs a function that apply would otherwise overwrite — and snapshots the result into the template
+`myclick_tmpl`. It also keeps a second
 snapshot, `myclick_base`, of the freshly booted database — that is what makes `rebuild` fast.
 
 Before the snapshot is allowed to take the live template name, `up` mints a throwaway clone of the
@@ -56,7 +58,7 @@ something `run` can clone — and on `rebuild` the previous template is put back
 immediately rather than after a day of results from the wrong database.
 
 The template also carries a fingerprint of the chain that built it: the ordered migration files
-and their contents, the three deviations, and the canonical apply-order. Every `run` recomputes
+and their contents, the four deviations, and the canonical apply-order. Every `run` recomputes
 that fingerprint from the working tree and refuses a template that does not match, naming
 `rebuild`. That fails loud whenever the *migrations* or the canonical file *set* differ — a
 forgotten rebuild after a migration edit, a template built by a branch whose chain differs.
