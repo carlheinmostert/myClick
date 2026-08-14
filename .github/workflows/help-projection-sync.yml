@@ -61,7 +61,16 @@ jobs:
           fi
           git add evidence/app-contracts.json
           git commit -m "Update app Help evidence from ${SOURCE_SHA}"
-          git push -u origin "$branch"
+          # The rebase above REWRITES this branch's commits, so a plain push can only
+          # fast-forward on the one run where the rebase happened to be a no-op. It was,
+          # until the help repo's main moved on 2026-08-06; every staging push since has
+          # regenerated the evidence, rebased it, and been rejected non-fast-forward --
+          # a job that can never land, retrying daily.
+          #
+          # --force-with-lease and not --force: the branch is ours to rewrite, but only
+          # if nobody has pushed to it since the clone above. If somebody has, this still
+          # refuses, and a refusal here is a real answer rather than a lost commit.
+          git push --force-with-lease -u origin "$branch"
           existing="$(gh pr list --repo carlheinmostert/myclick-help --head "$branch" --state open --json url --jq '.[0].url // empty')"
           if [ -n "$existing" ]; then
             echo "Updated visible projection PR: $existing"
