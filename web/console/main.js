@@ -793,14 +793,11 @@ async function dispatch(button, act) {
       // null, not zero, when the members list could not be read -- the dialog says
       // "we cannot tell you" rather than the reassuring lie.
       seatsHeld: current.rows ? seatsHeldBy(accountId) : null,
-    });
-  }
-
-  if (act === "reinstate") {
-    return actions.reinstateMember({
-      organisationId: row.organisation_id,
-      accountId,
-      memberLabel: labelFor(accountId),
+      // Same discipline: FALSE only when the row positively says no address is on
+      // record, undefined when we could not read the row at all. A29's removal
+      // cancels live invitations by matching that address, so an absent one is a gap
+      // the dialog names -- and naming it on a guess would be the reverse failure.
+      addressOnRecord: addressOnRecordFor(accountId),
     });
   }
 
@@ -824,6 +821,18 @@ function seatsHeldBy(accountId) {
   const row = (current.rows ?? []).find((r) => r.account_id === accountId);
   if (!row) return 0;
   return (row.licence_id ? 1 : 0) + (Number(row.extra_licence_count) || 0);
+}
+
+// Does this Organisation hold an address for them? TRUE / FALSE when the row says
+// so, UNDEFINED when there is no row to ask -- the members list failed to read, or
+// the row went between the render and the press. The removal dialog only adds its
+// "we cannot cancel an invitation we cannot find" sentence on an explicit FALSE, so
+// undefined must never collapse into it.
+function addressOnRecordFor(accountId) {
+  if (!current.rows) return undefined;
+  const row = current.rows.find((r) => r.account_id === accountId);
+  if (!row) return undefined;
+  return Boolean(row.address);
 }
 
 // ---------------------------------------------------------------------------

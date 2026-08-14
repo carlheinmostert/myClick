@@ -1,8 +1,8 @@
 // Postgres error -> console copy.
 //
 // THE RPC MESSAGES ARE SHOWN VERBATIM, deliberately. They were written for a
-// person to read ("refusing to remove the last active admin", "invite or
-// reinstate them first"), and the only values they interpolate are ids the
+// person to read ("refusing to remove the last active admin", "invite them
+// first"), and the only values they interpolate are ids the
 // administrator already holds -- an organisation id they are an admin of, an
 // account id already on their own screen, a licence id from their own seat list.
 // Paraphrasing them would put a second, drifting copy of every server rule in the

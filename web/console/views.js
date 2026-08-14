@@ -305,9 +305,13 @@ export function licenceControl(row, dash) {
       return `<span class="muted">None - this invitation is no longer live</span>`;
     }
   } else if (row.member_status !== "active") {
-    // A REMOVED member is not an active member, and set_organisation_member_licence
-    // refuses anybody who is not. Removal already swept whatever they held.
-    return `<span class="muted">None - reinstate them first</span>`;
+    // Not an active member, and set_organisation_member_licence refuses anybody who
+    // is not. A29 made this arm vestigial rather than deleting it: removal now
+    // deletes the membership row, so a removed person is not on this table at all
+    // and 'removed' is the only other value member_status can take on a member row.
+    // A row that somehow reaches here is residue, and it must not be handed a
+    // control whose write the server would refuse.
+    return `<span class="muted">None - this person is no longer a member</span>`;
   }
 
   // An invitation names an ADDRESS and has no account, so accountLabel would fall all
@@ -542,11 +546,16 @@ export function renderInviteLink(invitationId) {
 //     speaks in ids and an admin has to be able to cross the two;
 //   * every row says where its address came from, or why there is none -- an empty
 //     cell reads as a rendering fault rather than as the truth;
-//   * REMOVED rows are shown, not filtered, because reinstatement is only reachable
-//     from here;
 //   * NOTHING DESTRUCTIVE is offered on your own row. The database refuses to strand
 //     an Organisation with no admin, but one admin of two can remove themselves out
 //     of the console with a single press and there is no self-service way back.
+//
+// A29 — THERE ARE NO REMOVED ROWS ON THIS TABLE. This list used to carry them, shown
+// rather than filtered, because Reinstate was only reachable from a removed row.
+// Removal now DELETES the membership record, so a removed person leaves the table
+// entirely, there is no Reinstate control, and bringing somebody back is an ordinary
+// invitation typed into the panel above. Nothing is filtered client-side to achieve
+// that: list_organisation_member_rows simply has nothing to return.
 //
 // A PLAIN MEMBER HAS NO SURFACE ANYWHERE showing the address their Organisation
 // holds for them. list_organisation_member_rows is admin-gated and main.js hides
@@ -698,9 +707,9 @@ function memberActions(row, isYou) {
     <button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
   }
   const id = escapeHtml(row.account_id);
-  if (row.member_status === "removed") {
-    return `<button type="button" class="btn small" data-act="reinstate" data-account="${id}">Reinstate</button>`;
-  }
+  // A29: there is no Reinstate control, because there is nothing to reinstate.
+  // Removal deletes the membership row, so a removed person is not on this table at
+  // all and coming back is an ordinary invitation typed into the panel above.
   if (isYou) {
     return `<span class="muted">Change your own role from another admin's account</span>`;
   }
@@ -1163,6 +1172,11 @@ const AUDIT_ACTION_LABELS = {
   "organisation.seat_change_fulfilled": "Basket request settled",
   "organisation.role_set": "Changed a role",
   "organisation.member_removed": "Removed a member",
+  // A29 retired reinstate_organisation_member, and this label deliberately stays.
+  // Historic rows still carry the action, and auditActionLabel falls through to the
+  // raw string for anything it does not know -- so deleting the entry would turn
+  // every one of those rows into "organisation.member_reinstated" on screen. An act
+  // nobody can perform any more is not an act that never happened.
   "organisation.member_reinstated": "Reinstated a member",
   "organisation.invitation_revoked": "Cancelled an invitation",
 };

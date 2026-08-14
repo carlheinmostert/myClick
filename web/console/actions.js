@@ -474,33 +474,43 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
 
     // ---- Members ---------------------------------------------------------
 
-    // Terminal, and it cascades. The seat count is named because an administrator
+    // A DELETE, and it cascades. The seat count is named because an administrator
     // removing one person can be lapsing several parents without being told.
-    async removeMember({ organisationId, organisationName, accountId, memberLabel, seatsHeld }) {
+    //
+    // THE COPY SAYS WHAT THE RECORD DOES, because A29 changed it. This used to
+    // promise "only a reinstatement by an admin brings them back", which was true of
+    // a soft flag and is false now: the row is deleted, there is no Reinstate
+    // control, and re-inviting them is the whole of the way back.
+    //
+    // IT ALSO SAYS WHAT THE INVITATION CANCELLATION CANNOT COVER. Removal cancels
+    // live invitations addressed to the address on record, which is what stops a
+    // departed member walking back in on a link they already hold. It cannot do that
+    // for somebody whose address we never recorded, and the dialog says so rather
+    // than implying the guarantee is total. addressOnRecord is false ONLY when the
+    // row positively says there is none; a row we could not read leaves it undefined
+    // and the sentence is left off, because a reassurance reached by guessing is the
+    // failure this console keeps refusing.
+    async removeMember({
+      organisationId,
+      organisationName,
+      accountId,
+      memberLabel,
+      seatsHeld,
+      addressOnRecord,
+    }) {
+      const gap =
+        addressOnRecord === false
+          ? " We hold no address for them, so we cannot find and cancel an invitation they may still be holding."
+          : "";
       return perform({
         confirmWith: {
           title: `Remove ${memberLabel} from ${organisationName}?`,
-          body: `${seatSentence(seatsHeld)} Removal is final: they cannot rejoin on any invitation, however fresh, and only a reinstatement by an admin brings them back. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
+          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "remove that person",
-      });
-    },
-
-    // Reinstatement is narrower than it sounds, and saying so here is cheaper
-    // than an administrator discovering it from an empty licence column.
-    async reinstateMember({ organisationId, accountId, memberLabel }) {
-      return perform({
-        confirmWith: {
-          title: `Reinstate ${memberLabel}?`,
-          body: "They come back as a member, not an admin, whatever they were before. They do NOT get their seats back -- removal returned those to the Organisation and this does not hand them out again. Set their licence afterwards if they need one.",
-          confirmLabel: "Reinstate them",
-        },
-        call: () => api.reinstateOrganisationMember(organisationId, accountId),
-        regions: [REGION.MEMBERS, REGION.HEADER],
-        action: "reinstate that person",
       });
     },
 

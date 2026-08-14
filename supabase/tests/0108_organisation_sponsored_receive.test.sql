@@ -50,8 +50,10 @@
 --      plan used to disagree about.
 --   O. AN ACTIVE ORGANISATION MEMBERSHIP IS A PRECONDITION FOR A SEAT (founder
 --      decision D8). The member removed in case N cannot be re-sponsored and
---      cannot be handed an organisation seat until an admin reinstates them by
---      name — which is what turns D1 from a one-shot sweep into an invariant.
+--      cannot be handed an organisation seat until an admin admits them again by
+--      name — which is what turns D1 from a one-shot sweep into an invariant. A29
+--      changed what "removed" is (the row is DELETED, not flagged) and D8 holds
+--      either way, because both states fail the same ACTIVE-membership test.
 --      The personal (non-organisation) arm of assign_licence still works.
 --   P. STRUCTURAL: every function that reads licence.assignee_id and then writes
 --      it holds the row lock across both, and the release helper locks the
@@ -925,17 +927,27 @@ begin
     -- O. AN ACTIVE ORGANISATION MEMBERSHIP IS A PRECONDITION FOR A SEAT (founder
     --    decision D8). Case N freed both of the staffer's seats. D8 is what turns
     --    that one-shot sweep into an invariant the schema holds: until an
-    --    administrator reinstates them BY NAME, the removed account cannot be
+    --    administrator admits them again BY NAME, the removed account cannot be
     --    sponsored and cannot be handed an organisation seat at all. Without this
     --    guard the very next call could put the same seat straight back onto the
     --    same removed person, with no error, and the school would be paying for
     --    somebody it had removed again by the end of the afternoon.
+    --
+    --    A29 DID NOT WEAKEN THIS. Removal now DELETES the membership row rather than
+    --    flagging it 'removed', and D8's guard reads `state = 'active'` on a row that
+    --    must EXIST -- so a deleted row fails it exactly as a flagged one did. The
+    --    assertion below is the same assertion; only the state on the other side of
+    --    it changed.
+    select count(*) into v_n from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_staff;
+    assert v_n = 0, 'O: precondition -- case N''s removal should have DELETED the membership row (A29)';
+
     v_raised := false;
     begin
         perform public.sponsor_stream_seat(v_seat8, v_staff);
     exception when others then v_raised := true;
     end;
-    assert v_raised, 'O: a removed member was re-sponsored without being reinstated';
+    assert v_raised, 'O: a removed member was re-sponsored without being admitted again';
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
     assert v_assg is null, 'O: the refused sponsorship still assigned the seat';
     select e.source into v_source from public.stream_entitlement e where e.account_id = v_staff;
@@ -951,21 +963,25 @@ begin
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
     assert v_assg is null, 'O: the refused assignment still moved the photographer seat';
 
-    --    Reinstatement is the named admin act that admits them again, and only
-    --    then do Organisation seats become grantable. A21: photographer includes
-    --    streaming — one seat is enough.
-    perform public.reinstate_organisation_member(v_org, v_staff);
+    --    ADMITTING THEM AGAIN is the named admin act, and only then do Organisation
+    --    seats become grantable. A29 retired reinstate_organisation_member, so in
+    --    production that act is an ordinary invitation
+    --    (invite_organisation_members_by_email, then the invitee accepts). This file
+    --    admits directly for the same reason it does everywhere else: the invitation
+    --    journey is 0105's subject, and what case O is testing is the SEAT guard, not
+    --    the route in. A21: photographer includes streaming — one seat is enough.
+    perform pg_temp.admit_org_member(v_org, v_staff);
     perform public.sponsor_stream_seat(v_seat8, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_seat8;
-    assert v_assg = v_staff, 'O: a reinstated member could not be re-seated';
+    assert v_assg = v_staff, 'O: a re-admitted member could not be re-seated';
     select e.status, e.source into v_status, v_source
       from public.stream_entitlement e where e.account_id = v_staff;
     assert v_status = 'active' and v_source = 'school_sponsored',
-        'O: re-sponsoring a reinstated member did not light the entitlement, got ' || v_status;
+        'O: re-sponsoring a re-admitted member did not light the entitlement, got ' || v_status;
     -- Photographer assign supersedes the streaming seat (A21).
     perform public.assign_licence(v_photo2, v_staff);
     select l.assignee_id into v_assg from public.licence l where l.id = v_photo2;
-    assert v_assg = v_staff, 'O: a reinstated member could not be handed a photographer seat';
+    assert v_assg = v_staff, 'O: a re-admitted member could not be handed a photographer seat';
 
     --    AND THE PERSONAL ARM OF assign_licence IS UNTOUCHED. A personally-owned
     --    seat has organisation_id null, so the membership guard cannot fire and the
@@ -1018,7 +1034,7 @@ begin
 
     --    Every write refuses. Each call is one that would otherwise SUCCEED: the
     --    seat is unassigned and v_par is an active member, v_photo2 is a
-    --    photographer seat held by a reinstated member and is re-assigned TO THAT
+    --    photographer seat held by a re-admitted member and is re-assigned TO THAT
     --    SAME MEMBER, v_seat8 is genuinely sponsored, and the reconcile asks for
     --    exactly the counts it already has. So the only thing refusing any of them
     --    is the organisation's state.
