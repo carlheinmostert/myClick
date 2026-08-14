@@ -39,8 +39,11 @@
 --      the shipped behaviour and that holding "was not built"; that framing is dead,
 --      and the assertions below survive it because refusing an account that is not a
 --      member is still exactly right for a function that only ever takes accounts.
---   H. A REMOVED member cannot be given a seat either — the console's "reinstate
---      them first" has to be backed by a server refusal.
+--   H. A REMOVED member cannot be given a seat either. A29 deletes the membership
+--      row on removal, so this is now the SAME refusal as case F's non-member — and
+--      that is the point of keeping it: the console's "None - this person is no
+--      longer a member" has to be backed by a server refusal whichever of the two
+--      states the row is in.
 --   I. A non-admin cannot move anybody's licence.
 
 begin;
@@ -347,8 +350,20 @@ begin
 
     -- ==================================================================
     -- H. A REMOVED member cannot be given a seat. The console renders
-    --    "None - reinstate them first" on that row, and this is what backs it.
+    --    "None - this person is no longer a member" on that row, and this is what
+    --    backs it.
+    --
+    --    A29 MADE THIS THE SAME STATE AS CASE F. Removal deletes the membership row,
+    --    so v_gone is now indistinguishable from somebody who was never here, and
+    --    both fail the same `state = 'active'` test on a row that must exist. The
+    --    case is kept rather than folded into F because it asserts the reachable
+    --    JOURNEY -- admitted, then removed -- rather than the never-a-member shape,
+    --    and it is the journey the console control is drawn for.
     -- ==================================================================
+    select count(*) into v_n from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_gone;
+    assert v_n = 0, 'H: precondition -- the removal should have DELETED the membership row (A29)';
+
     v_raised := false; v_msg := '';
     begin perform public.set_organisation_member_licence(v_org, v_gone, 'streaming');
     exception when others then v_raised := true; v_msg := sqlerrm; end;

@@ -28,12 +28,18 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
   await page.locator("#invite-addresses").fill(invitee);
   await page.locator("#invite-button").click();
 
+  // A32: the status vocabulary is short -- "Invited", not "Awaiting email
+  // verification" -- and it is read out of the STATUS CELL rather than out of the
+  // whole row. The Comment column on the same row also opens with the word Invited
+  // (the date it was sent), so a row-wide regex would pass whatever the status said,
+  // which is the shape of test that stops measuring without failing.
   await page.waitForFunction(
     (address) => {
       const rows = [...document.querySelectorAll("#member-rows tr")];
       return rows.some((r) => {
         const text = (r.innerText || "").toLowerCase();
-        return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
+        const status = (r.querySelector("td.status")?.innerText || "").trim();
+        return text.includes(address.toLowerCase()) && /^Invited\b/.test(status);
       });
     },
     invitee,
@@ -42,14 +48,13 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
 
   const standing = await page.evaluate((address) => {
     const rows = [...document.querySelectorAll("#member-rows tr")];
-    const row = rows.find((r) => {
-      const text = (r.innerText || "").toLowerCase();
-      return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
-    });
-    return row ? row.innerText : "";
+    const row = rows.find((r) =>
+      (r.innerText || "").toLowerCase().includes(address.toLowerCase()),
+    );
+    return row ? (row.querySelector("td.status")?.innerText || "").trim() : "";
   }, invitee);
-  if (!/awaiting email verification/i.test(standing)) {
-    throw new Error(`${name}: invited row standing not "Awaiting email verification"; got: ${standing}`);
+  if (!/^Invited\b/.test(standing)) {
+    throw new Error(`${name}: invited row status not "Invited"; got: ${standing}`);
   }
 
   // Mint leaves the invite dialog open; it intercepts clicks on the row Cancel.
@@ -60,10 +65,14 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
   await page.waitForFunction(() => !document.getElementById("invite-dialog")?.open);
 
   // Cancel from the live invite row (not a leftover cancelled one).
+  // The LIVE invitation row, picked out by the control only a live one carries: a
+  // cancelled leftover for the same address has no Cancel button at all. Filtering
+  // on the status word would work too and is weaker -- this filters on the thing
+  // that is about to be pressed.
   await page
     .locator("#member-rows tr")
     .filter({ hasText: invitee })
-    .filter({ hasText: /awaiting email verification/i })
+    .filter({ has: page.locator('button[data-act="cancel-invitation"]') })
     .locator('button[data-act="cancel-invitation"]')
     .click();
   await page.locator('#confirm-dialog button[value="confirm"]').click();
@@ -72,7 +81,7 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     (address) => {
       const rows = [...document.querySelectorAll("#member-rows tr")];
       const row = rows.find((r) => (r.innerText || "").toLowerCase().includes(address.toLowerCase()));
-      return row && /cancelled/i.test(row.innerText);
+      return row && /Cancelled/i.test(row.querySelector("td.status")?.innerText || "");
     },
     invitee,
     { timeout: 20_000 },

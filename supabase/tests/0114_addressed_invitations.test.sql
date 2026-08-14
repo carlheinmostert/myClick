@@ -10,7 +10,12 @@
 --   A. THE BULK INVITE SENDS THE GOOD ONES. One messy paste yields one row per
 --      input address, IN INPUT ORDER, with a distinguishable reason for every
 --      skip. A typo never rolls back the whole class list and an address is never
---      silently dropped. All seven outcome words are reachable and distinct.
+--      silently dropped. Every outcome word is distinct.
+--      A29 MOVED ONE OF THEM. A previously removed person is now simply INVITED --
+--      removal deletes the membership row, so there is no state left to refuse on,
+--      and re-inviting is the whole of the way back. previously_removed survives as
+--      a VESTIGIAL arm for rows that predate the change; A.1 below reaches it with
+--      a hand-written row, because no RPC can produce one any more.
 --   B. Addresses are normalised, and the reported address is the normalised one,
 --      so an administrator can match a result back to what they pasted.
 --   C. The batch writes ONE audit row and NO ADDRESS goes into it. audit_log is
@@ -128,10 +133,17 @@ begin
 
     -- Bob joins and stays. Carol joins and is removed. A22: no cohort mint —
     -- membership is admitted directly / via addressed invite where redemption matters.
+    --
+    -- A29: Carol's removal DELETES her row, so by the paste below she is somebody
+    -- this Organisation has no record of — and the outcome she draws is 'invited'.
+    -- That is the change, asserted where it is visible.
     perform pg_temp.admit_org_member(v_org, v_bob);
     perform pg_temp.admit_org_member(v_org, v_carol);
     perform pg_temp.become(v_admin);
     perform public.remove_organisation_member(v_org, v_carol);
+    assert not exists (select 1 from public.organisation_membership m
+                        where m.organisation_id = v_org and m.account_id = v_carol),
+        'A: precondition — the removal should have DELETED Carol''s membership row (A29)';
 
     -- ==================================================================
     -- A/B. THE MESSY PASTE. First a single clean invitation, so the big paste
@@ -160,7 +172,7 @@ begin
                        array[
                            '  ALICE@test.local ',      -- already_invited, and un-normalised
                            'bob@test.local',           -- already_a_member
-                           'carol@test.local',         -- previously_removed
+                           'carol@test.local',         -- A29: invited (removal deleted the record)
                            'dave@test.local',          -- invited
                            'DAVE@test.local',          -- duplicate_in_request
                            'not an address',           -- not_an_address
@@ -171,21 +183,42 @@ begin
     assert array_length(v_outs, 1) = 8,
         'A: eight addresses in did not produce eight rows out, got ' || array_length(v_outs, 1);
     -- A20 retired no_account_yet: bare / unconfirmed addresses mint as invited.
+    -- A29 moved carol from previously_removed to invited: her membership row was
+    -- deleted, so she reads to this function exactly like somebody it has never
+    -- seen — which is the whole of what "re-inviting them is the way back" means.
     assert v_outs = array[
-               'already_invited', 'already_a_member', 'previously_removed', 'invited',
+               'already_invited', 'already_a_member', 'invited', 'invited',
                'duplicate_in_request', 'not_an_address', 'invited', 'invited'],
         'A: the outcomes are wrong or out of input order, got ' || v_outs::text;
 
-    --      Six distinct words across eight rows (three invited). A typo, a member,
-    --      a removed account and a live invite remain distinguishable.
+    --      Five distinct words across eight rows (four invited). A typo, a member
+    --      and a live invite remain distinguishable.
     select count(distinct o) into v_n from unnest(v_outs) o;
-    assert v_n = 6,
+    assert v_n = 5,
         'A: the skip reasons are not distinguishable from each other, got ' || v_n || ' distinct outcomes';
     assert (select count(*) from unnest(v_outs) o
              where o in ('invited', 'already_a_member', 'previously_removed',
                          'already_invited', 'duplicate_in_request',
                          'not_an_address')) = 8,
         'A: an outcome outside the closed vocabulary was returned, got ' || v_outs::text;
+
+    -- A.1 previously_removed IS VESTIGIAL, AND STILL WIRED. No RPC can create the
+    --     row that reaches it — removal deletes, and migration 0128 purged the
+    --     backlog — so it is written by hand here. The arm stays because the enum
+    --     still carries 'removed' and a branch reading state must handle every value
+    --     it can hold; a word left in a CLOSED vocabulary with no reachable writer
+    --     and no test is a word that quietly stops working.
+    --     Read into a SCALAR, deliberately. v_outs still holds the eight-address
+    --     paste and the assertions below it are still to come; reusing it here would
+    --     silently answer them from a one-row probe.
+    insert into public.organisation_membership (organisation_id, account_id, role, state)
+    values (v_org, v_carol, 'member', 'removed');
+    select i.outcome into v_kind
+      from public.invite_organisation_members_by_email(v_org, array['carol@test.local']) i;
+    assert v_kind = 'previously_removed',
+        'A.1: a residual removed row did not reach the vestigial arm, got ' || coalesce(v_kind, '<null>');
+    delete from public.organisation_membership
+     where organisation_id = v_org and account_id = v_carol;
 
     --      SEND THE GOOD ONES. The typo and the two dead addresses did not roll
     --      back the one real invitation in the paste.
@@ -220,16 +253,20 @@ begin
     --    ONE row per call, not one per address. now() is frozen for the whole
     --    transaction, so the two rows carry the identical instant and cannot be
     --    told apart by created_at — they are identified by what they say instead.
+    --    THREE calls have landed by here: the single alice invite, the eight-address
+    --    paste, and A.1's one-address probe of the vestigial removed arm.
     select count(*) into v_n from public.audit_log a
      where a.action = 'organisation.members_invited' and a.target_id = v_org;
-    assert v_n = 2, 'C: the batch did not write exactly one audit row per call, got ' || v_n;
+    assert v_n = 3, 'C: the batch did not write exactly one audit row per call, got ' || v_n;
 
     select a.detail into v_detail from public.audit_log a
      where a.action = 'organisation.members_invited' and a.target_id = v_org
        and (a.detail->>'count')::int = 8;
     assert v_detail is not null, 'C: the eight-address batch wrote no audit row';
     -- A20: dave + nobody@ + unconfirmed@ are invited (no_account_yet retired).
-    assert (v_detail->>'invited')::int = 3,
+    -- A29: carol too — her removal deleted the record, so she is invited like anybody
+    -- this Organisation has never seen.
+    assert (v_detail->>'invited')::int = 4,
         'C: the audit row miscounted what was actually invited, got ' || (v_detail->>'invited');
     assert (v_detail->>'role') = 'member', 'C: the audit row lost the offered role';
 
@@ -387,10 +424,17 @@ begin
         'I: retirement message missing: ' || v_msg;
 
     -- ==================================================================
-    -- J. THE MEMBERS TABLE: one list, five status words, the pinned order.
+    -- J. THE MEMBERS TABLE: one list, the pinned order, and NO REMOVED ROW.
     --    Two more invitations are minted so the expired and cancelled branches are
     --    reachable. now() is frozen, so expiry is produced by moving the column —
     --    the same device the Flow tests use for the grace window.
+    --
+    --    A29 TOOK ONE WORD OFF THIS SURFACE. 'removed' is still in the closed
+    --    vocabulary and still in the enum, but removal DELETES the membership row,
+    --    so nothing this function reads can produce it and a removed person leaves
+    --    the table rather than sitting on it behind a Reinstate button. That absence
+    --    is asserted below rather than left to be noticed: it is the whole visible
+    --    point of the change.
     -- ==================================================================
     select i.invitation_id into v_invG
       from public.invite_organisation_members_by_email(v_org, array['grace@test.local']) i;
@@ -403,25 +447,33 @@ begin
       from (select row_number() over () as ord, r.*
               from public.list_organisation_member_rows(v_org) r) x;
 
-    --    All five words are present, so the vocabulary is exercised rather than
-    --    merely declared.
+    --    All four REACHABLE words are present, so the vocabulary is exercised
+    --    rather than merely declared.
     assert 'awaiting_email_verification' = any(v_stats), 'J: no awaiting_email_verification row';
     assert 'invitation_expired'   = any(v_stats), 'J: no expired row';
     assert 'invitation_cancelled' = any(v_stats), 'J: no cancelled row';
     assert 'active'               = any(v_stats), 'J: no active row';
-    assert 'removed'              = any(v_stats), 'J: no removed row';
+
+    --    AND NO REMOVED ROW (A29). Carol was admitted and removed in the setup;
+    --    under the old soft flag she sat on this table forever with a Reinstate
+    --    button beside her, and that permanent list of people who are not in the
+    --    Organisation is what the hard delete exists to end.
+    assert not ('removed' = any(v_stats)),
+        'J: a removed member is still on the members table — A29 deletes the row, got ' || v_stats::text;
 
     --    THE PINNED ORDER: the people who need an action first, then the roster.
     --    Asserted as a contract rather than a default, because the console paints
     --    the list in the order it is handed.
     -- A20: live addressed invites stand as awaiting_email_verification
-    -- (nobody@, unconfirmed@, frank@ — alice/dave already redeemed as members;
-    -- ghost token was deleted after case H).
+    -- (dave@, nobody@, unconfirmed@ and — since A29 — carol@, who was re-invited by
+    -- the paste in case A because her removal left no record to refuse on. The four
+    -- ACTIVE rows are the admin, bob, alice (the only redemption in this file) and
+    -- frank, who was admitted directly; the ghost token was deleted after case H.)
     assert v_stats = array[
                'awaiting_email_verification', 'awaiting_email_verification',
-               'awaiting_email_verification',
+               'awaiting_email_verification', 'awaiting_email_verification',
                'invitation_expired', 'invitation_cancelled',
-               'active', 'active', 'active', 'active', 'removed'],
+               'active', 'active', 'active', 'active'],
         'J: the members table is not in the pinned order, got ' || v_stats::text;
 
     --    A REDEEMED addressed invitation is not returned at all: alice and dave's

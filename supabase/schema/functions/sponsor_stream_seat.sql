@@ -32,8 +32,9 @@
 -- only that the account exists made D1's removal sweep a one-shot action: an admin
 -- could remove a parent, watch the seat come back, and re-sponsor the same removed
 -- account in the very next call with no error. With the membership guard, removal
--- frees the seats and KEEPS them free until reinstate_organisation_member admits
--- the account again by name.
+-- frees the seats and KEEPS them free until an invitation admits the account again
+-- by name. (A29: removal deletes the membership row, so re-admission is an ordinary
+-- invite_organisation_members_by_email rather than a reinstatement verb.)
 --
 -- AND THAT GUARD NEEDS THE ORGANISATION LOCK, WHICH IS WHY THE SEAT IS READ TWICE.
 -- The guard reads organisation_membership — a table this function does not write —
@@ -177,12 +178,12 @@ begin
         raise exception 'sponsor_stream_seat: account % does not exist', p_account_id;
     end if;
     -- D8: a seat only ever reaches somebody the organisation has actually admitted,
-    -- and a removed member stays unseatable until an admin reinstates them by name.
+    -- and a removed member stays unseatable until an admin invites them back by name.
     if not exists (select 1 from public.organisation_membership m
                     where m.organisation_id = v_org
                       and m.account_id = p_account_id
                       and m.state = 'active') then
-        raise exception 'sponsor_stream_seat: account % is not an active member of organisation %; invite or reinstate them first',
+        raise exception 'sponsor_stream_seat: account % is not an active member of organisation %; invite them first',
             p_account_id, v_org
             using errcode = 'insufficient_privilege';
     end if;

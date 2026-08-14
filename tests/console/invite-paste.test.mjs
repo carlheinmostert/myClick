@@ -234,7 +234,11 @@ test("the paste shapes the hint DOES promise still work", () => {
 const OUTCOMES = [
   { address: "new@x.test", outcome: "invited", invitation_id: "inv-1", detail: "Invitation created." },
   { address: "member@x.test", outcome: "already_a_member", invitation_id: null, detail: "They are already a member." },
-  { address: "gone@x.test", outcome: "previously_removed", invitation_id: null, detail: "Reinstate them instead." },
+  // A29: previously_removed is VESTIGIAL. Removal deletes the membership row, so a
+  // previously removed address is simply invited now. The word stays in the closed
+  // vocabulary for rows that predate the change, and its copy no longer points at a
+  // Reinstate control that does not exist.
+  { address: "gone@x.test", outcome: "previously_removed", invitation_id: null, detail: "This account still carries an old removal marker." },
   { address: "waiting@x.test", outcome: "already_invited", invitation_id: "inv-2", detail: "They already have a live invitation." },
   { address: "new@x.test", outcome: "duplicate_in_request", invitation_id: null, detail: "This address appears more than once." },
   { address: "nope", outcome: "not_an_address", invitation_id: null, detail: "That does not look like an email address." },

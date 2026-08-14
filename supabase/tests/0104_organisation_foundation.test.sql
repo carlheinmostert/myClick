@@ -98,8 +98,10 @@ begin
     --    And it changes NO membership row. The suspended organisation's admin is
     --    still an active admin of it; only the organisation's own state moved. That
     --    is the whole of D7's "one line, no sweep, no second code path to keep in
-    --    step" — if this ever needed a membership sweep, reinstating a school would
-    --    need one too, and neither exists.
+    --    step" — if this ever needed a membership sweep, un-suspending a school
+    --    would need one too, and neither exists. (Said as "reinstating a school"
+    --    before A29; the word now names a retired member-level verb and nothing
+    --    else, so it is spelled out here to stop the two being read as one thing.)
     select m.role, m.state into v_role, v_state
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_a;

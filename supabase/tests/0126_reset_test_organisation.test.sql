@@ -9,8 +9,10 @@
 --   (A) reset_test_organisation RAISES for an Organisation whose is_test_rig
 --       is not TRUE, and touches nothing.
 --   (B) mark_test_organisation RAISES when the founder is not account.is_test_rig.
---   (C) For a flagged Organisation: non-founder members removed, live invitations
---       revoked; founder remains; second reset is idempotent.
+--   (C) For a flagged Organisation: non-founder membership rows DELETED (A29 --
+--       removal no longer leaves a 'removed' tombstone the next case would have to
+--       read past), live invitations revoked; founder remains; second reset is
+--       idempotent.
 --
 -- Seat-unassign and basket-withdraw paths are exercised by the portal E2E harness
 -- against staging (they need a full subscription/seat graph). This file owns the
@@ -116,11 +118,21 @@ begin
     assert v_state = 'active',
         '0126 FAILED: founder membership must survive reset';
 
-    select m.state into v_state
+    -- A29: the row is DELETED, not flagged. A reset that left tombstones behind
+    -- would hand every later E2E case a roster full of people who are not in the
+    -- Organisation, which is the exact "UI menace" the hard delete exists to end.
+    select count(*) into v_rows
       from public.organisation_membership m
      where m.organisation_id = v_org_flagged and m.account_id = v_other;
-    assert v_state = 'removed',
-        '0126 FAILED: non-founder member was not removed (state=' || coalesce(v_state::text, '<null>') || ')';
+    assert v_rows = 0,
+        '0126 FAILED: the non-founder membership row survived the reset (A29 deletes it)';
+
+    select count(*) into v_rows
+      from public.organisation_membership m
+     where m.organisation_id = v_org_flagged;
+    assert v_rows = 1,
+        '0126 FAILED: the flagged Organisation should be back to the founder alone, got '
+        || v_rows || ' membership rows';
 
     select i.revoked_at into v_revoked_at
       from public.organisation_invitation i
@@ -128,8 +140,18 @@ begin
     assert v_revoked_at is not null,
         '0126 FAILED: live invitation was not revoked';
 
-    -- Idempotent second pass.
+    -- Idempotent second pass. This is the assertion A29 puts real weight on:
+    -- remove_organisation_member now RAISES on a second press, so a reset that
+    -- re-enumerated a row it had already deleted would blow up here rather than
+    -- returning quietly.
     perform public.reset_test_organisation(v_org_flagged);
+
+    select count(*) into v_rows
+      from public.organisation_membership m
+     where m.organisation_id = v_org_flagged;
+    assert v_rows = 1,
+        '0126 FAILED: the second reset disturbed the founder-only baseline, got '
+        || v_rows || ' membership rows';
 
     raise notice 'PASS 0126: reset_test_organisation refuses unflagged, mark refuses non-rig founder, '
                  'and a flagged Organisation resets to founder-only baseline';
