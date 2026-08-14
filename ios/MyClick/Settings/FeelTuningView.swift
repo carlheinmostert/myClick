@@ -46,9 +46,9 @@ struct FeelTuningView: View {
     private var markerSection: some View {
         Section {
             FeelSlider(title: "Floor", value: $settings.ltMarkerFloor,
-                       range: 0.05...0.5, step: 0.01, defaultValue: MarkerSmoothingTuning.defaultFloor,
+                       range: 0.05...2.5, step: 0.05, defaultValue: MarkerSmoothingTuning.defaultFloor,
                        identifier: "feel-lt-marker-floor",
-                       caption: "The marker's at-rest smoothing floor - LOWER IS CALMER. On a still face the residual trembling is governed by this number alone; the tracking of a moving face barely changes, because motion opens the filter through its own speed channel. Too low and a slowly drifting face starts to SWIM behind its marker - that crossover is the thing to find. Applies live, mid-playback, to the strip and the loupe alike.")
+                       caption: "The marker's smoothing cutoff, and since the speed channel is OFF for replay (device-measured: the sealed boxes shimmer at motion speed, so a speed channel reads noise as motion and this dial goes dead) it governs EVERYTHING. LOWER IS CALMER at rest but trails genuine motion further; the top of the range is the tightest tracking and the most tremble. The crossover is the thing to find. Applies live, mid-playback, to the strip and the loupe alike.")
         } header: {
             Text("Light Table — face markers")
                 .onFrostedBackdrop(.header)

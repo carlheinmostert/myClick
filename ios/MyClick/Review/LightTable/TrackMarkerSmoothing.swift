@@ -56,10 +56,11 @@ enum TrackMarkerSmoothing {
     /// is Light-Table-specific, live on Settings > Developer > Feel, and the viewfinder's own set is
     /// untouched.
     ///
-    /// Only `minCutoff` diverges, because the two complaints map to different dials: at rest the adaptive
-    /// cutoff sits AT the floor, so at-rest shimmer is governed by `minCutoff` alone; during motion the
-    /// cutoff opens with the subject's own speed through `beta`, which is the half Carl passed and the
-    /// half that stays shared.
+    /// Both dials diverge now, each on its own evidence. The FLOOR went first (A-T95/96: at rest the
+    /// adaptive cutoff sits at the floor, so at-rest shimmer is governed by `minCutoff` alone). BETA
+    /// followed once the instrument measured why the floor dial was inert on glass — see the note on
+    /// `params` below: replay shimmer moves at motion speed, so a speed channel amplifies exactly what
+    /// it was meant to forgive.
     ///
     /// The measured numbers that stand behind the shared half, against the device dump: the viewfinder
     /// point cuts centre shimmer by 67% (65-75% per clip) and the box's WIDTH breathing by 79%, for 0.062
@@ -67,9 +68,21 @@ enum TrackMarkerSmoothing {
     /// SMOOTHED HARDER THAN THE POSITION and that falls out of the filter rather than being asked for:
     /// `RectOneEuro` runs an independent adaptive cutoff per component, and a width changes far more
     /// slowly than a position, so the width channel rides its floor while the x channel opens up.
+    /// BETA IS ZERO FOR REPLAY, AND THAT IS A DEVICE-MEASURED VERDICT, NOT A PREFERENCE. The marker
+    /// instrument (build 2417, marker-diag.txt) caught the sealed boxes of a basically-still face stepping
+    /// 27-50px PER SAMPLE in movie space — ~1,000px/s of shimmer velocity. The speed channel reads that as
+    /// genuine motion and opens the cutoff to floor + 0.02x|edx| ≈ 20-30Hz, against which the Feel dial's
+    /// whole 0.05-0.5 range is a rounding error: Carl slid it end to end on glass and the drawn box did not
+    /// change ("truly identical"), while the same file proved the dial's value WAS in force at draw time and
+    /// the filter WAS running (delta ~10px). A speed channel cannot help a signal whose noise moves at motion
+    /// speed. With it off, the filter is a pure low-pass: the floor governs everything, the dial becomes fully
+    /// effective end to end, and the unit question (movie pixels vs anything else) evaporates — a pure
+    /// low-pass is unit-independent. The cost is honest and dialled by Carl himself: a lower floor trails
+    /// genuine motion more; the scrub and loop resets already pin the marker wherever the playhead jumps.
     static var params: OneEuroParams {
         var p = OneEuroParams.default
         p.minCutoff = CGFloat(MarkerSmoothingTuning.shared.floor)
+        p.beta = 0
         return p
     }
 

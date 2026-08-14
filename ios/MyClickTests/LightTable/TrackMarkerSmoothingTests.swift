@@ -97,25 +97,30 @@ final class TrackMarkerSmoothingTests: XCTestCase {
                           "shimmer \(after) is not materially below the input's \(before) — A92 regressed")
     }
 
-    /// THE PRICE, BOUNDED. A genuine ramp must still be TRACKED. The bar is a quarter of a face width of
-    /// trailing at steady state, against the 0.17 the device replay measured at the 95th percentile of real
-    /// motion — tight enough that a filter which merely got heavier goes red.
-    func test_genuineMotion_isTrackedWithBoundedLag() {
+    /// THE PRICE, BOUNDED — AT THE DIAL'S TRACKING END. With the speed channel off (device-measured: replay
+    /// shimmer moves at motion speed, so a speed channel drowns the floor dial — build 2417's marker-diag),
+    /// tracking is no longer free; it is what the TOP of the Feel dial buys. This pins that the top end
+    /// genuinely delivers it: a quarter face width of trailing at steady state on a 3-widths-per-second walk.
+    /// At the calm end the same walk deliberately trails much further — that trade IS the dial, and the
+    /// at-rest tests above cover the calm end's virtue.
+    func test_genuineMotion_isTrackedWithBoundedLag_atTheDialsTrackingEnd() {
+        let before = MarkerSmoothingTuning.shared.floor
+        defer { MarkerSmoothingTuning.shared.floor = before }
+        MarkerSmoothingTuning.shared.floor = 2.5   // the FeelSlider's top
+
         let smoother = TrackMarkerSmoother()
         let raw = ramping(40)
         let drawn = drive(smoother, id: UUID(), boxes: raw)
-        // Steady state: the back half, after the adaptive cutoff has opened up to the real speed.
+        // Steady state: the back half, once the low-pass has converged onto the ramp.
         for i in 20..<raw.count {
             let trailing = Double(raw[i].midX - drawn[i].midX) / Double(raw[i].width)
             XCTAssertLessThan(trailing, 0.25,
-                              "the marker trails \(trailing) face widths at sample \(i) — it is being dragged")
+                              "the marker trails \(trailing) face widths at sample \(i) — the dial's top " +
+                              "end no longer tracks; its range has drifted below the tracking regime")
             XCTAssertGreaterThan(trailing, -0.05, "the marker must never LEAD its subject")
         }
-        // And it genuinely arrives: the drawn box has covered essentially the whole journey. The bar is 0.90
-        // against a measured 0.956 — deliberately loose. This assertion's job is "the marker keeps up with
-        // the walk", and 0.90 still proves that decisively; a bar set at the measured value would instead be
-        // measuring the exact tunables by accident, and would go red on a viewfinder retune (these params are
-        // shared with it on purpose) for a reason that has nothing to do with keeping up.
+        // And it genuinely arrives. 0.90 is deliberately loose — this assertion's job is "keeps up", not
+        // "reproduces the exact tunables".
         let travelled = Double(drawn[drawn.count - 1].midX - drawn[0].midX)
         let real = Double(raw[raw.count - 1].midX - raw[0].midX)
         XCTAssertGreaterThan(travelled / real, 0.90, "the marker did not keep up with the walk at all")
@@ -383,6 +388,13 @@ final class TrackMarkerSmoothingTests: XCTestCase {
     /// much as the other: stills, Live Photos and parked clips pass nil, and their markers must stay
     /// byte-identical to the sealed boxes.
     func test_stripFaces_smoothWithASmootherAndAreVerbatimWithout() {
+        // At the dial's TRACKING end, so the bounded-trail assertion stays meaningful: with the speed
+        // channel off, trail magnitude at the calm end is the dial's own trade and is pinned by the
+        // dedicated dial tests, not here. This test's job is the WIRING: smoothed differs, nil is verbatim.
+        let beforeFloor = MarkerSmoothingTuning.shared.floor
+        defer { MarkerSmoothingTuning.shared.floor = beforeFloor }
+        MarkerSmoothingTuning.shared.floor = 2.5
+
         let id = UUID()
         let line = timeline(id)
         let size = CGSize(width: 200, height: 200)
@@ -442,8 +454,9 @@ final class TrackMarkerSmoothingTests: XCTestCase {
         XCTAssertEqual(OneEuroParams.default.minCutoff, CGFloat(MarkerSmoothingTuning.defaultFloor),
                        accuracy: 0.0001,
                        "moving the Light Table dial must never move the viewfinder's own floor")
-        XCTAssertEqual(TrackMarkerSmoothing.params.beta, OneEuroParams.default.beta,
-                       "only the floor diverges — the tracking channel Carl passed stays shared")
+        XCTAssertEqual(TrackMarkerSmoothing.params.beta, 0,
+                       "replay runs WITHOUT the speed channel — device-measured (marker-diag, build 2417): " +
+                       "sealed-box shimmer moves at ~1,000px/s, so any beta drowns the floor dial entirely")
     }
 
     /// A lower floor smooths harder at rest: same jittery input, less residual wobble. This pins the dial's
@@ -475,5 +488,40 @@ final class TrackMarkerSmoothingTests: XCTestCase {
         XCTAssertLessThan(lowered, atDefault * 0.6,
                           "dropping the floor from \(MarkerSmoothingTuning.defaultFloor) to 0.1 must cut " +
                           "at-rest wobble substantially — the dial's direction is wrong or it is not wired in")
+    }
+
+    /// THE DEVICE DEFECT ITSELF, AS A REGRESSION PIN (build 2417, marker-diag.txt). The sealed boxes of a
+    /// still face step 27-50px per sample — shimmer at motion speed. With any speed channel (beta > 0) the
+    /// filter reads that as genuine motion, opens to 20-30Hz, and the ENTIRE floor dial becomes a rounding
+    /// error — Carl slid 0.05 to 0.5 on glass, "truly identical". This test replays that regime with runs
+    /// (direction persisting a few frames, as real detector noise does) and asserts the dial STILL bites
+    /// hard. It fails if anyone restores a beta for replay without solving the shimmer-velocity problem.
+    func test_feelDial_bitesAtDeviceMeasuredShimmerMagnitude() {
+        let before = MarkerSmoothingTuning.shared.floor
+        defer { MarkerSmoothingTuning.shared.floor = before }
+
+        /// Wobble under the MEASURED regime: ~40px amplitude, direction persisting ~2.5 frames.
+        func wobble(atFloor floor: Double) -> CGFloat {
+            MarkerSmoothingTuning.shared.floor = floor
+            var state: TrackMarkerSmoothing.TrackState?
+            var previous: CGFloat?
+            var travelled: CGFloat = 0
+            var direction: CGFloat = 1
+            for i in 0..<120 {
+                if i % 3 == 0 { direction = -direction }   // runs, not sign-alternation — runs feed a speed channel
+                let raw = CGRect(x: 1000 + direction * 40, y: 500, width: 300, height: 300)
+                let next = TrackMarkerSmoothing.advance(state: state, to: raw, seconds: Double(i) / 30.0)
+                state = next
+                if let p = previous { travelled += abs(next.box.midX - p) }
+                previous = next.box.midX
+            }
+            return travelled
+        }
+
+        let top = wobble(atFloor: 2.5)
+        let bottom = wobble(atFloor: 0.05)
+        XCTAssertLessThan(bottom, top * 0.35,
+                          "bottom-of-dial must visibly out-calm top-of-dial at device-measured shimmer — " +
+                          "if this fails, a speed channel is back and the dial is decorative again")
     }
 }
