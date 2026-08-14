@@ -2734,6 +2734,23 @@ def cmd_handover_get(args) -> int:
     return 0
 
 
+def _stack_id_number(sid, label: str):
+    """The numeric tail of a '<label><n>' id, or None if it is not one of ours."""
+    if not isinstance(sid, str) or not sid.startswith(label):
+        return None
+    tail = sid[len(label):]
+    return int(tail) if tail.isdigit() else None
+
+
+def _branch_stack_ids(root: Path, branch: str) -> list:
+    """Every `stackId` already spoken for by this row's branch members."""
+    board = read_board(root)
+    _, row = find_row(board, branch=branch)
+    if row is None:
+        return []
+    return [b.get("stackId") for b in row.get("branches", []) if b.get("stackId")]
+
+
 def _resolve_label(root: Path, branch: str) -> str:
     """Resolve the workline label for a branch, failing loud if unregistered."""
     board = read_board(root)
@@ -2754,7 +2771,14 @@ def cmd_stack_add(args) -> int:
     if not stack:
         stack = {"workline": label, "branch": branch, "items": []}
     stack.setdefault("items", [])
-    n = len(stack["items"]) + 1
+    # One PAST the highest id ever issued, not one past the count. Position-based numbering
+    # silently reissues an id the moment anything is renumbered, and a stack item that answers
+    # to the same name as something else is worse than no id at all. Branch `stackId`s are
+    # allocated out-of-band from the same <label><n> namespace, so the ceiling has to account
+    # for them too or the two namespaces collide the moment the stack counter catches up.
+    used = {_stack_id_number(it.get("id"), label) for it in stack["items"]}
+    used |= {_stack_id_number(sid, label) for sid in _branch_stack_ids(root, branch)}
+    n = max({i for i in used if i is not None} | {0}) + 1
     # `confidence` / `gap` seed as None and STAY None until an analysis fills them in at "go".
     # None means never analysed — it is not a synonym for zero, and it must never be guessed at:
     # the whole point of the gate is that an unmeasured item is visibly unmeasured.
