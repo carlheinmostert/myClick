@@ -35,7 +35,7 @@ const linkReads = [];
 
 const client = makeClient({
   session: { user: { id: "acc-me", email: "admin@greenfield.test" } },
-  rpc: (name) => {
+  rpc: (name, args) => {
     switch (name) {
       case "list_my_organisations":
         return OK([ORG]);
@@ -60,6 +60,17 @@ const client = makeClient({
             ]);
       case "invite_organisation_members_by_email":
         return OK([{ address: "new@greenfield.test", outcome: "invited", invitation_id: "inv-9", detail: null }]);
+      // A mint that invited somebody is followed by an email_state poll before the
+      // console will paint success -- createInvitations calls
+      // waitForInvitationEmailsSent, which reads this RPC. Answering `sent` is what
+      // lets the invite click reach the members re-read that these tests are about;
+      // without it the click dies inside the poll and the recovery path is never
+      // exercised at all. Derived from the ids actually asked for, not a constant, so
+      // it cannot answer for an invitation the console never minted.
+      case "get_organisation_invitation_email_states":
+        return OK(
+          (args?.p_invitation_ids ?? []).map((invitation_id) => ({ invitation_id, email_state: "sent" })),
+        );
       default:
         return BOOM(`unstubbed rpc ${name}`);
     }
