@@ -786,12 +786,28 @@ struct LightTableInspectEditor: View {
             let screen = resolvedScreen(geo.size)
             let region = frameRegion(in: screen)
             ZStack {
-                // FROSTED BACKDROP — never opaque black. The ONLY thing that lays out in the phantom space: it
-                // fills edge-to-edge behind the inset frame (`geo.size` on device is the inflated width, but the
-                // backdrop is a plain fill, so a too-wide fill behind the centred container is harmless — it just
-                // over-paints into the off-glass margin the screen never shows). It shows AROUND the frame (the
-                // safe-edge margins + during the entry grow / exit / dismiss), dimming toward clear as a dismiss
-                // develops so the table behind reads as rising back up.
+                // FROSTED BACKDROP — never opaque black. It fills edge-to-edge behind the inset frame and shows
+                // AROUND it (the safe-edge margins + during the entry grow / exit / dismiss), dimming toward
+                // clear as a dismiss develops so the table behind reads as rising back up.
+                //
+                // IT IS THE ONE THING HERE THAT LAYS OUT IN THE PHANTOM SPACE — and that is now SAFE, which it
+                // was not. This comment used to argue that a too-wide fill behind the centred container was
+                // "harmless — it just over-paints into the off-glass margin the screen never shows". That was
+                // wrong twice over (A66, Carl's build-2412 photographs), and the correction is worth keeping
+                // because the reasoning is the trap:
+                //
+                //   1. The fill was never a plain fill. It was an un-pinned `scaledToFill`, which reports its
+                //      OVERFLOWED extent as its LAYOUT SIZE — so the backdrop did not merely paint too wide, it
+                //      MEASURED too wide, and the `ZStack`/overlay chain above carried that outward. It was a
+                //      source of the phantom, not just a resident of it.
+                //   2. The over-paint was not off-glass either. Handed the already-inflated `geo`, this instance
+                //      grew again (546 -> 615 on the 12 mini), so it spilled past BOTH real edges and painted to
+                //      the LEFT of the frame — the second thing Carl photographed.
+                //
+                // `FrostedViewfinderBackdrop` now contains its own fill (pinned + clipped), so its reported size
+                // is exactly what it is proposed and it can no longer feed the phantom. Mounting it out here at
+                // the phantom level is therefore a free choice again — it covers the whole inherited space with
+                // no layout consequence — rather than the load-bearing hazard it had quietly become.
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     .opacity(backdropOpacity)
 

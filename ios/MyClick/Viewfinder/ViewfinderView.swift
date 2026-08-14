@@ -989,8 +989,17 @@ struct ViewfinderView: View {
             // below (~45%, the documented Light-Table loupe width-inflation), shifting the whole viewfinder
             // coordinate system — the preview lost its 4:3 letterbox, the camera-select button fell off the
             // left edge, and the right-edge chrome ran off the right. Restoring the plain black back layer
-            // keeps the device-size capture honest. Re-doing #216's frosted bars WITHOUT inflating the layout
-            // (constrain + clip the backdrop) is a separate follow-up.
+            // keeps the device-size capture honest.
+            //
+            // THE FOLLOW-UP THIS NOTE USED TO OWE ("constrain + clip the backdrop") IS DONE — A66 contained the
+            // fill inside `FrostedViewfinderBackdrop` itself, so it now reports exactly the size it is proposed
+            // on every treatment (pinned by `FrostedBackdropContainmentTests`). The two surviving copies inside
+            // the Light Table overlay were still inflating there, which is what put the loupe frame off the
+            // glass on build 2412; fixing it at the source closed this site too.
+            //
+            // So re-doing #216's frosted bars here is no longer blocked on a layout fix — it is now purely a
+            // LOOK decision for Carl, and it stays reverted until he asks for it. What must NOT change is this
+            // layer's duty as the device-truth capture below: whatever draws here has to report the real glass.
             Color.black.ignoresSafeArea()
                 // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
                 // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
