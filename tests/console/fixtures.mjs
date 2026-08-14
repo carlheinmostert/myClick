@@ -101,6 +101,35 @@ export const HELD_INVITATION = {
   licence_product: "photographer",
 };
 
+// A28 — AN INVITATION THAT WAS MINTED PROMISING A LICENCE AND COULD NOT BE SEATED.
+//
+// The seat is reserved by the same transaction that mints the row now, so an
+// Organisation with fewer spare seats than pasted addresses ends up with rows like
+// this one: the invitation exists, its Members row exists, and NOTHING HAS BEEN
+// EMAILED — the drain claims only 'pending' and this row sits at 'awaiting_seat'
+// until an administrator gives it a seat.
+//
+// licence_product IS NULL AND THAT IS THE POINT. It looks identical to an invitation
+// whose licence was set to None, and the two are completely different situations, so
+// the DIFFERENCE has to come from member_status. A renderer that reads only the
+// product cannot tell them apart, which is exactly the confusion these fixtures exist
+// to catch.
+export const AWAITING_SEAT_INVITATION = {
+  ...INVITATION,
+  invitation_id: "inv-waiting",
+  address: "unseated@greenfield.test",
+  member_status: "awaiting_photographer_seat",
+  licence_id: null,
+  licence_product: null,
+};
+
+export const AWAITING_STREAMING_INVITATION = {
+  ...AWAITING_SEAT_INVITATION,
+  invitation_id: "inv-waiting-stream",
+  address: "unseated2@greenfield.test",
+  member_status: "awaiting_streaming_seat",
+};
+
 // The same invitation after it was cancelled. The server's `held` CTE is gated on
 // _organisation_invitation_is_live, so a dead invitation shows NO product on any row:
 // that seat went back to the pool the instant the invitation died, and printing a

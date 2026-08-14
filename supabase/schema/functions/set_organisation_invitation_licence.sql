@@ -90,6 +90,36 @@
 -- release path here). The organisation row is taken first so this is serialised
 -- against a concurrent admin doing the same thing, against a member removal, and
 -- against invite_organisation_members_by_email, which takes the same row.
+--
+-- ===========================================================================
+-- A28 (2026-08-14) — THIS IS ALSO WHERE A HELD-BACK INVITATION EMAIL IS RELEASED
+-- ===========================================================================
+-- invite_organisation_members_by_email now reserves at mint, and an address it could
+-- not seat is MINTED AND UNSENT: email_state = 'awaiting_seat', the promised product
+-- on the row, the reason beside it. The founder's rule for those rows is that "they
+-- go the moment a seat is reserved for them", and this function is the only thing
+-- that reserves one — so releasing the email is part of reserving, not a separate
+-- act somebody has to remember.
+--
+-- TWO PRESSES RELEASE IT, AND THE SECOND ONE IS THE ESCAPE HATCH:
+--
+--   a product   the seat is reserved, the promise is kept, and the email is queued
+--               naming that licence.
+--   None        the administrator has decided this person gets no licence after all.
+--               The invitation is still a real invitation, so it is queued and goes
+--               with copy that names no licence. Without this branch a held row would
+--               be a dead row: waiting forever for a seat nobody intends to give it.
+--
+-- IT NEVER QUEUES A MAIL PROMISING A SEAT IT DID NOT TAKE, which is the invariant the
+-- whole of A28 turns on. The release below sits AFTER the reservation is written, on
+-- the same transaction, so a no-spare raise from _take_spare_seat takes the release
+-- with it.
+--
+-- THE REFUSAL RULES MOVED TO _organisation_seat_reservation_refusal, because the mint
+-- now needs the same two answers and a rule enforced at one door and not the other is
+-- a seat taken out of the pool for an arrival that cannot take it. This function
+-- RAISES what that helper returns — an administrator pressed a control that cannot do
+-- what it says — while the mint records it on the row and holds that one email.
 -- ---------------------------------------------------------------------------
 create or replace function public.set_organisation_invitation_licence(
     p_organisation_id uuid,
@@ -105,6 +135,8 @@ declare
     v_invitation public.organisation_invitation%rowtype;
     v_current    record;
     v_spare      uuid;
+    v_refusal    text;
+    v_held_email boolean := false;
 begin
     if not public.is_organisation_admin(p_organisation_id) then
         raise exception 'set_organisation_invitation_licence: caller is not an admin of %', p_organisation_id
@@ -156,41 +188,23 @@ begin
     end if;
 
     -- A SEAT IS NOT HELD FOR SOMEBODY WHO ALREADY HOLDS ONE (founder decision
-    -- 2026-08-09; docs/data-model.md §7.8). At most one PAID licence per (account,
-    -- product), so if the person at this address already holds a paid seat of this
-    -- product, the reservation could never bind: accept_organisation_invitation would
-    -- hand it straight back and they would join seatless. Reserving it anyway takes a
-    -- seat OUT OF THE POOL for an arrival that cannot take it -- the same pool leak
-    -- this function already refuses twice above, for a cohort link that names nobody
-    -- and for an invitation nobody can still redeem. Refusing at the moment the admin
-    -- acts is the only point at which they can do anything about it.
+    -- 2026-08-09; docs/data-model.md §7.8), AND A STREAMING SEAT IS NOT HELD FOR A
+    -- PHOTOGRAPHER (A21). Both rules, and the sentences an administrator reads, live
+    -- in _organisation_seat_reservation_refusal — A28 moved them there because the
+    -- MINT now reserves too, and a rule enforced at one door and not the other takes a
+    -- seat out of the pool for an arrival that cannot take it. That helper's header
+    -- carries the full reasoning, including why neither sentence names the other
+    -- Organisation (ADR-0055 §2.1).
     --
-    -- IT NEVER NAMES THE OTHER ORGANISATION (ADR-0055 §2.1), the same constraint
-    -- assign_licence's refusal carries.
-    --
-    -- The address is resolved with the same helper invite_organisation_members_by_email
-    -- uses, so the two agree about which addresses name an account. No account behind
-    -- the address means nothing to check, not a refusal: that is that function's
-    -- no_account_yet outcome, and this control is not the place to re-litigate it.
-    if p_product is not null
-       and exists (select 1 from public.licence l
-                    where l.assignee_id = public._organisation_account_for_address(v_invitation.addressee_email)
-                      and l.kind        = 'paid'
-                      and l.product     = p_product) then
-        raise exception 'set_organisation_invitation_licence: the person at that address already holds a % licence, so a second seat cannot be held for them', p_product
-            using errcode = 'insufficient_privilege';
-    end if;
-
-    -- A21: a paid photographer seat already includes streaming. Holding a streaming
-    -- seat for them could never bind usefully (0124 + sponsor_stream_seat refuse),
-    -- so refuse at reservation time with the same A12 wording — sending and
-    -- receiving rights, never naming the other Organisation.
-    if p_product = 'streaming'
-       and exists (select 1 from public.licence l
-                    where l.assignee_id = public._organisation_account_for_address(v_invitation.addressee_email)
-                      and l.kind        = 'paid'
-                      and l.product     = 'photographer') then
-        raise exception 'set_organisation_invitation_licence: the person at that address already holds sending and receiving rights, so a streaming seat cannot be held for them'
+    -- HERE IT RAISES. An administrator pressed a control that cannot do what it says,
+    -- and refusing at the moment they act is the only point at which they can do
+    -- anything about it. The mint takes the same sentence and HOLDS that one
+    -- invitation's email instead, because one such address in a pasted class list must
+    -- not take the rest down with it.
+    v_refusal := public._organisation_seat_reservation_refusal(
+                     v_invitation.addressee_email, p_product);
+    if v_refusal is not null then
+        raise exception 'set_organisation_invitation_licence: %', v_refusal
             using errcode = 'insufficient_privilege';
     end if;
 
@@ -217,7 +231,20 @@ begin
         );
     end if;
 
+    -- A28. Whether this invitation's email is being HELD for want of a seat, read
+    -- BEFORE anything changes it, so both exits below know whether they owe a release.
+    -- coalesce, not a bare equality: email_state is NULL on every invitation minted
+    -- before A20, and `null = 'awaiting_seat'` is NULL, which would leave this flag
+    -- three-valued for no reason.
+    v_held_email := coalesce(v_invitation.email_state, '') = 'awaiting_seat';
+
     if p_product is null then
+        -- None on a held row is the escape hatch, not a no-op: see the header. The
+        -- administrator has decided this person gets no licence, so the invitation
+        -- stops waiting and goes out with copy that names none.
+        if v_held_email then
+            perform public._release_organisation_invitation_email_hold(p_invitation_id);
+        end if;
         return;
     end if;
 
@@ -246,6 +273,12 @@ begin
                            'licence_id', v_spare,
                            'product', p_product)
     );
+
+    -- A28. LAST, and on purpose: the reservation above is written first, so a no-spare
+    -- raise takes this with it and no mail can ever promise a seat that was not taken.
+    if v_held_email then
+        perform public._release_organisation_invitation_email_hold(p_invitation_id);
+    end if;
 end;
 $$;
 

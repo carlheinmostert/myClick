@@ -20,6 +20,8 @@ import {
   renderDashboard,
   renderMemberRows,
   renderInviteOutcomes,
+  inviteLicenceOptions,
+  inviteLicenceHint,
   renderAuditRows,
   renderConfirm,
   renderNotice,
@@ -691,10 +693,30 @@ el("org-crumb").addEventListener("click", (event) => {
   goOverview();
 });
 
+// A28. The picker is repainted every time the modal opens, not once at load: the
+// spare counts on its options come from the dashboard, and a colleague handing out
+// seats between two openings would otherwise leave stale numbers on screen. The
+// selection is deliberately NOT reset -- an administrator inviting three batches of
+// photographers should not have to re-pick photographer three times.
 el("open-invite-modal").addEventListener("click", () => {
   el("invite-outcome").innerHTML = "";
+  paintInviteLicence();
   el("invite-dialog").showModal();
 });
+
+el("invite-licence").addEventListener("change", () => {
+  el("invite-licence-hint").textContent = inviteLicenceHint(
+    current.dashboard,
+    el("invite-licence").value,
+  );
+});
+
+function paintInviteLicence() {
+  const select = el("invite-licence");
+  const chosen = select.value || "streaming";
+  select.innerHTML = inviteLicenceOptions(current.dashboard, chosen);
+  el("invite-licence-hint").textContent = inviteLicenceHint(current.dashboard, chosen);
+}
 
 el("invite-button").addEventListener("click", async (event) => {
   event.preventDefault?.();
@@ -941,6 +963,10 @@ async function dispatch(button, act) {
     return actions.createInvitations({
       organisationId: row.organisation_id,
       addresses,
+      // A28: one licence for the whole paste, and never None -- the picker has no
+      // such option. Read straight off the control rather than remembered in module
+      // state, so what is sent is what the administrator can see selected.
+      product: el("invite-licence").value,
       // Computed from the browser clock. Minutes of skew are immaterial against a
       // window measured in days, and passing it explicitly keeps what the console
       // asked for visible rather than hidden in a SQL default.

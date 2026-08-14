@@ -44,10 +44,27 @@
     <span class="secondary">Already have myClick? <a id="open" href="#">Open in the app</a></span>
     <span class="secondary">Have a console passkey? <a id="console" href="#">Accept in the Organisation console</a></span>
     <p class="err" id="err" hidden></p>
+    <!-- A28. This paragraph moves WITH the invitation email (CLAUDE.md: the triggering
+         feature ships its own brand-spirit updates). The mail stopped hedging about
+         whether a licence was held for you — it now names the one the Organisation
+         reserved and says who is paying — so the line here that read "A licence held
+         for you becomes active when you accept" would be the old, vaguer promise
+         sitting one click away from the new one.
+
+         IT NAMES NO PRODUCT AND NO PRICE. Not the price, for the mail's reason: the
+         reader is not paying, and a number invites exactly the worry the sentence
+         exists to remove. Not the product, because this page reads the invitation
+         through peek_organisation_invitation, which is ANON-EXECUTABLE by design and
+         would have to be dropped and recreated to return one — the ACL act with a
+         fourteen-migration scar behind it in this repo, for a sentence that carries
+         its promise perfectly well without it. The email named the licence; this page
+         confirms who is paying for it, which is the half a reader arrives here
+         doubting. -->
     <p class="hint">
       Accept here if you are already signed in on this browser, or in the iOS app after you install
-      and sign up with the invited address. A licence held for you becomes active when you accept.
-      This page never emails a one-tap sign-in link.
+      and sign up with the invited address. If your invitation email named a licence, the Organisation
+      that invited you is paying for it — nothing is billed to you, and it starts working the moment
+      you accept. This page never emails a one-tap sign-in link.
     </p>
   </main>
   <script src="/vendor/supabase-js/supabase.js"></script>

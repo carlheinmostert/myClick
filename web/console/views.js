@@ -347,10 +347,53 @@ function iconButton({ act, data, label, icon }) {
 // leaving the cell blank: a status nobody can read is a fault worth seeing.
 const MEMBER_STATUS_LABELS = {
   active: "Active",
+  // A32 shortened these two: the email journey is Comment-column detail, not a word
+  // to scan for. A20's long "Awaiting email verification" is what it replaced.
   awaiting_email_verification: "Invited",
   invitation_expired: "Expired",
+  // A28: minted, and NOTHING has been emailed, because the licence this invitation
+  // promises has no seat yet. The word names the product because the administrator's
+  // next act is to give them one. These three stay long against A32's short register
+  // deliberately: they are the only standings where the reader must be told WHICH
+  // seat to go and buy, and they are rare rows rather than the roster.
+  awaiting_photographer_seat: "Waiting for a photographer seat",
+  awaiting_streaming_seat: "Waiting for a streaming seat",
+  awaiting_seat: "Waiting for a seat",
   invitation_cancelled: "Cancelled",
 };
+
+// THE THREE A28 STANDINGS ARE LIVE INVITATIONS, and every place that used to ask
+// `member_status !== 'awaiting_email_verification'` meant "is this invitation still
+// live", not "is it awaiting an email". Left as an inequality against one word, each
+// of those places would have started treating a held row as cancelled: the licence
+// control would disappear from the one row whose whole problem is that it has no
+// licence, and the Cancel button would go with it.
+//
+// A SET RATHER THAN FOUR INEQUALITIES, so the next standing added to the server's
+// vocabulary is a one-line change here instead of a hunt through the file.
+const LIVE_INVITATION_STATUSES = new Set([
+  "awaiting_email_verification",
+  "awaiting_photographer_seat",
+  "awaiting_streaming_seat",
+  "awaiting_seat",
+]);
+
+export function isLiveInvitationStatus(status) {
+  return LIVE_INVITATION_STATUSES.has(status);
+}
+
+// Held for want of a seat, and therefore emailed NOTHING. Distinct from "live",
+// because the two facts drive different controls: Cancel applies to both, Re-send
+// applies only to a row that has actually been sent something.
+const AWAITING_SEAT_STATUSES = new Set([
+  "awaiting_photographer_seat",
+  "awaiting_streaming_seat",
+  "awaiting_seat",
+]);
+
+export function isAwaitingSeatStatus(status) {
+  return AWAITING_SEAT_STATUSES.has(status);
+}
 
 export function memberStatusLabel(row) {
   const status = row.member_status;
@@ -407,6 +450,53 @@ export function licenceAvailability(dash) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// A28 — THE INVITE MODAL'S LICENCE PICKER.
+//
+// TWO OPTIONS AND NO None. Founder decision, 2026-08-14: inviting somebody with no
+// licence is meaningless, so the picker offers the two products and nothing else. The
+// Members table's control still has None; it is a different control, acting on
+// somebody already invited, and it did not change.
+//
+// NEITHER OPTION IS EVER DISABLED, WHICH IS THE OPPOSITE OF licenceControl AND IS THE
+// POINT. There, a product with no spare seat is greyed out because the press would be
+// refused. Here it is a legitimate act with a defined outcome: forty addresses against
+// twelve seats mints forty, reserves twelve, and holds the rest unsent until seats
+// exist. Greying an option out would remove the shortfall path the founder asked for.
+//
+// SO THE COUNT IS INFORMATION, NOT A GATE. It is on the option itself rather than in a
+// sentence underneath because the number that matters is the one for the product the
+// administrator is actually looking at.
+//
+// A FAILED DASHBOARD READ PRINTS NO NUMBERS AT ALL. "0 spare" and "we could not tell"
+// are different facts and this console never renders the second as the first.
+export function inviteLicenceOptions(dash, selected = "streaming") {
+  const spare = licenceAvailability(dash);
+  const option = (value, count) => {
+    const suffix = spare ? ` - ${count} spare` : "";
+    return `<option value="${value}"${value === selected ? " selected" : ""}>${escapeHtml(
+      productLabel(value) + suffix,
+    )}</option>`;
+  };
+  return option("streaming", spare?.streaming ?? 0) + option("photographer", spare?.photographer ?? 0);
+}
+
+// The sentence under the picker. It exists because the shortfall is the one thing
+// about this modal that would otherwise surprise somebody: a press that invites forty
+// people and emails twelve is correct, and it must not be a discovery.
+export function inviteLicenceHint(dash, selected = "streaming") {
+  const spare = licenceAvailability(dash);
+  if (!spare) {
+    return "We could not read your seat totals, so we cannot say how many seats are spare. Anyone we cannot seat is still invited - their invitation waits, unsent, until you give them a seat.";
+  }
+  const count = selected === "photographer" ? spare.photographer : spare.streaming;
+  const label = productLabel(selected).toLowerCase();
+  if (count === 0) {
+    return `No ${label} seats are spare. Everyone in this list is still invited, and every invitation waits unsent until you give them a seat from their Members row - we never email a licence nobody is holding.`;
+  }
+  return `${count} ${label} ${count === 1 ? "seat is" : "seats are"} spare. Paste more addresses than that and the rest are still invited - their invitations wait, unsent, until you give them a seat from their Members row.`;
+}
+
 // WHAT A HELD SEAT SAYS ON THE ROW OF THE PERSON IT IS HELD FOR.
 //
 // It must say two things a member's row never has to. First that the seat is ALREADY
@@ -435,6 +525,30 @@ export function licenceAvailability(dash) {
 // sentence. 0117's own case E already noted such a seat "would read 0"; the copy was
 // not brought with it. It says the seat's rule and the arrival's share, which is true
 // whether the seat is fresh or spent.
+// A28 — WAITING IS NOT THE SAME AS "NO SEAT HELD", and this row is the only place
+// that difference can be seen. Both render a null product. One is an administrator
+// who chose None; the other is an invitation minted PROMISING a licence, sitting
+// unsent because there was no seat for it, and it is the only row on this table where
+// the invitee has been told nothing at all. Saying "No seat held for them yet" over
+// that state would hide the one thing the admin has to act on.
+export function awaitingSeatNote(status) {
+  const product =
+    status === "awaiting_photographer_seat"
+      ? "photographer"
+      : status === "awaiting_streaming_seat"
+        ? "streaming"
+        : null;
+  const wanted = product ? `a ${product} seat` : "a seat";
+  // PLAIN PROSE, NOT MARKUP. A33 moved every sentence this cell prints into
+  // licenceWords, and tip() escapes each line -- a <span> here would render as
+  // literal angle brackets inside the hint.
+  //
+  // "Release both" rather than "pick None": A33 replaced the three-way select with
+  // two toggles, so withdrawing the promise is now two releases and there is no None
+  // to pick. The copy has to describe the control that is actually on the row.
+  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. Give them one here and the email goes straight out; release both and the invitation goes with no licence.`;
+}
+
 export function heldSeatNote(product) {
   if (product === null || product === undefined) return "No seat held for them yet.";
   const tail =
@@ -452,10 +566,17 @@ export function heldSeatNote(product) {
 //
 // set_organisation_invitation_licence refuses a cancelled, expired or already
 // redeemed invitation, because holding a seat for somebody who can no longer arrive
-// is the pool leak the whole design exists to avoid. Those are exactly the rows
-// whose member_status is not 'awaiting_email_verification': the server's status CASE
-// and _organisation_invitation_is_live ask the same three questions of the same row
-// in the same transaction, and the list already filters used_count = 0.
+// is the pool leak the whole design exists to avoid. Those are exactly the rows that
+// are NOT live: the server's status CASE and _organisation_invitation_is_live ask the
+// same three questions of the same row in the same transaction, and the list already
+// filters used_count = 0.
+//
+// A28 — LIVENESS IS A SET, AND ON THIS FUNCTION IT MATTERS MOST. Asked as
+// `member_status === 'awaiting_email_verification'`, this would answer FALSE for the
+// three awaiting-a-seat standings and take the licence control off the only rows
+// whose entire problem is that they have no seat -- and the control is the only way
+// a held invitation's email is ever released. The predicate that hides a control must
+// know about every standing that needs one.
 //
 // set_organisation_member_licence requires an ACTIVE membership. A29 made that arm
 // residue rather than deleting it: removal now deletes the membership row, so a
@@ -463,7 +584,7 @@ export function heldSeatNote(product) {
 // residue that must not be handed a control the server would refuse.
 export function licenceIsWritable(row) {
   return row.row_kind === "invitation"
-    ? row.member_status === "awaiting_email_verification"
+    ? isLiveInvitationStatus(row.member_status)
     : row.member_status === "active";
 }
 
@@ -547,7 +668,12 @@ export function licenceControl(row, dash) {
   // in this column and wrapped to two lines on every dead invitation, which is the
   // objective lost to a state nobody acts on. What is written in a hint here is an
   // EXPLANATION and not a notice of a fault: the Status column already says
-  // Cancelled, Expired or Removed in its own words.
+  // Cancelled or Expired in its own words.
+  //
+  // A28: the three awaiting-a-seat standings are LIVE and MUST keep this control. It
+  // is the only way a held invitation's email is ever released -- picking a product
+  // reserves the seat and sends it, releasing both withdraws the promise and sends it
+  // anyway. licenceIsWritable asks that question as a SET for exactly this reason.
   if (!licenceIsWritable(row)) return `<span class="muted">None</span>`;
 
   // An invitation names an ADDRESS and has no account, so accountLabel would fall all
@@ -577,6 +703,10 @@ export function licenceControl(row, dash) {
   // no longer a radio group name -- it is how main.js finds this row's transient slot
   // and puts the keyboard back on the right button after a repaint has replaced every
   // node in the table.
+  //
+  // A28's held/awaiting sentences are NOT built here any more. A33 moved every
+  // sentence this cell used to print into licenceWords, which is where they now live
+  // for both kinds of invitation row.
   const group = escapeHtml(`licence-${invitation ? row.invitation_id : row.account_id}`);
 
   const toggle = (product, spareCount, mark) => {
@@ -633,7 +763,19 @@ export function licenceWords(row, dash) {
   // The held framing survives a failed read, and has to: without it an invited row
   // shows a filled Photographer mark with no context, which reads as a live seat --
   // the one thing this row must never imply about somebody who has not arrived.
-  if (row.row_kind === "invitation") words.push(heldSeatNote(row.licence_product ?? null));
+  //
+  // A28 — WAITING IS NOT "NO SEAT HELD", and this sentence is the only place the
+  // difference can be seen. Both render a null product: one is an administrator who
+  // released both toggles, the other an invitation minted PROMISING a licence and
+  // sitting unsent for want of a seat. "No seat held for them yet" over that state
+  // would hide the one thing on this row the admin has to act on.
+  if (row.row_kind === "invitation") {
+    words.push(
+      isAwaitingSeatStatus(row.member_status)
+        ? awaitingSeatNote(row.member_status)
+        : heldSeatNote(row.licence_product ?? null),
+    );
+  }
   if (!spare) {
     words.push(SEAT_TOTALS_UNREAD);
     return words;
@@ -944,8 +1086,10 @@ function normaliseAddress(value) {
 function strandedInvitationNote(row, rows) {
   // Only a LIVE invitation strands anything. A cancelled or expired one is already
   // out of _organisation_invitation_is_live, so its seat is back in the pool and
-  // there is nothing to tell anybody.
-  if (row.member_status !== "awaiting_email_verification") return null;
+  // there is nothing to tell anybody. A28's awaiting-a-seat standings ARE live -- the
+  // invitation is perfectly good, it just has not been emailed -- so they belong here
+  // too, and the "It holds no seat" arm below is the true one for them.
+  if (!isLiveInvitationStatus(row.member_status)) return null;
   const address = normaliseAddress(row.address);
   if (!address) return null;
 
@@ -1190,21 +1334,34 @@ function memberActions(row, isYou) {
   if (row.row_kind === "invitation") {
     // A cancelled or expired invitation has nothing left to do to it. Re-inviting
     // is done from the panel above, which is also where the address is typed.
-    if (row.member_status !== "awaiting_email_verification") {
+    // A28: A SET, NOT AN INEQUALITY AGAINST ONE WORD. The three awaiting-a-seat
+    // standings are live invitations, and testing `!== awaiting_email_verification`
+    // here would have taken Cancel away from the only rows nobody has been emailed.
+    if (!isLiveInvitationStatus(row.member_status)) {
       return `<span class="muted">Nothing to do</span>`;
     }
     const token = row.invitation_id;
+    const cancel = iconButton({
+      act: "cancel-invitation",
+      data: { token },
+      label: "Cancel the invitation",
+      icon: "cancel",
+    });
+    // A28: NO Re-send on a row that was never sent. There is no second copy of an
+    // email nobody got, and the server refuses it in its own words -- offering the
+    // button anyway would be the console inviting a refusal, which is exactly what
+    // every other disabled control on this screen exists to avoid. The way to send
+    // this one is the licence control on the same row.
+    //
+    // Copy-the-link goes with it: the link is the invitation and it exists, but
+    // handing it over privately would route around the seat the row is waiting for.
+    if (isAwaitingSeatStatus(row.member_status)) return cancel;
     return `${inviteCopyButton(token)}${iconButton({
       act: "resend-invitation",
       data: { invitation: token },
       label: "Re-send invite",
       icon: "resend",
-    })}${iconButton({
-      act: "cancel-invitation",
-      data: { token },
-      label: "Cancel the invitation",
-      icon: "cancel",
-    })}`;
+    })}${cancel}`;
   }
   // A29: there is no Reinstate control, because there is nothing to reinstate.
   // Removal deletes the membership row, so a removed person is not on this table at
@@ -1249,6 +1406,10 @@ function memberActions(row, isYou) {
 // tinted notice every other message in this console uses.
 const OUTCOME_LABELS = {
   invited: "Invited",
+  // A28. Minted, and nothing emailed: the licence this invitation promises had no
+  // seat. Its own word rather than a shade of "Invited", because the administrator
+  // has something to do about it and the person has heard nothing.
+  invited_awaiting_seat: "Invited, waiting for a seat",
   already_a_member: "Already a member",
   previously_removed: "Previously removed",
   already_invited: "Already invited",
@@ -1264,20 +1425,34 @@ export function outcomeLabel(outcome) {
   return OUTCOME_LABELS[outcome] ?? String(outcome);
 }
 
+// A28 — THREE COUNTS, NOT TWO, BECAUSE THERE ARE NOW THREE THINGS THAT CAN HAPPEN TO
+// A PASTED ADDRESS. Folding "invited and emailed" together with "invited and waiting
+// for a seat" would be the console telling an administrator forty people were invited
+// on a day when twenty-eight of them have heard nothing, and folding the waiting ones
+// in with "skipped" would be worse still: their invitation exists and their Members
+// row is there. So the headline says all three, in the founder's own framing of the
+// shortfall - mint everything, send what has a seat, say plainly which is which.
 export function renderInviteOutcomes(rows) {
   const list = rows ?? [];
   if (list.length === 0) return "";
   const invited = list.filter((r) => r.outcome === "invited").length;
-  const skipped = list.length - invited;
+  const waiting = list.filter((r) => r.outcome === "invited_awaiting_seat").length;
+  const skipped = list.length - invited - waiting;
+  const parts = [`${invited} invited`];
+  if (waiting > 0) parts.push(`${waiting} minted but not emailed yet - no seat`);
+  if (skipped > 0) parts.push(`${skipped} skipped`);
   const headline =
-    skipped === 0
+    waiting === 0 && skipped === 0
       ? `${invited} invited.`
-      : `${invited} invited, ${skipped} skipped. Every address you pasted is below.`;
+      : `${parts.join(", ")}. Every address you pasted is below.`;
 
   const items = list
     .map((row) => {
       const link =
-        row.invitation_id && (row.outcome === "invited" || row.outcome === "already_invited")
+        row.invitation_id &&
+        (row.outcome === "invited" ||
+          row.outcome === "invited_awaiting_seat" ||
+          row.outcome === "already_invited")
           ? renderInviteLink(row.invitation_id)
           : "";
       const detail = row.detail ? `<span class="why">${escapeHtml(row.detail)}</span>` : "";
