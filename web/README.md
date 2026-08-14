@@ -96,9 +96,18 @@ bundle ids here must match `PRODUCT_BUNDLE_IDENTIFIER` (`camera.myclick.ios`) an
 
 `org-invite/index.html` is served at `/org-invite`. Email invitations link here (not
 Click `/join`, not `console?invite=`). The page peeks the invitation (anon-granted),
-offers the app download, a custom-scheme open for an installed app, Accept when a
-browser session already exists, and a console link for existing passkey accounts.
-No one-tap sign-in credential is emailed (register decision 4).
+offers a custom-scheme open for an installed app, Accept when a browser session
+already exists, and a console link for existing passkey accounts. No one-tap sign-in
+credential is emailed (register decision 4).
+
+**There is deliberately NO install button here** (founder decision, 2026-08-14). It
+pointed at a `PLACEHOLDER` TestFlight URL that had never worked, and the honest fix was
+removal rather than a real link: there is no App Store listing yet, and a *public*
+TestFlight link on a page reached from a forwardable email would let anyone who was
+ever forwarded one install the closed beta. The page says myClick is in closed testing
+and that whoever invited them will send an install link. `/join` still carries its own
+`TESTFLIGHT_URL` placeholder (section 5) — same dead link, different page, and it was
+left alone because this decision was scoped to the Organisation invitation path.
 
 ## 5. join/ — the universal-link invite landing page
 

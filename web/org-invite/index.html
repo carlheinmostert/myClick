@@ -37,8 +37,22 @@
     <h1 class="wordmark">my<b>Click</b></h1>
     <p class="invite" id="invite">You're invited to an Organisation on myClick.</p>
     <p class="sub">myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>
+    <!-- THERE IS NO INSTALL BUTTON, AND THAT IS THE HONEST STATE OF THINGS (founder
+         decision, 2026-08-14). This button used to point at
+         https://testflight.apple.com/join/PLACEHOLDER — a link that has never worked
+         and could not be made to work honestly:
+
+           1. There is no App Store listing yet. myClick is in closed testing.
+           2. A PUBLIC TestFlight link would be worse than a dead one. This page is
+              reached from an emailed invitation, and an email gets forwarded — a
+              public link would let anybody who was ever forwarded one install the
+              beta, which is not what "closed" means.
+
+         So the page says what is true and hands the reader back to the person who
+         invited them, who is the only one who can get them onto the build. The
+         install button comes back the day there is a link that survives being
+         forwarded to a stranger. -->
     <div class="stack">
-      <a class="btn" id="get" href="#">Get myClick</a>
       <button class="btn" id="accept" type="button" hidden>Accept invitation</button>
     </div>
     <span class="secondary">Already have myClick? <a id="open" href="#">Open in the app</a></span>
@@ -61,17 +75,16 @@
          confirms who is paying for it, which is the half a reader arrives here
          doubting. -->
     <p class="hint">
-      Accept here if you are already signed in on this browser, or in the iOS app after you install
-      and sign up with the invited address. If your invitation email named a licence, the Organisation
-      that invited you is paying for it — nothing is billed to you, and it starts working the moment
-      you accept. This page never emails a one-tap sign-in link.
+      myClick is still in closed testing, so there is nothing to download here yet — whoever invited
+      you will send you an install link. You can accept on this page now if you are already signed in
+      on this browser, and the invitation will be waiting for you in the app when you get it.
+      If your invitation email named a licence, the Organisation that invited you is paying for it —
+      nothing is billed to you, and it starts working the moment you accept. This page never emails
+      a one-tap sign-in link.
     </p>
   </main>
   <script src="/vendor/supabase-js/supabase.js"></script>
   <script>
-    // TODO(carl): replace with the PUBLIC TestFlight link from App Store Connect
-    // (External group > Enable Public Link). One-line swap; becomes the App Store URL at launch.
-    var TESTFLIGHT_URL = "https://testflight.apple.com/join/PLACEHOLDER";
     var SUPABASE_URL = "https://gjwsgizrruxhviuffhqj.supabase.co";
     var SUPABASE_KEY = "sb_publishable_UBTV0PYsxviCGeo0kWJKEg_JE6Gb3YD";
 
@@ -86,8 +99,6 @@
       errEl.hidden = !msg;
       errEl.textContent = msg || "";
     }
-
-    document.getElementById("get").href = TESTFLIGHT_URL;
 
     if (!invite) {
       inviteEl.textContent = "This invitation link looks incomplete.";
