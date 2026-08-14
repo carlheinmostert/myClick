@@ -31,12 +31,32 @@ struct FeelTuningView: View {
     var body: some View {
         List {
             glazeSection
+            markerSection
             streamsPanelSection
             handleSection
             zoomSection
         }
         .translucentCardList()
         .navigationTitle("Feel")
+    }
+
+    /// A92 — the Light Table face markers' at-rest smoothing floor. Born of a device Fail (A-T95/96, build
+    /// 2584): the viewfinder's floor, measured best on the dump, still left a basically-still face jittering
+    /// distractingly in replay. The right value is a feel call, so it is a dial: judge it mid-playback.
+    private var markerSection: some View {
+        Section {
+            FeelSlider(title: "Floor", value: $settings.ltMarkerFloor,
+                       range: 0.05...2.5, step: 0.05, defaultValue: MarkerSmoothingTuning.defaultFloor,
+                       identifier: "feel-lt-marker-floor",
+                       caption: "The marker's smoothing cutoff, and since the speed channel is OFF for replay (device-measured: the sealed boxes shimmer at motion speed, so a speed channel reads noise as motion and this dial goes dead) it governs EVERYTHING. LOWER IS CALMER at rest but trails genuine motion further; the top of the range is the tightest tracking and the most tremble. The crossover is the thing to find. Applies live, mid-playback, to the strip and the loupe alike.")
+        } header: {
+            Text("Light Table — face markers")
+                .onFrostedBackdrop(.header)
+        } footer: {
+            Text("Play a clip with a person holding fairly still and watch the marker while you slide. The jitter should die as you go down; stop before a slow head-turn starts trailing. Same value drives both marker surfaces.")
+                .onFrostedBackdrop(.body)
+        }
+        .cardSurface()
     }
 
     /// The Light Table's STREAMS band glaze (AF69/AF51/AF47). Judge it on the Light Table with the toolbar's

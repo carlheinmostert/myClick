@@ -563,6 +563,16 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// A92 — the Light Table face markers' at-rest smoothing floor. LOWER IS CALMER. Writes through to
+    /// `MarkerSmoothingTuning.shared.floor`, which both marker surfaces (strip and loupe — they share one
+    /// smoother per clip surface) read at every tick, so the slider applies mid-playback.
+    @Published var ltMarkerFloor: Double {
+        didSet {
+            defaults.set(ltMarkerFloor, forKey: Self.ltMarkerFloorKey)
+            MarkerSmoothingTuning.shared.floor = ltMarkerFloor
+        }
+    }
+
     /// The Stream scrubber handle's WIDTH in points. Writes through to `SpineHandleTuning.shared.width`, which
     /// the real `ScrubberHandle` renders from. Capped at the 46pt gutter by the slider's range — past that the
     /// spine's `.clipped()` eats the thumb's edges and the dial would be lying about what it set.
@@ -710,6 +720,8 @@ final class AppSettings: ObservableObject {
                                                 StreamsPanelTuning.defaultChipFade)
         let seededStreamsChipDelay = Self.seeded(defaults, Self.streamsChipDelayKey,
                                                  StreamsPanelTuning.defaultChipDelay)
+        let seededLtMarkerFloor = Self.seeded(defaults, Self.ltMarkerFloorKey,
+                                              MarkerSmoothingTuning.defaultFloor)
         self.glazeBlur = seededGlazeBlur
         self.glazeDim = seededGlazeDim
         self.spineHandleWidth = seededHandleWidth
@@ -720,6 +732,7 @@ final class AppSettings: ObservableObject {
         self.streamsEdgeDuration = seededStreamsEdge
         self.streamsChipFade = seededStreamsChipFade
         self.streamsChipDelay = seededStreamsChipDelay
+        self.ltMarkerFloor = seededLtMarkerFloor
         GlazeTuning.shared.blur = CGFloat(seededGlazeBlur)
         GlazeTuning.shared.dim = seededGlazeDim
         SpineHandleTuning.shared.width = CGFloat(seededHandleWidth)
@@ -730,6 +743,7 @@ final class AppSettings: ObservableObject {
         StreamsPanelTuning.shared.edgeDuration = seededStreamsEdge
         StreamsPanelTuning.shared.chipFade = seededStreamsChipFade
         StreamsPanelTuning.shared.chipDelay = seededStreamsChipDelay
+        MarkerSmoothingTuning.shared.floor = seededLtMarkerFloor
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -1040,6 +1054,7 @@ final class AppSettings: ObservableObject {
     private static let streamsEdgeDurationKey = "feel.streamsEdgeDuration"
     private static let streamsChipFadeKey = "feel.streamsChipFade"
     private static let streamsChipDelayKey = "feel.streamsChipDelay"
+    private static let ltMarkerFloorKey = "feel.ltMarkerFloor"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
