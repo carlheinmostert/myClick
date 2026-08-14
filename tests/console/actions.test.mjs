@@ -6,6 +6,8 @@ const WRITES = [
   "setOrganisationMemberLicence",
   "setOrganisationInvitationLicence",
   "inviteOrganisationMembersByEmail",
+  "resendOrganisationInvitationEmail",
+  "getOrganisationInvitationEmailStates",
   "requestOrganisationSeatChange",
   "withdrawOrganisationSeatChangeRequest",
   "createOrganisationInvitation",
@@ -28,6 +30,13 @@ function harness({ answer = true, fail = null, returns = {}, fresh = {}, reloadT
     api[name] = async (...args) => {
       calls.push({ name, args });
       if (fail && fail.name === name) throw fail.error;
+      if (Object.prototype.hasOwnProperty.call(returns, name)) return returns[name];
+      // Default: mint with no invited rows needs no email poll; when a test returns
+      // invited outcomes it must also stub getOrganisationInvitationEmailStates.
+      if (name === "getOrganisationInvitationEmailStates") {
+        const ids = args[0]?.invitationIds ?? [];
+        return ids.map((invitation_id) => ({ invitation_id, email_state: "sent" }));
+      }
       return returns[name];
     };
   }
@@ -40,7 +49,18 @@ function harness({ answer = true, fail = null, returns = {}, fresh = {}, reloadT
     if (reloadThrows) throw new Error("the re-read itself failed");
     return fresh;
   };
-  return { actions: makeActions({ api, confirm, reload }), calls, confirms, reloads };
+  return {
+    actions: makeActions({
+      api,
+      confirm,
+      reload,
+      sleep: async () => {},
+      emailWait: { attempts: 2, delayMs: 0 },
+    }),
+    calls,
+    confirms,
+    reloads,
+  };
 }
 
 const ORG = { organisationId: "org-1", organisationName: "Greenfield Preparatory" };
@@ -880,6 +900,55 @@ test("invite outcomes come straight off the write's return value", async () => {
   });
   assert.equal(result.ok, true);
   assert.deepEqual(result.outcomes, outcomes);
+});
+
+test("mint success with email still pending is NOT reported as success", async () => {
+  // The defect this guards: invite_organisation_members_by_email returns invited,
+  // the console paints success, and the email drain never runs (or never claims).
+  const outcomes = [{ address: "a@x.test", outcome: "invited", invitation_id: "inv-stuck" }];
+  const h = harness({
+    returns: {
+      inviteOrganisationMembersByEmail: outcomes,
+      getOrganisationInvitationEmailStates: [
+        { invitation_id: "inv-stuck", email_state: "pending" },
+      ],
+    },
+  });
+  const result = await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    expiry: "x",
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.outcomes, outcomes);
+  assert.match(result.failure.title, /has not left yet|could not be sent/i);
+  assert.match(result.failure.body, /Re-send invite/);
+  assert.ok(
+    h.calls.some((c) => c.name === "getOrganisationInvitationEmailStates"),
+    "email state was never polled after mint",
+  );
+});
+
+test("Re-send invite requeues the same invitation and fails loud if mail still has not left", async () => {
+  const h = harness({
+    returns: {
+      getOrganisationInvitationEmailStates: [
+        { invitation_id: "inv-1", email_state: "pending" },
+      ],
+    },
+  });
+  const result = await h.actions.resendInvitation({
+    organisationId: "org-1",
+    invitationId: "inv-1",
+    addressLabel: "a@x.test",
+  });
+  assert.equal(h.calls[0].name, "resendOrganisationInvitationEmail");
+  assert.deepEqual(h.calls[0].args[0], {
+    organisationId: "org-1",
+    invitationId: "inv-1",
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.failure.body, /Re-send invite/);
 });
 
 // ---------------------------------------------------------------------------

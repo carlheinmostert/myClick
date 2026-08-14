@@ -190,7 +190,7 @@ begin
         if v_existing is not null then
             outcome       := 'already_invited';
             invitation_id := v_existing;
-            detail        := 'They already have a live invitation to this Organisation. The email already went, or is queued; cancel it and invite again to resend.';
+            detail        := 'They already have a live invitation to this Organisation. Use Re-send invite on their Members row to email them again — do not mint a second invitation.';
             return next;
             continue;
         end if;
@@ -227,6 +227,15 @@ begin
                            'invited', v_invited,
                            'role', v_role)
     );
+
+    -- Kick the Resend drain in the same transaction as the mint. Cron remains the
+    -- backstop; invoking here means a missing Vault secret / edge URL fails the
+    -- invite loud instead of leaving email_state=pending while the console claims
+    -- success. pg_net is asynchronous — the console still polls email_state before
+    -- painting "Invited" as done.
+    if v_invited > 0 then
+        perform private.dispatch_organisation_invitation_emails_from_cron();
+    end if;
 
     return;
 end;

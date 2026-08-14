@@ -694,7 +694,8 @@ function memberActions(row, isYou) {
     // is done from the panel above, which is also where the address is typed.
     if (row.member_status !== "awaiting_email_verification") return `<span class="muted">Nothing to do</span>`;
     const token = escapeHtml(row.invitation_id);
-    return `<button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
+    return `<button type="button" class="btn small quiet" data-act="resend-invitation" data-invitation="${token}">Re-send invite</button>
+    <button type="button" class="btn small quiet" data-act="cancel-invitation" data-token="${token}">Cancel</button>`;
   }
   const id = escapeHtml(row.account_id);
   if (row.member_status === "removed") {

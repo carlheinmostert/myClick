@@ -84,14 +84,67 @@ export function parseAddressList(raw) {
     .filter((part) => part.length > 0);
 }
 
-// makeActions({ api, confirm, reload })
+// Poll invitation email_state until every id is 'sent', any is 'failed', or the
+// budget runs out. Mint already kicked the drain; this is how the console refuses
+// to paint success when mail never left.
+export async function waitForInvitationEmailsSent(
+  api,
+  { organisationId, invitationIds, attempts = 8, delayMs = 750, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) },
+) {
+  const ids = (invitationIds ?? []).filter(Boolean);
+  if (ids.length === 0) return { ok: true, states: [] };
+
+  let states = [];
+  for (let i = 0; i < attempts; i += 1) {
+    states = await api.getOrganisationInvitationEmailStates({
+      organisationId,
+      invitationIds: ids,
+    });
+    const byId = new Map((states ?? []).map((row) => [row.invitation_id, row.email_state]));
+    const unresolved = ids.filter((id) => {
+      const state = byId.get(id);
+      return state !== "sent" && state !== "failed";
+    });
+    const failed = ids.filter((id) => byId.get(id) === "failed");
+    if (failed.length > 0) {
+      return { ok: false, reason: "failed", states, failedIds: failed };
+    }
+    if (unresolved.length === 0) {
+      return { ok: true, states };
+    }
+    if (i + 1 < attempts) await sleep(delayMs);
+  }
+  return { ok: false, reason: "pending", states };
+}
+
+function emailNotSentFailure(reason) {
+  if (reason === "failed") {
+    return {
+      title: "The invitation email could not be sent",
+      body: "The Members row is there, but the email did not leave. Use Re-send invite on that row, or check the address.",
+    };
+  }
+  return {
+    title: "The invitation email has not left yet",
+    body: "The Members row is there, but we could not confirm the email left. Use Re-send invite on that row — do not invite the same address again.",
+  };
+}
+
+// makeActions({ api, confirm, reload, sleep, emailWait })
 //
 //   confirm({ title, body, confirmLabel }) -> Promise<boolean>
 //   reload(regions)                        -> Promise<{ dashboard?, rows?, invitations?, organisations? }>
+//   sleep / emailWait                      -> optional; tests inject a zero-delay poll
 //
 // reload RETURNS the fresh data as well as painting it, because a caller may need
 // to ask what the world looks like after a write that failed.
-export function makeActions({ api, confirm, reload }) {
+export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
+  const waitOpts = {
+    attempts: 8,
+    delayMs: 750,
+    sleep: sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+    ...(emailWait ?? {}),
+  };
   // Re-read, and never let a failing re-read swallow the reason we are here. On
   // the failure path the original error is what the administrator needs; a
   // second failure on top of it must not replace it.
@@ -271,7 +324,8 @@ export function makeActions({ api, confirm, reload }) {
 
     // NO CONFIRMATION. An administrator who has pasted a list of addresses and
     // pressed the button has already decided. A20 queues the invitation email on
-    // each minted row; the whole outcome is reported back address by address.
+    // each minted row and kicks the Resend drain; the console then polls
+    // email_state and refuses to claim success if mail never left.
     //
     // The outcome array is handed back from the write's OWN return value, the same
     // way the minted token is: it is the one thing on this screen a failed re-read
@@ -290,7 +344,59 @@ export function makeActions({ api, confirm, reload }) {
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
       });
-      return result.ok ? { ...result, outcomes: result.value } : result;
+      if (!result.ok) return result;
+
+      const outcomes = result.value ?? [];
+      const invitedIds = outcomes
+        .filter((row) => row?.outcome === "invited" && row.invitation_id)
+        .map((row) => row.invitation_id);
+      if (invitedIds.length === 0) {
+        return { ...result, outcomes };
+      }
+
+      const email = await waitForInvitationEmailsSent(api, {
+        organisationId,
+        invitationIds: invitedIds,
+        ...waitOpts,
+      });
+      if (!email.ok) {
+        await refresh([REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]);
+        return {
+          ok: false,
+          outcomes,
+          failure: emailNotSentFailure(email.reason),
+        };
+      }
+      return { ...result, outcomes };
+    },
+
+    // Re-send the same invitation email on a live awaiting row. Never mints again.
+    async resendInvitation({ organisationId, invitationId, addressLabel }) {
+      const result = await perform({
+        call: () =>
+          api.resendOrganisationInvitationEmail({
+            organisationId,
+            invitationId,
+          }),
+        regions: [REGION.MEMBERS],
+        action: `re-send the invitation to ${addressLabel}`,
+        subjectLabel: addressLabel,
+      });
+      if (!result.ok) return result;
+
+      const email = await waitForInvitationEmailsSent(api, {
+        organisationId,
+        invitationIds: [invitationId],
+        ...waitOpts,
+      });
+      if (!email.ok) {
+        await refresh([REGION.MEMBERS]);
+        return {
+          ok: false,
+          failure: emailNotSentFailure(email.reason),
+        };
+      }
+      return result;
     },
 
     // ALWAYS STOPS. The person may already be holding the emailed link -- we cannot
