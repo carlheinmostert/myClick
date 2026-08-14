@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "0ee92441",
+      "tip": "c346d894",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3438,6 +3438,11 @@
               "text": "Open the loupe on a clip that is still rendering. PASS: the white frame around the picture is even on the left and right with nothing cut off at the right edge, and the blue progress stroke is whole the whole way round, including down both vertical sides. [A66]",
               "status": "Pass",
               "notes": "build 2584, on the iPhone 12 mini - one of the three screens the fix was derived from"
+            },
+            {
+              "id": "A-T101",
+              "text": "Play a clip with a blurred person the detector keeps losing (any busy clip). PASS: their marker stays put through the stretches instead of blinking in and out, and tapping it opens the show/blur menu on the FIRST try - the tap never falls through to play/pause while a marker is visible. A recognised person's brief clear blink still draws no marker. [A95]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4374,7 +4379,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5c543a6b",
+      "tip": "c42af1ae",
       "deviceBuild": null
     }
   ],
