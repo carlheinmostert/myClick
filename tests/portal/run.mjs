@@ -78,7 +78,22 @@ function traceScript() {
   globalThis.fetch = function (input, init) {
     const url = String(typeof input === "string" ? input : input?.url ?? "");
     const rpc = url.match(/\/rest\/v1\/rpc\/([a-z_]+)/)?.[1];
-    if (rpc) globalThis.__portalTrace.push(`${at()} rpc ${rpc}`);
+    if (rpc) {
+      // The PRODUCT a licence write asked for, and nothing else off the body. It is
+      // one of three words and it is the thing that separates "the write was wrong"
+      // from "the state was wrong"; the ids beside it are already in the state dump
+      // and the token never leaves the header.
+      let what = "";
+      if (rpc.endsWith("_licence")) {
+        try {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          what = ` product=${JSON.stringify(body.p_product)}`;
+        } catch {
+          what = " product=(unreadable)";
+        }
+      }
+      globalThis.__portalTrace.push(`${at()} rpc ${rpc}${what}`);
+    }
     return realFetch.call(this, input, init);
   };
 }
