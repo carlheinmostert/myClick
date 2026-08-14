@@ -3410,8 +3410,8 @@
             {
               "id": "A-T96",
               "text": "Open the loupe on that same clip and play it there. PASS: the marker is just as calm in the loupe as it was on the strip - the two surfaces behave the same. [A92]",
-              "status": "Pending",
-              "notes": "build 2584"
+              "status": "Fail",
+              "notes": "build 2584 ReleaseDev. Carl: the loupe is the same, still jitters. Both surfaces equal - discriminates the cause to the filter floor (minCutoff), not plate-scale pixel rounding."
             },
             {
               "id": "A-T97",
@@ -4323,7 +4323,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "af1dab2d",
+      "tip": "447d4253",
       "deviceBuild": null
     }
   ],
