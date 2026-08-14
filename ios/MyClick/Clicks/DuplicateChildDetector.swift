@@ -106,7 +106,7 @@ struct DuplicateChildDetector {
                 }
             }
             guard personBest >= threshold else { continue }
-            if best == nil || personBest > best!.similarity {
+            if best.map({ personBest > $0.similarity }) ?? true {
                 best = Match(personID: personID, name: knownNames[personID], similarity: personBest)
             }
         }

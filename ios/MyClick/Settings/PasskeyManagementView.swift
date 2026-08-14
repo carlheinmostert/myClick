@@ -121,7 +121,7 @@ struct PasskeyManagementView: View {
 
     @ViewBuilder private func passkeyRow(_ passkey: PasskeyService.PasskeyInfo) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(passkey.label?.isEmpty == false ? passkey.label! : "Passkey")
+            Text(passkey.label.flatMap { $0.isEmpty ? nil : $0 } ?? "Passkey")
                 .font(.body)
             Text(lastUsedLine(passkey))
                 .font(.footnote)

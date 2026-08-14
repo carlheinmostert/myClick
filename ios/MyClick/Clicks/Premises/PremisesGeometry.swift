@@ -103,11 +103,10 @@ enum PremisesGeometry {
     /// small floor span so the camera never zooms to an infinite point. Pure: no MapKit here.
     static func boundingBox(of vertices: [GeoCoordinate])
         -> (centre: GeoCoordinate, spanLongitude: Double, spanLatitude: Double)? {
-        guard !vertices.isEmpty else { return nil }
         let lons = vertices.map(\.longitude)
         let lats = vertices.map(\.latitude)
-        let minLon = lons.min()!, maxLon = lons.max()!
-        let minLat = lats.min()!, maxLat = lats.max()!
+        guard let minLon = lons.min(), let maxLon = lons.max(),
+              let minLat = lats.min(), let maxLat = lats.max() else { return nil }
         let centre = GeoCoordinate(longitude: (minLon + maxLon) / 2,
                                    latitude: (minLat + maxLat) / 2)
         // Pad by 60% so the polygon doesn't touch the map edges; floor a degenerate box.

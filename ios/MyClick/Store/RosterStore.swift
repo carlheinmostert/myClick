@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import OSLog
 import RecognitionKit
 
 /// Local roster, encrypted at rest.
@@ -34,6 +35,8 @@ import RecognitionKit
 /// reference to a half-built instance) or from inside a public method's `queue.sync` block. They
 /// must never call back into a public method, which would re-enter `queue.sync` and deadlock.
 final class RosterStore {
+    private static let log = Logger(subsystem: "camera.myclick", category: "RosterStore")
+
     /// The on-disk roster file. A `var` only so the DEBUG multi-account switcher can re-point it at a
     /// per-account file (`usePerAccountFile`). Production never re-points it — the single account always
     /// uses the bare `roster.json` it was minted under, so the production path is byte-identical.
@@ -622,7 +625,8 @@ final class RosterStore {
         // 1. Plaintext current model.
         if let current = try? decoder.decode([EnrolledPerson].self, from: data), !current.isEmpty {
             people = current
-            try? save() // overwrite plaintext with the sealed form
+            do { try save() } // overwrite plaintext with the sealed form
+            catch { Self.log.error("plaintext migration save failed — roster remains unencrypted on disk (will retry on next launch): \(String(describing: error), privacy: .public)") }
             return
         }
 
@@ -642,7 +646,8 @@ final class RosterStore {
                 }
                 return EnrolledPerson(id: p.id, name: p.name, captures: captures)
             }
-            try? save() // overwrite plaintext with the sealed form
+            do { try save() } // overwrite plaintext with the sealed form
+            catch { Self.log.error("legacy plaintext migration save failed — roster remains unencrypted on disk (will retry on next launch): \(String(describing: error), privacy: .public)") }
         }
     }
 
