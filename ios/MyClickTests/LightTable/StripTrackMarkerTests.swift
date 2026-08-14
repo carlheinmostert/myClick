@@ -96,16 +96,24 @@ final class StripTrackMarkerTests: XCTestCase {
                           "a marker that reads the same at t=0 and t=end is pinned to the poster — the defect")
     }
 
-    /// VANISH, NOT FREEZE. A frame no track was observed on draws no track marker, rather than freezing the
-    /// last known box over pixels the subject has left.
-    func test_trackMarkerVanishes_onAFrameWithNoObservation() {
-        let (timeline, _) = movingTrack()
-        // Frame 5 sits between the two observations — no box there.
+    /// A MARKER DRAWS WHEREVER THE BLUR DOES (A93 — this replaced "vanish, not freeze"). Frame 5 sits
+    /// inside an obscure track's interior gap: the render has HELD a blur there since A67, so the marker
+    /// holds with it — the blink on real clips (detection cadence + gaps to ~11 frames) made markers
+    /// invisible for most of a clip's timeline and untappable in practice, while the blur they describe
+    /// was on screen the whole time. The held marker rides the strip seam end to end here: hidden,
+    /// identity-less, carrying the track id the tap menus resolve by.
+    func test_trackMarkerHoldsWithTheBlur_onAFrameWithNoObservation() {
+        let (timeline, id) = movingTrack()
+        // Frame 5 sits between the two observations — the blur is held there, so the marker is too.
         let mid = StripTrackMarkers.faces(posterFaces: [], timeline: timeline,
                                           surface: surface(at: 1),
                                           posterPixelSize: CGSize(width: 200, height: 200),
                                           smoother: nil)
-        XCTAssertTrue(mid.isEmpty, "no observation on this frame — honest empty, not a frozen box")
+        XCTAssertEqual(mid.count, 1, "the blur is held on this frame — its marker must be drawn with it")
+        XCTAssertEqual(mid[0].id, id, "held markers keep the track id, which is what makes them tappable")
+        XCTAssertTrue(mid[0].isHidden, "a held marker exists because something is obscured")
+        XCTAssertEqual(mid[0].rect, CGRect(x: 0, y: 0, width: 40, height: 40),
+                       "the held rect is the previous observation's box verbatim, as the blur's own law states")
     }
 
     // MARK: - the movie -> poster rescale (the Live Photo case)

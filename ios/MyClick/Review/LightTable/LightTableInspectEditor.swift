@@ -1653,7 +1653,8 @@ struct LightTableInspectEditor: View {
         let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
             // `displayFaces`, not `editFaces`: while a render movie drives the picture these are the CURRENT
-            // frame's track boxes, so the marker travels with its subject (and vanishes on a frame the track
+            // frame's track boxes, so the marker travels with its subject (and holds with the BLUR across
+            // frames the detector missed — A93; it vanishes only where the blur does, e.g. a frame the track
             // was not observed on). Everywhere else it IS `editFaces`, unchanged.
             //
             // SMOOTHED SINCE A92 — this comment used to say the opposite, and the reversal is Carl's device
