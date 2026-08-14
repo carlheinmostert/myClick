@@ -2923,7 +2923,8 @@
             {
               "id": "A-T13",
               "text": "Mic ON, take a Live Photo. Long-press it in the Light Table, then develop it to Photos. PASS: both play and both have sound. This path has NEVER run with a real audio track. [A12]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2418. Long-press in the Light Table and develop both carry the audio."
             },
             {
               "id": "A-T14",
@@ -4373,7 +4374,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "852357ae",
+      "tip": "5c543a6b",
       "deviceBuild": null
     }
   ],
