@@ -6,9 +6,9 @@
 // is issued and before any region is re-read. So the slot was cleared, nothing
 // replaced it, and the screen was left with a failure erased and no explanation.
 //
-// Reachable in one sitting via runSelectAction: a still-true write failure is
-// erased by somebody opening a licence menu and pressing Escape, if the standing
-// notice is not restored. That is the shape this file pins.
+// Reachable in one sitting via runLicenceChange: a still-true write failure is
+// erased by somebody pressing a licence option and escaping the confirmation, if the
+// standing notice is not restored. That is the shape this file pins.
 //
 // THIS FILE DRIVES THE REAL main.js. The page stub's <dialog> now closes with
 // page.confirmAnswer -- "" is Escape, which confirmWrite reads as a refusal -- which
@@ -78,8 +78,9 @@ const page = makePage({ client });
 //
 // 1. closest() MATCHES ON THE ACT, NOT ON THE WHOLE SELECTOR STRING. An earlier
 //    version of this fake compared the selector for exact equality with
-//    'select[data-act="licence"]'. The moment main.js widened that selector to admit
-//    the invited row's control, closest() started returning null, runSelectAction
+//    'select[data-act="licence"]' -- the column was a menu then. The moment main.js
+//    widened that selector to admit the invited row's control, closest() started
+//    returning null, runLicenceChange
 //    stopped being called at all -- and the tests below went on PASSING, because a
 //    handler that never runs also never erases a notice. A fake that silently stops
 //    driving the code is worse than no test.
@@ -112,26 +113,26 @@ function assertDriven(node, what) {
   assert.equal(node.disabled, false, `${what}: the control was left disabled`);
 }
 
-function licenceSelect(accountId, value) {
-  const select = trackDisabled({
+function licenceOption(accountId, value) {
+  const control = trackDisabled({
     dataset: { act: "licence", account: accountId },
     value,
   });
-  select.closest = (selector) =>
-    selector.includes(`data-act="${select.dataset.act}"`) ? select : null;
-  return select;
+  control.closest = (selector) =>
+    selector.includes(`data-act="${control.dataset.act}"`) ? control : null;
+  return control;
 }
 
 // The invited row's control. Same delegated handler, different act, and it names an
 // INVITATION rather than an account.
-function invitationSelect(invitationId, value) {
-  const select = trackDisabled({
+function invitationOption(invitationId, value) {
+  const control = trackDisabled({
     dataset: { act: "invitation-licence", invitation: invitationId },
     value,
   });
-  select.closest = (selector) =>
-    selector.includes(`data-act="${select.dataset.act}"`) ? select : null;
-  return select;
+  control.closest = (selector) =>
+    selector.includes(`data-act="${control.dataset.act}"`) ? control : null;
+  return control;
 }
 
 function actionButton(act, dataset = {}) {
@@ -148,7 +149,7 @@ test("the page boots into the admin overview", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// runSelectAction -- the licence menu half
+// runLicenceChange -- the licence panel half
 // ---------------------------------------------------------------------------
 
 test("a failed role change lands its failure in the members notice", async () => {
@@ -170,11 +171,11 @@ test("ESCAPING A LICENCE CONFIRMATION LEAVES THE ROLE FAILURE ON SCREEN", async 
   // writes nothing and re-reads nothing, so the role failure above is still true.
   page.confirmAnswer = "";
   const before = issued.length;
-  const select = licenceSelect("acc-1", "");
-  await page.fire("admin-region", "change", { target: select });
+  const control = licenceOption("acc-1", "");
+  await page.fire("admin-region", "change", { target: control });
   await flush();
 
-  assertDriven(select, "the licence select");
+  assertDriven(control, "the licence panel");
   assert.deepEqual(issued.slice(before), [], "a refused confirmation still reached the server");
   assert.match(
     page.get("members-notice").innerHTML,
@@ -189,11 +190,11 @@ test("a licence change that is CONFIRMED clears the stale failure, because the r
   // The other side of the same coin: a decided write must not leave a message about
   // an earlier, unrelated failure standing.
   page.confirmAnswer = "confirm";
-  const select = licenceSelect("acc-1", "");
-  await page.fire("admin-region", "change", { target: select });
+  const control = licenceOption("acc-1", "");
+  await page.fire("admin-region", "change", { target: control });
   await flush();
 
-  assertDriven(select, "the licence select");
+  assertDriven(control, "the licence panel");
   assert.equal(
     page.get("members-notice").innerHTML,
     "",
@@ -218,12 +219,12 @@ test("HOLDING A DIFFERENT SEAT REACHES THE SERVER AS AN INVITATION WRITE", async
   // photographer -> streaming is a reduction, so it stops; confirming it must send
   // set_organisation_invitation_licence naming the INVITATION, not the account write.
   page.confirmAnswer = "confirm";
-  const select = invitationSelect("inv-held", "streaming");
+  const control = invitationOption("inv-held", "streaming");
   const before = args.length;
-  await page.fire("admin-region", "change", { target: select });
+  await page.fire("admin-region", "change", { target: control });
   await flush();
 
-  assertDriven(select, "the invited row's select");
+  assertDriven(control, "the invited row's panel");
   const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
   assert.equal(write?.name, "set_organisation_invitation_licence");
   assert.deepEqual(write.rpcArgs, {
@@ -235,12 +236,12 @@ test("HOLDING A DIFFERENT SEAT REACHES THE SERVER AS AN INVITATION WRITE", async
 
 test("and refusing that confirmation sends nothing at all", async () => {
   page.confirmAnswer = "";
-  const select = invitationSelect("inv-held", "");
+  const control = invitationOption("inv-held", "");
   const before = issued.length;
-  await page.fire("admin-region", "change", { target: select });
+  await page.fire("admin-region", "change", { target: control });
   await flush();
 
-  assertDriven(select, "the invited row's select");
+  assertDriven(control, "the invited row's panel");
   assert.deepEqual(issued.slice(before), [], "a refused reservation still reached the server");
 });
 

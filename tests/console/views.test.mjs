@@ -15,6 +15,7 @@ import {
   recordedAddress,
   contactNote,
   memberStatusLabel,
+  memberStatusDetail,
   extraLicenceNote,
   invitationLink,
   productLabel,
@@ -232,26 +233,60 @@ test("a role arriving as markup is escaped, not rendered", () => {
 // ---------------------------------------------------------------------------
 
 test("the joining ladder renders as words, not as database values", () => {
-  assert.equal(
-    memberStatusLabel({ member_status: "awaiting_email_verification" }),
-    "Awaiting email verification",
-  );
-  assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Invitation expired");
+  assert.equal(memberStatusLabel({ member_status: "awaiting_email_verification" }), "Invited");
+  assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Expired");
   assert.equal(memberStatusLabel({ member_status: "invitation_cancelled" }), "Cancelled");
   assert.equal(memberStatusLabel({ member_status: "active" }), "Active");
   assert.equal(
     memberStatusLabel({ member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }),
-    "Removed 2026-08-09",
+    "Removed",
   );
 });
 
-test("an unrecognised standing renders verbatim, so a server-side addition looks odd not invisible", () => {
+// A32 — THE VOCABULARY IS SHORT ON PURPOSE, AND THE DATE DID NOT VANISH.
+//
+// "Awaiting email verification" is 27 characters under white-space: nowrap and cost
+// this column about 185px of a budget that had none to spare -- more than the
+// address column beside it. Every word below is one an administrator scans; the
+// detail behind it is one press away, and the widths test in this file is what stops
+// the words creeping back.
+test("no status word is long enough to cost the table a column", () => {
+  for (const status of [
+    "active",
+    "awaiting_email_verification",
+    "invitation_expired",
+    "invitation_cancelled",
+    "removed",
+  ]) {
+    const word = memberStatusLabel({ member_status: status });
+    assert.ok(
+      word.length <= 9,
+      `"${word}" is ${word.length} characters; the Status column is scanned, not read`,
+    );
+  }
+});
+
+test("the date behind Removed is kept, in the detail rather than in the word", () => {
+  assert.equal(
+    memberStatusDetail({ member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }),
+    "Removed 2026-08-09.",
+  );
+  assert.equal(memberStatusDetail({ member_status: "active" }), null);
+  const html = renderMemberRows(
+    [{ ...MEMBER, member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(html.includes("Removed 2026-08-09"), "the removal date is nowhere on the row");
+});
+
+test("an unrecognised status renders verbatim, so a server-side addition looks odd not invisible", () => {
   assert.equal(memberStatusLabel({ member_status: "some_future_state" }), "some_future_state");
 });
 
-test("a MISSING standing says so rather than leaving the cell blank", () => {
-  assert.equal(memberStatusLabel({ member_status: null }), "No standing recorded");
-  assert.equal(memberStatusLabel({}), "No standing recorded");
+test("a MISSING status says so rather than leaving the cell blank", () => {
+  assert.equal(memberStatusLabel({ member_status: null }), "No status recorded");
+  assert.equal(memberStatusLabel({}), "No status recorded");
 });
 
 test("there is NO Reinstate control anywhere (A29)", () => {
@@ -301,6 +336,48 @@ test("nothing destructive is offered on your own row", () => {
   });
   assert.ok(!html.includes(`data-act="remove"`));
   assert.ok(!html.includes(`data-act="role"`));
+});
+
+test("the Change column is glyphs, and every data-act value is unchanged", () => {
+  // The delegation in main.js reads data-act and never the label, so turning the
+  // labels into marks must not have moved any wiring. The words are still SAID: the
+  // aria-label carries them for assistive technology and the hint carries them for
+  // anybody who does not recognise a mark.
+  const rows = renderMemberRows([{ ...MEMBER, account_id: "a1", role: "member" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.match(rows, /<button type="button" class="iconbtn" data-act="role"/);
+  assert.match(rows, /<button type="button" class="iconbtn" data-act="remove"/);
+  assert.match(rows, /aria-label="Make a Seat Admin"/);
+  assert.match(rows, /aria-label="Remove from the Organisation"/);
+  assert.match(rows, /<span class="tip-line">Make a Seat Admin<\/span>/);
+
+  const invitation = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(invitation, /class="iconbtn" data-act="resend-invitation" data-invitation="inv-1"/);
+  assert.match(invitation, /class="iconbtn" data-act="cancel-invitation" data-token="inv-1"/);
+  assert.match(invitation, /aria-label="Re-send invite"/);
+  assert.match(invitation, /aria-label="Cancel the invitation"/);
+});
+
+test("the role glyph INVERTS with the meaning, because it is one control on one axis", () => {
+  // Two unrelated marks would make one row's button look like a different control
+  // from the next row's, which is exactly what an admin scanning a column must not
+  // have to re-read. So the person stays put and only the arrow flips.
+  const promote = renderMemberRows([{ ...MEMBER, role: "member" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  const demote = renderMemberRows([{ ...MEMBER, role: "admin" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  const arrow = (html) => /<path d="M13 (12\.5l3-3 3 3|14\.5l3 3 3-3)"\/>/.exec(html)?.[1];
+  assert.equal(arrow(promote), "12.5l3-3 3 3", "promote does not point up");
+  assert.equal(arrow(demote), "14.5l3 3 3-3", "demote does not point down");
+  // One mark, one difference: the person is drawn identically on both.
+  assert.ok(promote.includes(`<circle cx="8" cy="6.5" r="3.2"/>`));
+  assert.ok(demote.includes(`<circle cx="8" cy="6.5" r="3.2"/>`));
 });
 
 test("the role control offers the OPPOSITE role, so pressing it always changes something", () => {
@@ -358,9 +435,46 @@ test("an invitation row is not accused of having no device -- has_identity_key i
 
 test("an invitation row shows when it was sent, when it runs out, and its link", () => {
   const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
-  assert.ok(html.includes("Awaiting email verification"));
+  assert.match(html, /<td class="status">Invited<\/td>|<td class="status">Invited</);
   assert.ok(html.includes("Invited 2026-08-09, the invitation runs out 2026-08-23"));
   assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-1"));
+});
+
+// A30 — THE LINK IS A COPY BUTTON, AND IT IS STILL THERE.
+//
+// It used to be a <code> block with user-select: all, which wrapped to four or six
+// monospace lines and was by a distance the largest single cause of row height. The
+// answer is the button that block was a workaround for -- not dropping the link:
+// deliverability to some mail hosts is exactly what two recent commits were
+// fighting, and this is the out-of-band recovery path when a mail bounces.
+test("A LIVE INVITATION CARRIES A COPY BUTTON, with the whole URL in its hint", () => {
+  const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(html, /data-act="copy-invite" data-invitation="inv-1"/);
+  assert.match(html, /data-link="https:\/\/myclick\.camera\/org-invite\?invite=inv-1"/);
+  assert.match(html, /aria-label="Copy the invitation link"/);
+  // The URL is readable without being copied, for anybody who wants to check it.
+  assert.match(html, /<span class="tip-line link">https:\/\/myclick\.camera\/org-invite\?invite=inv-1<\/span>/);
+  // And the block that cost the height is gone from this table.
+  assert.ok(!html.includes("joinlink"), "the wrapping monospace link block is back on the row");
+});
+
+test("a DEAD invitation offers no copy button, because the link opens nothing", () => {
+  for (const status of ["invitation_expired", "invitation_cancelled"]) {
+    const html = renderMemberRows([{ ...INVITATION, member_status: status }], null, {
+      canAdmin: true,
+      dash: DASH,
+    });
+    assert.ok(!html.includes(`data-act="copy-invite"`), `${status} still offered its link`);
+  }
+});
+
+test("a hostile invitation id cannot break out of the copy button's link", () => {
+  const html = renderMemberRows([{ ...INVITATION, invitation_id: HOSTILE }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.ok(!html.includes(`onclick="alert(1)"`));
+  assert.ok(html.includes("&quot;"));
 });
 
 // ---------------------------------------------------------------------------

@@ -37,36 +37,40 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
     return room && !room.hidden;
   });
 
-  // Own row is labelled "You"; the select carries data-account=<viewer id>.
-  const licenceSelect = page.locator(
-    `#member-rows select[data-act="licence"][data-account="${session.userId}"]`,
-  );
-  await licenceSelect.selectOption("photographer");
+  // A33: the licence column is a three-state RADIO PANEL, not a <select>. Same two
+  // acts, same data-act values, same change event -- the option is CHECKED rather
+  // than selected, and which one is showing is read off `checked` rather than off
+  // `value`. Own row is labelled "You"; every radio carries data-account.
+  const option = (value) =>
+    page.locator(
+      `#member-rows input[data-act="licence"][data-account="${session.userId}"][value="${value}"]`,
+    );
+  await option("photographer").check();
 
   // Confirm dialog (may warn about Apple streaming).
   await page.locator('#confirm-dialog button[value="confirm"]').click();
 
   await page.waitForFunction(
     (accountId) => {
-      const select = document.querySelector(
-        `#member-rows select[data-act="licence"][data-account="${accountId}"]`,
+      const input = document.querySelector(
+        `#member-rows input[data-act="licence"][data-account="${accountId}"][value="photographer"]`,
       );
-      return select && select.value === "photographer";
+      return Boolean(input && input.checked);
     },
     session.userId,
     { timeout: 20_000 },
   );
 
-  // Take it back.
-  await licenceSelect.selectOption("");
+  // Take it back. None is the empty value, exactly as it was on the menu.
+  await option("").check();
   await page.locator('#confirm-dialog button[value="confirm"]').click();
 
   await page.waitForFunction(
     (accountId) => {
-      const select = document.querySelector(
-        `#member-rows select[data-act="licence"][data-account="${accountId}"]`,
+      const input = document.querySelector(
+        `#member-rows input[data-act="licence"][data-account="${accountId}"][value=""]`,
       );
-      return select && select.value === "";
+      return Boolean(input && input.checked);
     },
     session.userId,
     { timeout: 20_000 },

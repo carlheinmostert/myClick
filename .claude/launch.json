@@ -26,6 +26,12 @@
       "port": 4176
     },
     {
+      "name": "members-bench",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["-m", "http.server", "8090", "--directory", "."],
+      "port": 8090
+    },
+    {
       "name": "testbench",
       "runtimeExecutable": "python3",
       "runtimeArgs": ["-m", "http.server", "8080", "--directory", "ios/testbench"],

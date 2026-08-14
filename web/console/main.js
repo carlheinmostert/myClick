@@ -455,6 +455,25 @@ async function afterSignIn() {
 // tables are repainted after every write and per-row listeners would have to be
 // rebound each time.
 el("admin-region").addEventListener("click", async (event) => {
+  // THE HINTS FIRST, AND THEY ARE NOT ACTS. A hint mark carries data-tip rather than
+  // data-act deliberately: it must not reach runAction, which clears the notice slot
+  // on the way in -- reading an explanation would then erase a write failure that is
+  // still true.
+  //
+  // Any other press inside this region closes whatever is open, which is what stands
+  // in for a document-level listener. There is no listener on the document because
+  // one open popover is not worth a handler that fires on every click on the page.
+  const mark = event.target.closest?.("button[data-tip]");
+  const wasOpen = mark?.getAttribute?.("aria-expanded") === "true";
+  closeHints();
+  if (mark) {
+    // Written explicitly rather than left to closeHints above. A second tap on the
+    // SAME mark has to shut it, and leaving that to the sweep makes the toggle
+    // depend on the sweep having reached this particular node -- which it does
+    // today and need not tomorrow, for a mark that has just been repainted.
+    mark.setAttribute("aria-expanded", String(!wasOpen));
+    return;
+  }
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const act = button.dataset.act;
@@ -476,25 +495,107 @@ el("admin-region").addEventListener("click", async (event) => {
     adjustBasket(act, button);
     return;
   }
+  // Copying a link touches no database either, so it does not go through runAction
+  // for the same reason the steppers do not.
+  if (act === "copy-invite") {
+    await copyInviteLink(button);
+    return;
+  }
   await runAction(button, act);
 });
 
-// The licence column is a <select>, so it fires on change rather than on click.
-// Same delegation, same region, for the same reason.
+// Every hint in the admin region, shut. Written through the region rather than the
+// document so it cannot reach a hint on a screen this one does not own.
+function closeHints() {
+  for (const open of el("admin-region").querySelectorAll?.(`button[data-tip]`) ?? []) {
+    open.setAttribute("aria-expanded", "false");
+  }
+}
+
+// THE COPY BUTTON ON AN INVITATION ROW. The link is what an administrator falls
+// back to when the email does not arrive, so a copy that silently fails is worse
+// than no button: the failure puts the URL itself into the members notice, where it
+// can still be read and selected by hand.
+async function copyInviteLink(button) {
+  const link = button.dataset.link ?? "";
+  const say = (text) => {
+    const line = button.parentElement?.querySelector?.(".tip-line");
+    if (!line) return;
+    line.textContent = text;
+    setTimeout(() => {
+      line.textContent = "Copy the invitation link";
+    }, 3000);
+  };
+  try {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (!clipboard?.writeText) throw new Error("this browser offers no clipboard to write to.");
+    await clipboard.writeText(link);
+    say("Link copied");
+  } catch (e) {
+    noticeInto(
+      "members-notice",
+      "We could not copy that link.",
+      `${e.message} The link is ${link} - select it here and copy it by hand.`,
+    );
+  }
+}
+
+// The licence column is a three-state radio panel (A33), so it fires on change
+// rather than on click -- exactly where the <select> it replaced fired, which is why
+// runLicenceChange below barely moved.
 //
 // TWO ACTS, ONE HANDLER. A member's row writes through
 // set_organisation_member_licence and names an ACCOUNT; an invited row writes through
 // set_organisation_invitation_licence and names an INVITATION. The control looks
 // identical because it IS the same decision -- which seat this person gets -- so the
-// selector takes both and runSelectAction branches once, rather than two near-copies
+// selector takes both and runLicenceChange branches once, rather than two near-copies
 // of the same disable / confirm / re-read dance.
 el("admin-region").addEventListener("change", async (event) => {
-  const select = event.target.closest(
-    `select[data-act="licence"], select[data-act="invitation-licence"]`,
+  // A BLOCKED PANEL IS LIVE AND SAYS WHY, rather than dead and silent. When the seat
+  // totals could not be read the radios carry no write wiring at all, so nothing can
+  // reach either RPC -- and this is what stops the press being a no-op the
+  // administrator has to guess at. The repaint puts the panel back to the truth,
+  // because the browser has already moved the dot.
+  const blocked = event.target.closest?.(`input[data-blocked]`);
+  if (blocked) {
+    // The repaint comes FIRST and the message second, in that order and not the
+    // other way round: repainting replaces every node in the table, so a message
+    // written into the old panel would be thrown away by the very next statement.
+    // The panel is found again afterwards by its group name.
+    const group = blocked.name;
+    const message = blocked.dataset.blocked;
+    paintMembers();
+    sayTransient(group, message);
+    return;
+  }
+  const control = event.target.closest(
+    `input[data-act="licence"], input[data-act="invitation-licence"]`,
   );
-  if (!select) return;
-  await runSelectAction(select);
+  if (!control) return;
+  await runLicenceChange(control);
 });
+
+// Said only when it is needed, and then it goes away. It is positioned out of the
+// table's flow, so a row that says something is not a row that changes height.
+//
+// The panel is found by walking the freshly painted inputs and comparing names
+// rather than by building a selector out of one: a group name is derived from an id
+// the database returned, and interpolating that into querySelector would be the
+// same class of injection escapeHtml exists to prevent, one language over.
+let transientTimer = null;
+function sayTransient(group, message) {
+  const inputs = el("member-rows").querySelectorAll?.(`input[data-blocked]`) ?? [];
+  for (const input of inputs) {
+    if (input.name !== group) continue;
+    const slot = input.closest?.(".lic-cell")?.querySelector?.(".transient");
+    if (!slot) return;
+    slot.textContent = message ?? "";
+    slot.classList?.add("show");
+    clearTimeout(transientTimer);
+    transientTimer = setTimeout(() => slot.classList?.remove("show"), 4000);
+    return;
+  }
+}
 
 function goOverview() {
   showAdminRoom("overview");
@@ -608,8 +709,8 @@ async function runAction(button, act) {
   }
 }
 
-async function runSelectAction(select) {
-  select.disabled = true;
+async function runLicenceChange(control) {
+  control.disabled = true;
   const standing = el("members-notice").innerHTML;
   try {
     // Same reason as runAction: the licence write re-reads the Members region, and
@@ -632,20 +733,21 @@ async function runSelectAction(select) {
     clearNotice("members-notice");
     // "" is the None end of the three-state control and is a CHOSEN value, not an
     // absence, so it is mapped to null rather than passed through as a blank.
-    const to = select.value === "" ? null : select.value;
+    const to = control.value === "" ? null : control.value;
     const result =
-      select.dataset.act === "invitation-licence"
-        ? await invitationLicenceChange(select, to)
-        : await memberLicenceChange(select, to);
+      control.dataset.act === "invitation-licence"
+        ? await invitationLicenceChange(control, to)
+        : await memberLicenceChange(control, to);
     if (result?.cancelled) {
-      // A refused confirmation leaves the menu showing what was chosen and not
-      // written. Repaint from what we actually hold, so the screen and the
-      // database agree again -- and put back whatever the slot was explaining,
-      // for runAction's reason exactly: no RPC was issued and no region was
-      // re-read, so a still-true failure from an earlier write must not be erased
-      // by somebody opening a menu and changing their mind. Reachable in one
-      // sitting: a role change fails and lands here, the administrator then opens
-      // a licence menu, picks None, and presses Escape.
+      // A refused confirmation leaves the panel showing the option that was
+      // pressed and not written -- the browser moves the dot before we are asked.
+      // Repaint from what we actually hold, so the screen and the database agree
+      // again -- and put back whatever the slot was explaining, for runAction's
+      // reason exactly: no RPC was issued and no region was re-read, so a
+      // still-true failure from an earlier write must not be erased by somebody
+      // pressing a licence option and changing their mind. Reachable in one
+      // sitting: a role change fails and lands here, the administrator then
+      // presses None on a licence panel and escapes the confirmation.
       el("members-notice").innerHTML = standing;
       paintMembers();
       return;
@@ -654,7 +756,7 @@ async function runSelectAction(select) {
     if (result.ok) return;
     noticeInto("members-notice", result.failure.title, result.failure.body);
   } finally {
-    select.disabled = false;
+    control.disabled = false;
   }
 }
 

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Members table - A30 bench</title>
+  <!-- A BENCH, NOT A SCREEN WE SHIP. It renders the real renderMemberRows against
+       the real stylesheet with the fixtures the suite uses, so the one row of text
+       per licence can be LOOKED AT rather than only asserted about. Nothing here is
+       served by vercel.json (it is under tests/), and it makes no request off this
+       origin, so the no-external-requests guard is satisfied for the same reason the
+       console is: everything is same-origin and relative. -->
+  <link rel="stylesheet" href="/web/console/console.css" />
+  <style>
+    /* The bench's own chrome, not the console's. */
+    .bench-note { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+    .bench-rule { margin: 40px 0 10px; font-size: 11px; letter-spacing: 0.1em;
+                  text-transform: uppercase; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Members</h1>
+    <p class="bench-note">
+      The shipped renderer, the shipped stylesheet, the suite's own fixtures. Every
+      row should be one line of text tall, and the page should not scroll sideways.
+    </p>
+    <div class="bench-rule">Admin, seat totals read</div>
+    <div id="members-region">
+      <table>
+        <thead><tr><th>Member</th><th>Status</th><th>Comment</th><th>Licence</th><th>Role</th><th>Change</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <div class="bench-rule">Admin, seat totals UNREAD - the control stays live and says why</div>
+    <div id="members-region-blocked">
+      <table>
+        <thead><tr><th>Member</th><th>Status</th><th>Comment</th><th>Licence</th><th>Role</th><th>Change</th></tr></thead>
+        <tbody id="rows-blocked"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script type="module">
+    import { renderMemberRows } from "/web/console/views.js";
+    import {
+      MEMBER, PHOTOGRAPHER, INVITATION, HELD_INVITATION, CANCELLED_INVITATION, DASH,
+    } from "/tests/console/fixtures.mjs";
+
+    const STRANDED_MEMBER = {
+      ...MEMBER,
+      account_id: "acc-joined",
+      address: "marketing.department@greenfieldpreparatory.co.za",
+    };
+    const ROWS = [
+      { ...MEMBER, account_id: "acc-me", address: "head@greenfieldprep.co.za", role: "admin" },
+      MEMBER,
+      { ...MEMBER, account_id: "acc-nodevice", address: "t.mokoena@greenfieldprep.co.za", has_identity_key: false },
+      { ...PHOTOGRAPHER, extra_licence_count: 2, flow_consumed_gb: 250, flow_pack_drawn_gb: 50, flow_state: "grace" },
+      { ...PHOTOGRAPHER, account_id: "acc-p2", address: "j.pretorius@greenfieldprep.co.za", flow_consumed_gb: 12 },
+      { ...MEMBER, account_id: "acc-blank", address: null, address_status: "none_recorded" },
+      INVITATION,
+      HELD_INVITATION,
+      CANCELLED_INVITATION,
+      STRANDED_MEMBER,
+      { ...INVITATION, invitation_id: "inv-stranded", address: STRANDED_MEMBER.address, licence_product: "photographer" },
+    ];
+
+    document.getElementById("rows").innerHTML =
+      renderMemberRows(ROWS, "acc-me", { canAdmin: true, dash: DASH });
+    // THE IDS ARE SUFFIXED, AND THAT IS NOT COSMETIC. Radios sharing a name are ONE
+    // group per document, not per table, so a second table of the same people would
+    // steal every checked mark from the first -- which is a bench artifact and not a
+    // product defect, because the console renders one Members table.
+    document.getElementById("rows-blocked").innerHTML = renderMemberRows(
+      ROWS.slice(0, 4).map((r) => ({ ...r, account_id: `${r.account_id}-b` })),
+      "acc-me-b",
+      { canAdmin: true, dash: null },
+    );
+
+    // The tap half of the hint, which is main.js's job on the real page.
+    document.addEventListener("click", (event) => {
+      const mark = event.target.closest("button[data-tip]");
+      const wasOpen = mark?.getAttribute("aria-expanded") === "true";
+      for (const open of document.querySelectorAll("button[data-tip]")) {
+        open.setAttribute("aria-expanded", "false");
+      }
+      if (mark) mark.setAttribute("aria-expanded", String(!wasOpen));
+    });
+  </script>
+</body>
+</html>
