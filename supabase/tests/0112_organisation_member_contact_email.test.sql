@@ -457,12 +457,19 @@ begin
     --    right that ADR-0057 §8 defers: it is what stops a future writer replacing
     --    a value an admin has already acted on, leaving a recorded_at describing a
     --    value that came from somewhere else.
+    --
+    --    ON v_joiner, NOT v_gone. This case used to ratchet the removed member's
+    --    row, which was available precisely because removal left it standing. A29
+    --    deletes it, so an UPDATE there would match zero rows, raise nothing, and
+    --    every refusal below would report a pass over a guard it never reached.
+    --    v_joiner is an active member carrying a recorded address, which is the row
+    --    the ratchet actually exists to protect.
     -- ---------------------------------------------------------------------
     v_raised := false; v_err := null;
     begin
         update public.organisation_membership
            set contact_email = 'edited-in-place@test.local'
-         where organisation_id = v_org and account_id = v_gone;
+         where organisation_id = v_org and account_id = v_joiner;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
     assert v_raised, 'K: a recorded address was edited in place -- recorded_at now describes a different value';
@@ -475,7 +482,7 @@ begin
     begin
         update public.organisation_membership
            set contact_email_provenance = 'confirmed'
-         where organisation_id = v_org and account_id = v_gone;
+         where organisation_id = v_org and account_id = v_joiner;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
     assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
@@ -499,7 +506,7 @@ begin
     begin
         update public.organisation_membership
            set contact_email_recorded_at = now() + interval '1000 days'
-         where organisation_id = v_org and account_id = v_gone;
+         where organisation_id = v_org and account_id = v_joiner;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
     assert v_raised,
@@ -513,10 +520,10 @@ begin
        set contact_email             = null,
            contact_email_provenance  = null,
            contact_email_recorded_at = null
-     where organisation_id = v_org and account_id = v_gone;
+     where organisation_id = v_org and account_id = v_joiner;
     select m.contact_email into v_email
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_gone;
+     where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email is null, 'K: the ratchet refused an ERASURE -- erasure is never refused';
 
     -- ...and recording again after an erasure is the permitted way to change a
@@ -525,10 +532,10 @@ begin
        set contact_email             = 're-recorded@test.local',
            contact_email_provenance  = 'snapshot',
            contact_email_recorded_at = now()
-     where organisation_id = v_org and account_id = v_gone;
+     where organisation_id = v_org and account_id = v_joiner;
     select m.contact_email into v_email
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_gone;
+     where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 're-recorded@test.local',
         'K: the ratchet refused a record after an erasure -- write-once became write-never';
 

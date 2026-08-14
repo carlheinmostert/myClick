@@ -208,12 +208,15 @@ begin
     --     still carries 'removed' and a branch reading state must handle every value
     --     it can hold; a word left in a CLOSED vocabulary with no reachable writer
     --     and no test is a word that quietly stops working.
+    --     Read into a SCALAR, deliberately. v_outs still holds the eight-address
+    --     paste and the assertions below it are still to come; reusing it here would
+    --     silently answer them from a one-row probe.
     insert into public.organisation_membership (organisation_id, account_id, role, state)
     values (v_org, v_carol, 'member', 'removed');
-    select array_agg(i.outcome) into v_outs
+    select i.outcome into v_kind
       from public.invite_organisation_members_by_email(v_org, array['carol@test.local']) i;
-    assert v_outs = array['previously_removed'],
-        'A.1: a residual removed row did not reach the vestigial arm, got ' || v_outs::text;
+    assert v_kind = 'previously_removed',
+        'A.1: a residual removed row did not reach the vestigial arm, got ' || coalesce(v_kind, '<null>');
     delete from public.organisation_membership
      where organisation_id = v_org and account_id = v_carol;
 
@@ -462,9 +465,10 @@ begin
     --    Asserted as a contract rather than a default, because the console paints
     --    the list in the order it is handed.
     -- A20: live addressed invites stand as awaiting_email_verification
-    -- (nobody@, unconfirmed@, frank@ and — since A29 — carol@, who was re-invited
-    -- by the paste in case A because her removal left no record to refuse on;
-    -- alice/dave already redeemed as members; ghost token was deleted after case H).
+    -- (dave@, nobody@, unconfirmed@ and — since A29 — carol@, who was re-invited by
+    -- the paste in case A because her removal left no record to refuse on. The four
+    -- ACTIVE rows are the admin, bob, alice (the only redemption in this file) and
+    -- frank, who was admitted directly; the ghost token was deleted after case H.)
     assert v_stats = array[
                'awaiting_email_verification', 'awaiting_email_verification',
                'awaiting_email_verification', 'awaiting_email_verification',
