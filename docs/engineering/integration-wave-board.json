@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "c346d894",
+      "tip": "35c33bfa",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -3443,7 +3443,7 @@
               "id": "A-T101",
               "text": "Play a clip with a blurred person the detector keeps losing (any busy clip). PASS: their marker stays put through the stretches instead of blinking in and out, and tapping it opens the show/blur menu on the FIRST try - the tap never falls through to play/pause while a marker is visible. A recognised person's brief clear blink still draws no marker. [A95]",
               "status": "Pending",
-              "notes": "awaits next install"
+              "notes": "build 2591"
             }
           ],
           "stack": {
@@ -4380,7 +4380,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9ebaf6e6",
+      "tip": "914b0cb2",
       "deviceBuild": null
     }
   ],
