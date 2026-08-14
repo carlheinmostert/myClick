@@ -86,6 +86,20 @@ final class EmbeddedRenderMovieController: ObservableObject {
     /// cannot leave the surface presenting a silent black player.
     @Published private(set) var loadFailure: String?
 
+    /// A92 — the display-side marker smoothing for THIS surface's playhead, one instance per controller.
+    ///
+    /// IT LIVES HERE BECAUSE THIS OBJECT IS THE ONE THAT KNOWS WHEN TO FORGET. A filter that survives a
+    /// discontinuity in the playhead is not smoothing, it is lying: it starts drawing at the position the
+    /// subject held BEFORE the jump and crawls to the new one. Measured on the device dump, a loop restart
+    /// with no reset puts the marker up to 0.86 face widths off — most of a face away from its subject —
+    /// on the first frame after the wrap, and one track takes 23 frames (0.77 s) to catch up. A seek
+    /// backwards across a walking subject costs 0.69w. So the reset is not hygiene; it is the difference
+    /// between a smoothed marker and a smeared one, and every producer of a discontinuity below calls it.
+    ///
+    /// The strip and the loupe hold SEPARATE controllers over separate players, so this also gives each
+    /// surface its own state for free — neither can inherit the other's playhead.
+    let markerSmoother = TrackMarkerSmoother()
+
     private(set) var player: AVPlayer?
     private var tempURL: URL?
     private var timeObserver: Any?
@@ -225,6 +239,12 @@ final class EmbeddedRenderMovieController: ObservableObject {
                 self.player?.pause()
                 self.isPlaying = false
                 self.currentSeconds = 0
+                // A92 RESET 3 of 4 — THE LOOP RESTART, and the one that needs saying out loud because it
+                // needs no user at all. This arm wraps the playhead itself and seeks the PLAYER directly
+                // rather than going through `seek(to:)`, so it does not inherit that method's reset. Left
+                // out, every clip whose subject ends somewhere other than where they started would smear
+                // its markers across the wrap on its own, once per loop, forever.
+                self.markerSmoother.reset()
             }
         }
         // Paint a frame immediately. The precise restored position follows once duration
@@ -241,6 +261,16 @@ final class EmbeddedRenderMovieController: ObservableObject {
     }
 
     func seek(to seconds: Double, exact: Bool = true) {
+        // A92 RESET 2 of 4 — EVERY SEEK AND EVERY SCRUB. Deliberately ABOVE the player guard, so the reset
+        // is unconditional: it is the honest behaviour with no player (there is no continuous playhead to
+        // smooth across either way) and it is what makes the reset provable in a unit test, which cannot
+        // build an AVPlayer.
+        //
+        // A DRAG-SCRUB THEREFORE RE-SEEDS ON EVERY TICK, and that is the intended feel rather than a cost.
+        // Under a finger the marker should sit exactly on its box with no lag at all; there is also no
+        // 30 Hz shimmer to remove, because the frames are not advancing at 30 Hz — they are advancing at
+        // whatever rate the finger dictates, and `setScrubbing` has paused playback.
+        markerSmoother.reset()
         guard let player else { return }
         let maxDuration = max(durationSeconds, 0.01)
         let clamped = min(max(0, seconds), maxDuration)
@@ -329,6 +359,14 @@ final class EmbeddedRenderMovieController: ObservableObject {
         preferredTransform = .identity
         hasAudioTrack = nil
         movieTiming = nil
+        // A92 RESET 1 and 4 of 4 — SURFACE TEARDOWN, and (because `load` tears down first) EVERY NEW ASSET.
+        //
+        // The load case is not covered by the track ids happening to change, which is the tempting reason to
+        // skip it. `load` also lands on a RE-RENDER of the same frame (a Retry, a loupe Show-anyway, the A19
+        // revision bump), and that asset carries the SAME sealed timeline and therefore the SAME track ids at
+        // a playhead that has just jumped back to zero — every id would resume its filter from wherever the
+        // superseded movie had walked it to.
+        markerSmoother.reset()
         // Hand the audio channel back WITH the player (AN4 Part 2). A torn-down surface that still held a
         // `.playback` demand would pin an interrupting session with nothing playing — the user's music would
         // simply stay dead. `soundOn` returns to the muted default too; the app-wide preference itself lives on

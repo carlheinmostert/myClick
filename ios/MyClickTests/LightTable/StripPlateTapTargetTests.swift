@@ -20,6 +20,7 @@ import CoreGraphics
 /// second half is closed here as a STRUCTURAL guard on the source text, the same instrument (and the same
 /// honesty about its limit) as `CameraSessionAudioGraphWiringTests`: it proves the code still says what the fix
 /// says. It does not prove the tap opens a menu on a phone. Only a phone does that.
+@MainActor
 final class StripPlateTapTargetTests: XCTestCase {
 
     // MARK: - fixtures
@@ -82,7 +83,8 @@ final class StripPlateTapTargetTests: XCTestCase {
 
         // What the plate DRAWS at the end of the clip: the moved box.
         let drawn = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
-                                            surface: surface(at: 2), posterPixelSize: Self.posterSize)
+                                            surface: surface(at: 2), posterPixelSize: Self.posterSize,
+                                            smoother: nil)
         XCTAssertEqual(drawn.count, 1)
         XCTAssertEqual(drawn[0].rect, CGRect(x: 100, y: 60, width: 40, height: 40),
                        "sanity: the drawn marker has moved with the movie")
@@ -133,7 +135,8 @@ final class StripPlateTapTargetTests: XCTestCase {
         let poster = [face(id: trackID, rect: CGRect(x: 0, y: 0, width: 40, height: 40),
                            isMatch: true, isHidden: false, name: "mary anne", similarity: 0.46)]
         let drawn = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
-                                            surface: surface(at: 2), posterPixelSize: Self.posterSize)
+                                            surface: surface(at: 2), posterPixelSize: Self.posterSize,
+                                            smoother: nil)
         XCTAssertEqual(drawn.count, 1)
 
         // Picture == poster extent here, so picture space and image space coincide and the band is directly
@@ -169,7 +172,8 @@ final class StripPlateTapTargetTests: XCTestCase {
     func test_onAStill_theDrawnSetIsThePosterSet_soNothingMoves() {
         let poster = [face(id: UUID(), rect: CGRect(x: 10, y: 10, width: 30, height: 30))]
         let drawn = StripTrackMarkers.faces(posterFaces: poster, timeline: nil, surface: nil,
-                                            posterPixelSize: Self.posterSize)
+                                            posterPixelSize: Self.posterSize,
+                                            smoother: nil)
         XCTAssertEqual(drawn, poster)
         XCTAssertEqual(StripPlateTapTarget.detectedFace(atImagePoint: CGPoint(x: 20, y: 20),
                                                         among: drawn, showMarkers: true)?.id,

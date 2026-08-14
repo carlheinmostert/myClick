@@ -376,6 +376,28 @@ implemented:
       - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
       - ios/MyClickTests/Pill/RenderAgainPillTests.swift
       - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: video-face-markers-follow-smoothly
+    statement: While a clip is playing on the Light Table, a face marker travels with its subject rather than
+      sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame.
+      On fast movement the outline trails its subject very slightly; the blur underneath it does not, because
+      the blur is already in the picture and the marker only describes it.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/TrackMarkerSmoothing.swift
+      - ios/MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift
+      - ios/MyClick/Review/LightTable/LightTableLayout.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Viewfinder/FaceStabilizer.swift
+      tests:
+      - ios/MyClickTests/LightTable/TrackMarkerSmoothingTests.swift
+      - ios/MyClickTests/LightTable/StripTrackMarkerTests.swift
+      - ios/MyClickTests/Video/VideoMarkerMovieTruthTests.swift
   honest_limits:
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame

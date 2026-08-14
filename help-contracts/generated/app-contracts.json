@@ -628,6 +628,19 @@
             "import-review"
           ],
           "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
+        },
+        {
+          "hash": "22a3a85713c1fbb4259b9070993313dc9fbd90521f39a3bf5c06c03454a8b1ba",
+          "id": "video-face-markers-follow-smoothly",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it."
         }
       ],
       "failures": [
