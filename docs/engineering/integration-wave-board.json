@@ -3404,8 +3404,8 @@
             {
               "id": "A-T95",
               "text": "On the Light Table film strip, play a clip with a person in it and watch the face marker. PASS: it sits calm on the face instead of trembling in place frame to frame. On someone walking it follows them, trailing only very slightly. [A92]",
-              "status": "Pending",
-              "notes": "build 2584"
+              "status": "Fail",
+              "notes": "build 2584 ReleaseDev. Carl: follows the face better, but a basically-still face STILL jitters and it is distracting. Tracking half passes; calm-when-still half fails."
             },
             {
               "id": "A-T96",
@@ -4323,7 +4323,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dac8d9af",
+      "tip": "af1dab2d",
       "deviceBuild": null
     }
   ],
