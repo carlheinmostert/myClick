@@ -1076,6 +1076,11 @@
           "file": "docs/organisation-portal-console-design.md",
           "title": "Organisation portal \u2014 the console",
           "desc": "The Organisation portal console \u2014 what an administrator sees, the browser passkey seam, and the three tranches that get there. Specifies tranche A only: the vendored Supabase SDK, passkey sign-in at myclick.camera/console/, one new read (list_my_organisations), and a read-only Organisation page. Names the step no browser in the repo has ever run \u2014 exchanging the passkey one-time ticket for a real session \u2014 and ships it alone so a failure is legible. Carries the constraints that cannot move (RP_ID is myclick.camera, so there is no preview origin and the console deploys to production pointed at staging data), the visual language and its two accent tokens, and the privacy widening the People screen would require."
+        },
+        {
+          "file": "docs/organisation-licences-page-design.md",
+          "title": "Organisation console \u2014 the Licences page",
+          "desc": "The redesigned Licences page: what an Organisation owns, what it is committed to paying each month, and an order that provisions seats immediately and is invoiced on 30-day terms \u2014 because a teacher should not miss Monday's gala waiting for Thursday's payment run. Records the operator-set discount shown invoice-style with list prices above it, the cart-on-the-surface / absolute-targets-underneath split, the floor explained on contact rather than by a dead button, and the merged Flow runway that per-pack FIFO was rejected in favour of. States plainly that no payment rail, price table or invoice exists anywhere in the schema yet."
         }
       ]
     },
