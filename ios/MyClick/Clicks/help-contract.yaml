@@ -115,6 +115,27 @@ implemented:
       tests:
       - ios/MyClickTests/Backend/PremisesEvaluatorTests.swift
       - ios/MyClickTests/Clicks/PremisesEventWindowTests.swift
+  - id: organisation-invitation-accept
+    statement: An Organisation invitation names the Organisation and the role it offers before asking anything
+      of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under
+      your own account, and a licence held for you becomes active at the same moment. An invitation that has
+      expired, been cancelled or already been used reads as not available — the app deliberately does not say
+      which, because the link may be in hands it was never meant for.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    screens:
+    - join
+    evidence:
+      code:
+      - ios/MyClick/Clicks/OrganisationInviteView.swift
+      - ios/MyClick/Clicks/OrganisationInviteLinks.swift
+      - ios/MyClick/Backend/ApiClient.swift
+      tests:
+      - ios/MyClickTests/Clicks/OrganisationInviteLinksTests.swift
+      - supabase/tests/0105_organisation_invitation.test.sql
+      - supabase/tests/0114_addressed_invitations.test.sql
   honest_limits:
   - Member removal and opt-out are forward-only for copies already exported.
   failures: []
