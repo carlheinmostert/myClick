@@ -97,55 +97,67 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
   // a branch whose migration has not reached this database yet, so the RPC it calls
   // does not exist in the shape it calls it. Reading the reason out and putting it in
   // the failure is the difference between a diagnosable red and a mystery.
-  await page.waitForFunction(
+  //
+  // ONE READ, NOT THREE. This settles the wait AND carries out the values the two
+  // assertions below need. It used to be a wait plus two more page.evaluate copies of
+  // the same row-finding, and the A28/A32 merge updated two of the three: the copy
+  // that was missed still looked for A32's deleted "Awaiting email verification", so
+  // it was unsatisfiable and threw "the invite was refused" on every run -- blaming a
+  // refusal that never happened, on a mint that had in fact succeeded. Three copies of
+  // one predicate is what let them drift; there is now nothing to keep in step.
+  //
+  // SETTLES ON THE ROW EXISTING, NOT ON IT BEING RIGHT. A row that arrives holding the
+  // WRONG standing (a mint that failed to reserve the seat leaves 'awaiting_*_seat')
+  // is the defect this case exists to catch, and gating the wait on the good status
+  // would spend it as a blank twenty-second timeout -- the exact failure A28 wrote the
+  // refusal branch to abolish. Waiting for either outcome and judging afterwards means
+  // every ending names itself. No race in doing it this way: paintMembers renders only
+  // from the server re-read inside dispatch, which completes before #invite-outcome is
+  // written, so there is no paint in which the row exists without its final status.
+  const settled = await page.waitForFunction(
     (address) => {
-      const rows = [...document.querySelectorAll("#member-rows tr")];
-      const arrived = rows.some((r) => {
-        const text = (r.innerText || "").toLowerCase();
-        const status = (r.querySelector("td.status")?.innerText || "").trim();
-        return text.includes(address.toLowerCase()) && /^Invited\b/.test(status);
-      });
+      const row = [...document.querySelectorAll("#member-rows tr")].find((r) =>
+        (r.innerText || "").toLowerCase().includes(address.toLowerCase()),
+      );
       // textContent, not innerText: the modal may be display:none by the time this
       // runs, and innerText of an unrendered subtree is unreliable -- it reported
       // just the notice's "!" glyph and threw away the sentence that explains why.
-      const refused = (document.getElementById("invite-outcome")?.textContent || "").trim().length > 0;
-      return arrived || refused;
+      //
+      // Written on SUCCESS as well as on refusal (runAction fills it from
+      // result.outcomes either way), so it means "the attempt has landed", not "the
+      // attempt was refused". Which of the two it was is the `appeared` flag's job.
+      const said = (document.getElementById("invite-outcome")?.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!row && !said) return null; // neither answer yet -- keep polling
+      return {
+        appeared: Boolean(row),
+        status: row ? (row.querySelector("td.status")?.innerText || "").trim() : "",
+        said,
+      };
     },
     invitee,
     { timeout: 20_000 },
   );
+  const { appeared, status, said } = await settled.jsonValue();
 
-  const arrived = await page.evaluate((address) => {
-    const rows = [...document.querySelectorAll("#member-rows tr")];
-    return rows.some((r) => {
-      const text = (r.innerText || "").toLowerCase();
-      return text.includes(address.toLowerCase()) && /awaiting email verification/i.test(text);
-    });
-  }, invitee);
-  if (!arrived) {
-    const said = await page.evaluate(() =>
-      (document.getElementById("invite-outcome")?.textContent ?? "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    );
+  if (!appeared) {
     throw new Error(`${name}: the invite was refused and no row appeared. The console said: ${said}`);
   }
-
-  const standing = await page.evaluate((address) => {
-    const rows = [...document.querySelectorAll("#member-rows tr")];
-    const row = rows.find((r) =>
-      (r.innerText || "").toLowerCase().includes(address.toLowerCase()),
+  // The status CELL, and anchored: the cell is "Invited" followed by any fault words
+  // the row earned ("Invited - seats unknown"), so this is \b rather than an exact
+  // match -- and it is read off td.status rather than the row, for the Comment-column
+  // reason set out above.
+  if (!/^Invited\b/.test(status)) {
+    throw new Error(
+      `${name}: invited row status not "Invited"; got: ${status}. The console said: ${said}`,
     );
-    return row ? (row.querySelector("td.status")?.innerText || "").trim() : "";
-  }, invitee);
-  if (!/^Invited\b/.test(standing)) {
-    throw new Error(`${name}: invited row status not "Invited"; got: ${standing}`);
   }
 
   // A28 — THE SEAT WAS RESERVED BY THE MINT, not by a later press. Read straight off
   // the server rather than off the screen: this is the fact that entitles the
   // invitation email to name a licence, and a mint that quietly stopped reserving
-  // would still paint a perfectly ordinary "Awaiting email verification" row.
+  // would still paint a perfectly ordinary "Invited" row.
   const mintedRows = await userRpc(
     session.accessToken,
     "list_organisation_member_rows",
