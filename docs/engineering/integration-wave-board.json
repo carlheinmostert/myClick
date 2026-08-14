@@ -4188,6 +4188,11 @@
               "id": "A-T25",
               "text": "Invite somebody with a licence and the email says so. In the console, open Create invitations, and check you CANNOT choose None - only Streaming or Photographer. Invite an address you can read, choosing Photographer. PASS = the mail names the Photographer licence, says the Organisation is covering it so nothing is billed to the reader, and never mentions a rand amount. FAIL = it still says 'your licence, if they held one for you' [A28]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T26",
+              "text": "A shortfall mints and waits rather than lying. With only one Photographer seat spare, paste three addresses and choose Photographer. PASS = all three appear in Members, exactly one holds a seat, and the other two show as waiting for a seat with NO email sent to them. Then buy or free a seat: the waiting one gets its seat and its email goes out on its own. FAIL = a mail goes to somebody whose seat was never reserved, or the whole batch is refused [A28]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4312,7 +4317,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "92982954",
+      "tip": "3d27204f",
       "deviceBuild": null
     }
   ],
