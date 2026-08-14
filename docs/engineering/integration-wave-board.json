@@ -4183,6 +4183,11 @@
               "text": "tests/portal playwright-core smoke passes; with staging secrets + is_test_rig reset RPC, live cases run; RESEND_ENDPOINT overridable; env.js hook no-op unless test [A19]",
               "status": "Pending",
               "notes": "build PR1159"
+            },
+            {
+              "id": "A-T25",
+              "text": "Invite somebody with a licence and the email says so. In the console, open Create invitations, and check you CANNOT choose None - only Streaming or Photographer. Invite an address you can read, choosing Photographer. PASS = the mail names the Photographer licence, says the Organisation is covering it so nothing is billed to the reader, and never mentions a rand amount. FAIL = it still says 'your licence, if they held one for you' [A28]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4307,7 +4312,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2710a933",
+      "tip": "92982954",
       "deviceBuild": null
     }
   ],
