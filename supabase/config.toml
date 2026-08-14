@@ -85,6 +85,17 @@ verify_jwt = false
 [functions.send-account-notices]
 verify_jwt = false
 
+# --- Organisation invitation emails: Resend drain (A20) --------------------------------
+#
+# Invoked only by private.dispatch_organisation_invitation_emails_from_cron via pg_net
+# with APP_NOTIFICATION_DISPATCH_SECRET (x-dispatch-secret). No user JWT — same
+# dispatch-secret convention as send-account-notices. Without verify_jwt=false a CLI
+# redeploy defaults to true and the drain 401s at the gateway (UNAUTHORIZED_NO_AUTH_HEADER)
+# while cron still reports success — invitations stay email_state=pending forever and the
+# console claims the invite worked.
+[functions.send-organisation-invitations]
+verify_jwt = false
+
 # --- Canonical database function definitions (ADR-0050) --------------------------------
 #
 # One file per function, edited in place, under supabase/schema/functions/. `supabase db reset`
@@ -142,6 +153,7 @@ sql_paths = [
   "./schema/functions/claim_account_notice_deliveries.sql",
   "./schema/functions/claim_approval_notification_deliveries.sql",
   "./schema/functions/claim_identity_key.sql",
+  "./schema/functions/claim_organisation_invitation_emails.sql",
   "./schema/functions/claim_stream_notification_deliveries.sql",
   "./schema/functions/click_purpose_immutable.sql",
   "./schema/functions/close_account.sql",
@@ -186,6 +198,7 @@ sql_paths = [
   "./schema/functions/list_stream.sql",
   "./schema/functions/mark_account_notice_delivery.sql",
   "./schema/functions/mark_approval_notification_delivery.sql",
+  "./schema/functions/mark_organisation_invitation_email.sql",
   "./schema/functions/mark_stream_notification_delivery.sql",
   "./schema/functions/opt_in_person.sql",
   "./schema/functions/opt_out_person.sql",
@@ -193,6 +206,7 @@ sql_paths = [
   "./schema/functions/peek_organisation_invitation.sql",
   "./schema/functions/private.dispatch_account_notices_from_cron.sql",
   "./schema/functions/private.dispatch_approval_notifications_from_cron.sql",
+  "./schema/functions/private.dispatch_organisation_invitation_emails_from_cron.sql",
   "./schema/functions/private.dispatch_stream_notifications_from_cron.sql",
   "./schema/functions/private.drain_stream_blob_r2_deletions_from_cron.sql",
   "./schema/functions/private.edge_function_url.sql",
@@ -222,6 +236,7 @@ sql_paths = [
   "./schema/functions/revoke_invite.sql",
   "./schema/functions/revoke_licence.sql",
   "./schema/functions/revoke_organisation_invitation.sql",
+  "./schema/functions/resend_organisation_invitation_email.sql",
   "./schema/functions/rotate_group_key.sql",
   "./schema/functions/self_grant_capture.sql",
   "./schema/functions/set_admin.sql",
@@ -276,6 +291,7 @@ sql_paths = [
   "./schema/functions/get_my_clicks_hub_revision.sql",
   "./schema/functions/is_organisation_admin.sql",
   "./schema/functions/get_organisation_dashboard.sql",
+  "./schema/functions/get_organisation_invitation_email_states.sql",
   "./schema/functions/is_assignee.sql",
   "./schema/functions/is_guardian.sql",
   "./schema/functions/is_licence_owner.sql",

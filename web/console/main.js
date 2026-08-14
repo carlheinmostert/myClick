@@ -596,6 +596,12 @@ async function runAction(button, act) {
       }
       return;
     }
+    // Mint can succeed while the email never leaves. Still show the per-address
+    // outcomes so the administrator sees the Members row was created, then the
+    // failure saying not to treat that as "emailed".
+    if (act === "invite" && result.outcomes) {
+      el("invite-outcome").innerHTML = renderInviteOutcomes(result.outcomes);
+    }
     noticeInto(noticeFor(act), result.failure.title, result.failure.body);
   } finally {
     button.disabled = false;
@@ -744,6 +750,16 @@ async function dispatch(button, act) {
       // sentence for each. Collapsing them would make the dialog claim no seat is
       // held whenever the members read had failed.
       heldProduct: invitation ? invitation.licence_product ?? null : undefined,
+    });
+  }
+
+  if (act === "resend-invitation") {
+    const invitationId = button.dataset.invitation;
+    const invitation = (current.rows ?? []).find((r) => r.invitation_id === invitationId);
+    return actions.resendInvitation({
+      organisationId: row.organisation_id,
+      invitationId,
+      addressLabel: invitation?.address ?? "that address",
     });
   }
 

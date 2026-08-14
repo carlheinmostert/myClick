@@ -64,5 +64,9 @@ $$;
 comment on function public.peek_organisation_invitation(text) is
     'ADR-0055 — previews an organisation invitation before joining. No membership gate: a live token is the authorisation. Returns the REAL organisation name (an organisation is outside the encryption boundary; the Click id-stub placeholder is a group-key workaround and is not copied). Invalid, malformed, expired, revoked or used-up all yield ZERO ROWS, never an exception.';
 
-revoke execute on function public.peek_organisation_invitation(text) from public, anon;
-grant execute on function public.peek_organisation_invitation(text)  to authenticated;
+-- A20: the org-invite landing page must name the Organisation before sign-in.
+-- Possession of the token is the authorisation (same as accept); organisation
+-- names are plaintext outside the encryption boundary (ADR-0055). Anon gets the
+-- peek; accept remains authenticated-only.
+revoke execute on function public.peek_organisation_invitation(text) from public;
+grant execute on function public.peek_organisation_invitation(text) to anon, authenticated;

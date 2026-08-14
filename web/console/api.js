@@ -257,6 +257,30 @@ export function makeApi(client) {
       );
     },
 
+    // Re-queues the invitation email on an EXISTING live invitation and kicks the
+    // Resend drain. Never mints a second invitation.
+    async resendOrganisationInvitationEmail({ organisationId, invitationId }) {
+      return unwrapVoid(
+        await client.rpc("resend_organisation_invitation_email", {
+          p_organisation_id: organisationId,
+          p_invitation_id: invitationId,
+        }),
+        "resend_organisation_invitation_email",
+      );
+    },
+
+    // Poll email_state after mint / Re-send so the console can refuse to claim
+    // success when the invitation row exists but mail never left.
+    async getOrganisationInvitationEmailStates({ organisationId, invitationIds }) {
+      return unwrap(
+        await client.rpc("get_organisation_invitation_email_states", {
+          p_organisation_id: organisationId,
+          p_invitation_ids: invitationIds,
+        }),
+        "get_organisation_invitation_email_states",
+      );
+    },
+
     // Returns the Organisation id joined, so also not a void write. This is the
     // only write on the whole console that a non-admin issues.
     async acceptOrganisationInvitation(invitationToken) {

@@ -513,9 +513,11 @@ test("a row with no address at all never matches another row with no address", (
   assert.ok(!/already a member here/.test(html));
 });
 
-test("a LIVE invitation can be cancelled; a dead one offers nothing to press", () => {
+test("a LIVE invitation can be re-sent or cancelled; a dead one offers nothing to press", () => {
   const live = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(live.includes(`data-act="resend-invitation" data-invitation="inv-1"`));
   assert.ok(live.includes(`data-act="cancel-invitation" data-token="inv-1"`));
+  assert.ok(live.includes(">Re-send invite<"));
 
   for (const status of ["invitation_expired", "invitation_cancelled"]) {
     const dead = renderMemberRows([{ ...INVITATION, member_status: status }], null, {
@@ -526,8 +528,15 @@ test("a LIVE invitation can be cancelled; a dead one offers nothing to press", (
       !dead.includes(`data-act="cancel-invitation"`),
       `a ${status} invitation still offered a cancel control`,
     );
+    assert.ok(
+      !dead.includes(`data-act="resend-invitation"`),
+      `a ${status} invitation still offered a re-send control`,
+    );
     assert.ok(dead.includes("Nothing to do"));
   }
+
+  const active = renderMemberRows([MEMBER], null, { canAdmin: true, dash: DASH });
+  assert.ok(!active.includes(`data-act="resend-invitation"`));
 });
 
 test("the invitation link is the org-invite URL carrying the invitation id", () => {
