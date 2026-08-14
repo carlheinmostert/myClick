@@ -177,7 +177,12 @@ async function runLive() {
         console.log(`PASS ${c.name} (${Date.now() - started}ms)`);
       } catch (cause) {
         const msg = cause?.message || String(cause);
-        if (msg.includes("SKIP_NO_SEATS")) {
+        // ANY SKIP_ MARKER, not one hard-coded name. A case skips when it hits a
+        // condition on shared staging that it cannot fix and must not pretend it
+        // did -- no spare seats, a seat held in another Organisation -- and each of
+        // those is a different sentence with the same standing. Matching one name
+        // meant the second such condition read as a failure of the console.
+        if (/\bSKIP_[A-Z_]+\b/.test(msg)) {
           results.push({ name: c.name, ok: true, skipped: true, ms: Date.now() - started, msg });
           console.log(`SKIP ${c.name}: ${msg}`);
         } else {

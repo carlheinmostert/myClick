@@ -57,11 +57,20 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
       }
     }
   }
+  //
+  // A SEAT IN ANOTHER ORGANISATION IS A SKIP, NOT A FAILURE, for the same reason the
+  // no-spare-seats branch above is: it is a condition this case cannot fix and must
+  // not paper over. Clearing it would mean this test writing to an Organisation it
+  // was never pointed at, on shared staging, which is a worse thing than a skip. The
+  // sentence names the Organisation and the product so the operator can clear it in
+  // one look, and the run stays honest about not having exercised the path.
   if (held.some((h) => h.endsWith("photographer"))) {
     throw new Error(
-      `${name}: this account already holds a photographer seat, so the allocate below ` +
-        `cannot succeed. Held now: ${held.join("; ")}. reset_test_organisation only ` +
-        `clears seats in the test Organisation.`,
+      `${name}: SKIP_HELD_ELSEWHERE - this account already holds a photographer seat, ` +
+        `so the allocate below cannot succeed: assign_licence refuses a second one ` +
+        `whoever is paying for it. Held now: ${held.join("; ")}. ` +
+        `reset_test_organisation only clears seats in the test Organisation, so take ` +
+        `this one back by hand (or from that Organisation's own console) and re-run.`,
     );
   }
 
