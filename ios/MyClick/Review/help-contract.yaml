@@ -398,6 +398,26 @@ implemented:
       - ios/MyClickTests/LightTable/TrackMarkerSmoothingTests.swift
       - ios/MyClickTests/LightTable/StripTrackMarkerTests.swift
       - ios/MyClickTests/Video/VideoMarkerMovieTruthTests.swift
+  - id: video-renders-catch-up-with-a-tightened-rule
+    statement: When an app update tightens the rule that decides which faces in a clip are shown clear, clips you
+      already developed are brought up to date rather than left as they were. Opening the Light Table re-develops
+      only the clips the new rule would actually change; the rest are left alone because their pictures would come
+      out identical. A clip being brought up to date shows its developing treatment while it works.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoVerdictRuleEpoch.swift
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      tests:
+      - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
   honest_limits:
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame
