@@ -116,11 +116,13 @@ export function makeApi(client) {
       return rows[0];
     },
 
-    // The Members table in one read: active members, removed members and addressed
-    // invitations as one ordered list, each carrying its licence and, for a
-    // photographer, their own Flow position. Filtering is the caller's job,
-    // deliberately -- the removed rows are what the reinstate control acts on and
-    // the invitation rows are what the cancel control acts on.
+    // The Members table in one read: active members and addressed invitations as one
+    // ordered list, each carrying its licence and, for a photographer, their own Flow
+    // position. Filtering is the caller's job, deliberately -- the invitation rows are
+    // what the cancel and re-send controls act on.
+    //
+    // A29: there are no removed rows to filter. Removal deletes the membership record,
+    // so a removed person leaves this list entirely.
     //
     // Admin-gated inside the function, so a plain member gets an empty list rather
     // than an error.
@@ -190,8 +192,18 @@ export function makeApi(client) {
       );
     },
 
-    // Terminal. Sweeps every seat the account holds and cascades the sponsorship
-    // release on each, which is what makes the confirmation copy name a count.
+    // A29: DELETES the membership row. Sweeps every seat the account holds and
+    // cascades the sponsorship release on each, which is what makes the confirmation
+    // copy name a count, and cancels any live invitation to the address on record so
+    // a departed member cannot readmit themselves on a link they still hold.
+    //
+    // NOT idempotent: a second press raises, because a mistyped account id and an
+    // already-removed member are the same state once the row is gone, and reporting
+    // success for either would be a removal that never happened.
+    //
+    // There is no reinstateOrganisationMember. reinstate_organisation_member is a
+    // retired always-raise stub server-side; re-admission is an ordinary invitation
+    // through inviteOrganisationMembersByEmail.
     async removeOrganisationMember(organisationId, accountId) {
       return unwrapVoid(
         await client.rpc("remove_organisation_member", {
@@ -199,18 +211,6 @@ export function makeApi(client) {
           p_account_id: accountId,
         }),
         "remove_organisation_member",
-      );
-    },
-
-    // Brings a removed member back as a plain member and WITHOUT their seats:
-    // the removal swept them and nothing here hands them back.
-    async reinstateOrganisationMember(organisationId, accountId) {
-      return unwrapVoid(
-        await client.rpc("reinstate_organisation_member", {
-          p_organisation_id: organisationId,
-          p_account_id: accountId,
-        }),
-        "reinstate_organisation_member",
       );
     },
 
@@ -234,13 +234,21 @@ export function makeApi(client) {
     //
     // A25: the console always passes role 'member'. Seat Admin is granted later
     // from the Members table, never on the invite path.
-    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }) {
+    //
+    // A28: it also passes a PRODUCT, and never null. The seat is reserved inside the
+    // mint, in the same transaction, before the email is queued -- which is what lets
+    // the invitation email name the licence instead of hedging about whether one was
+    // held. An address the Organisation has no spare seat for is still minted, and its
+    // email is held back rather than sent licence-less; that comes back as the
+    // invited_awaiting_seat outcome on its row.
+    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry, product }) {
       return unwrap(
         await client.rpc("invite_organisation_members_by_email", {
           p_organisation_id: organisationId,
           p_addresses: addresses,
           p_role: role,
           p_expiry: expiry,
+          p_product: product,
         }),
         "invite_organisation_members_by_email",
       );

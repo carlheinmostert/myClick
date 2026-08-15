@@ -25,17 +25,19 @@
 -- lose a row to a join even though the FK makes that unreachable.
 --
 -- ROW SEMANTICS ARE UNCHANGED from 0104. No closed_at filter, no state filter: a
--- closed account still lists and a removed member still lists, because an admin
--- must see who holds a seat in order to take it back and reinstatement is only
--- reachable from that row. A closed account's ADDRESS is absent because
--- close_account erased it; the CASE below is defence in depth for a row closed
--- before 0112 shipped.
+-- closed account still lists, because an admin must see who holds a seat in order
+-- to take it back. A closed account's ADDRESS is absent because close_account
+-- erased it; the CASE below is defence in depth for a row closed before 0112
+-- shipped.
 --
--- A REMOVED MEMBER STILL SHOWS THEIR ADDRESS (ADR-0057 §6). Removal does not
--- erase, so the status stays 'on_record' and the Standing column is what says
--- they are gone. An erased-on-removal row would have read 'none_recorded' —
--- indistinguishable from a member whose address was never held, which was a lie
--- on the one row an admin most needs to read correctly.
+-- SINCE A29 THERE ARE NO REMOVED ROWS TO LIST (ADR-0059). Removal deletes the
+-- membership row, so the absent state filter now describes residue rather than a
+-- reachable state. It is deliberately still absent: filtering here would hide a
+-- vestigial row from the only admin who could tell us it exists. This header used
+-- to explain that a removed member kept showing their address (ADR-0057 §6) so the
+-- row an admin reads to work out who they ejected stayed legible — that reading now
+-- lives on the Organisation audit row, which carries the subject's recorded address
+-- captured at removal.
 --
 -- contact_email_status IS RETURNED FROM THE SERVER rather than inferred in the
 -- browser, because escapeHtml(null) renders "" — a silently blank PII cell, which
@@ -81,7 +83,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_members(uuid) is
-    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed and removed members still list.';
+    'ADR-0055 / ADR-0057 — the admin roster read. Non-admins get an empty result, not an error. Returns the address this Organisation RECORDED (never a live resolution of auth.users), its provenance and its date, plus contact_email_status — on_record / none_recorded / account_closed — so an empty cell explains itself. Row semantics are unchanged from 0104: closed members still list, and no state filter is applied — though since A29 removal DELETES the membership row, so there are no removed rows left to return.';
 
 revoke execute on function public.list_organisation_members(uuid) from public, anon;
 grant execute on function public.list_organisation_members(uuid)  to authenticated;

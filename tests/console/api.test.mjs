@@ -44,7 +44,6 @@ test("a SUCCESSFUL void write resolves, because PostgREST answers void with an e
   const api = makeApi(fakeClient(VOID_SUCCESS));
   await api.setOrganisationMemberLicence("org-1", "acc-1", "photographer");
   await api.removeOrganisationMember("org-1", "acc-1");
-  await api.reinstateOrganisationMember("org-1", "acc-1");
   await api.setOrganisationRole("org-1", "acc-1", "admin");
   await api.revokeOrganisationInvitation("tok-1");
   await api.withdrawOrganisationSeatChangeRequest("req-1");
@@ -260,13 +259,14 @@ test("setOrganisationInvitationLicence is a VOID write, so success must not read
   );
 });
 
-test("inviteOrganisationMembersByEmail names all four parameters the function declares", async () => {
+test("inviteOrganisationMembersByEmail names all five parameters the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
   await makeApi(client).inviteOrganisationMembersByEmail({
     organisationId: "org-1",
     addresses: ["a@x.test", "b@x.test"],
     role: "member",
     expiry: "2026-08-23T00:00:00.000Z",
+    product: "photographer",
   });
   assert.deepEqual(client.calls, [
     {
@@ -276,6 +276,12 @@ test("inviteOrganisationMembersByEmail names all four parameters the function de
         p_addresses: ["a@x.test", "b@x.test"],
         p_role: "member",
         p_expiry: "2026-08-23T00:00:00.000Z",
+        // A28. The seat is reserved by the SAME transaction that mints the row, so
+        // this parameter is what makes the invitation email able to name a licence
+        // instead of hedging about whether one was held. A call that dropped it would
+        // silently go back to minting licence-less invitations, which is the exact
+        // defect A28 exists to close.
+        p_product: "photographer",
       },
     },
   ]);
@@ -337,12 +343,11 @@ test("removeOrganisationMember names p_organisation_id and p_account_id", async 
   ]);
 });
 
-test("reinstateOrganisationMember names p_organisation_id and p_account_id", async () => {
-  const client = fakeClient(VOID_SUCCESS);
-  await makeApi(client).reinstateOrganisationMember("org-1", "acc-2");
-  assert.deepEqual(client.calls, [
-    { name: "reinstate_organisation_member", args: { p_organisation_id: "org-1", p_account_id: "acc-2" } },
-  ]);
+test("there is NO reinstateOrganisationMember binding any more (A29)", () => {
+  // reinstate_organisation_member is a retired always-raise stub server-side. A
+  // binding left in place would be a call whose only possible outcome is a raise,
+  // and it is the shape a later reader restores a control from.
+  assert.equal(makeApi(fakeClient(VOID_SUCCESS)).reinstateOrganisationMember, undefined);
 });
 
 test("setOrganisationRole names p_organisation_id, p_account_id and p_role", async () => {

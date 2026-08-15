@@ -101,12 +101,16 @@ test("insufficient_privilege keeps the server's own words, because they were wri
   // thing that distinguishes them.
   const copy = describeFailure({
     error: err(
-      "assign_licence failed: assign_licence: account 7f2 is not an active member of organisation 3ab; invite or reinstate them first",
+      "assign_licence failed: assign_licence: account 7f2 is not an active member of organisation 3ab; invite them first",
       INSUFFICIENT_PRIVILEGE,
     ),
     action: "assign that seat",
   });
-  assert.match(copy.body, /invite or reinstate them first/);
+  // A29 dropped "or reinstate them" from the server sentence, because there is no
+  // reinstatement any more. This file passes the server's words through verbatim, so
+  // the fixture tracks the server rather than paraphrasing it.
+  assert.match(copy.body, /invite them first/);
+  assert.ok(!/reinstat/i.test(copy.body));
   assert.equal(copy.retry, false);
 });
 

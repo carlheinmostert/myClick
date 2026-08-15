@@ -9,6 +9,14 @@
 //
 // This file is NOT named *.test.mjs, so the glob the suite runs with does not try
 // to execute it.
+//
+// A29 — removed_at IS STILL A COLUMN AND IS ALWAYS NULL. Removal now DELETES the
+// membership row, so member_status can no longer come back 'removed' and removed_at
+// can no longer come back stamped. Both stay in these shapes because
+// list_organisation_member_rows still returns them (the schema keeps them as
+// vestigial rather than paying to drop an enum value used in a dozen predicates), and
+// a fixture that dropped a column the server still sends would stop catching a
+// renderer that reads it.
 
 export const MEMBER = {
   row_kind: "member",
@@ -91,6 +99,35 @@ export const HELD_INVITATION = {
   address: "newteacher@greenfield.test",
   licence_id: "lic-held-1",
   licence_product: "photographer",
+};
+
+// A28 — AN INVITATION THAT WAS MINTED PROMISING A LICENCE AND COULD NOT BE SEATED.
+//
+// The seat is reserved by the same transaction that mints the row now, so an
+// Organisation with fewer spare seats than pasted addresses ends up with rows like
+// this one: the invitation exists, its Members row exists, and NOTHING HAS BEEN
+// EMAILED — the drain claims only 'pending' and this row sits at 'awaiting_seat'
+// until an administrator gives it a seat.
+//
+// licence_product IS NULL AND THAT IS THE POINT. It looks identical to an invitation
+// whose licence was set to None, and the two are completely different situations, so
+// the DIFFERENCE has to come from member_status. A renderer that reads only the
+// product cannot tell them apart, which is exactly the confusion these fixtures exist
+// to catch.
+export const AWAITING_SEAT_INVITATION = {
+  ...INVITATION,
+  invitation_id: "inv-waiting",
+  address: "unseated@greenfield.test",
+  member_status: "awaiting_photographer_seat",
+  licence_id: null,
+  licence_product: null,
+};
+
+export const AWAITING_STREAMING_INVITATION = {
+  ...AWAITING_SEAT_INVITATION,
+  invitation_id: "inv-waiting-stream",
+  address: "unseated2@greenfield.test",
+  member_status: "awaiting_streaming_seat",
 };
 
 // The same invitation after it was cancelled. The server's `held` CTE is gated on

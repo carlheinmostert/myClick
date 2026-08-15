@@ -14,11 +14,25 @@
 -- Loud where the peek is silent: every clause of the peek's liveness predicate
 -- raises here with its own message.
 --
--- REMOVAL IS TERMINAL (founder decision, 2026-07-27). A removed account is
--- refused on ANY token, however fresh — there is no timestamp comparison here
--- and there must never be one. join_click says the same thing in one line: "an
--- admin-removed ('removed') member stays removed (cannot self-rejoin)". The only
--- way back is reinstate_organisation_member, which is a named admin act.
+-- THE 'removed' ARM IS VESTIGIAL SINCE A29 (2026-08-14), AND WHAT REPLACED IT IS
+-- NOT HERE. The 2026-07-27 decision made removal terminal by refusing a removed
+-- account on ANY token, however fresh — the refusal below. Removal now DELETES the
+-- membership row (remove_organisation_member, ADR-0059), so this arm can no longer
+-- fire: there is no membership row left to read a state off. Migration 0128 deleted
+-- the last rows that could reach it.
+--
+-- THE PROTECTION MOVED TO THE OTHER END. What the terminal refusal was for is that a
+-- departed member must not readmit themselves on a link they still hold, with no
+-- admin act. Deleting the row deletes that refusal, so REMOVAL ITSELF now cancels
+-- every live invitation addressed to the address the Organisation had on record for
+-- them, in the same transaction. By the time a departed member presents their link
+-- it is revoked, and the revoked_at guard below is what refuses them. That is a
+-- weaker guarantee than the one it replaces and the copy says so: an invitation to
+-- an address the Organisation never recorded is not matched and still works.
+--
+-- The arm is KEPT rather than deleted because the enum still carries 'removed' and a
+-- branch reading state must handle every value it can hold. It is not a load-bearing
+-- guard any more.
 --
 -- An earlier draft compared this invitation's created_at against the membership's
 -- removed_at so that a POST-removal invitation could reinstate. It was deleted,
@@ -135,8 +149,10 @@ begin
     end if;
 
     -- Membership state FIRST, before every liveness guard. See the guard-order
-    -- note above: this is what makes the no-op and the terminal refusal both
-    -- independent of whether the token happens to still be live.
+    -- note above: this is what makes the no-op independent of whether the token
+    -- happens to still be live. (The 'removed' refusal below is vestigial since
+    -- A29 — removal deletes the row — but it keeps its position rather than being
+    -- moved, because a branch reading state must sit where the state is read.)
     select m.state into v_prior_state
       from public.organisation_membership m
      where m.organisation_id = v_invitation.organisation_id
@@ -147,7 +163,7 @@ begin
     end if;
 
     if v_prior_state = 'removed' then
-        raise exception 'accept_organisation_invitation: this account was removed from % and cannot rejoin on any invitation; an admin must reinstate it',
+        raise exception 'accept_organisation_invitation: this account carries an old removal marker for % and cannot join on any invitation; ask an admin to invite you again',
             v_invitation.organisation_id
             using errcode = 'insufficient_privilege';
     end if;
@@ -222,7 +238,10 @@ begin
     -- THE BIND. Reached only when there is no membership row at all: 'active'
     -- returned above and 'removed' raised above, and those are the only two enum
     -- values. So this is always a fresh join taking the offered role, and an
-    -- existing member's role can never be rewritten by presenting a token.
+    -- existing member's role can never be rewritten by presenting a token. Since
+    -- A29 a previously removed person reaches here too — their row was deleted, so
+    -- they arrive with no state at all and join as a fresh member, which is exactly
+    -- what re-inviting them is supposed to mean.
     -- DO NOTHING rather than DO UPDATE, because there is no state left to
     -- reconcile; it exists only to absorb a concurrent duplicate accept, which
     -- must not count a second redemption. With DO NOTHING the RETURNING clause
@@ -389,7 +408,7 @@ end;
 $$;
 
 comment on function public.accept_organisation_invitation(text) is
-    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. REMOVAL IS TERMINAL: a removed account is refused on any token, however fresh, and only reinstate_organisation_member can bring it back. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
+    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. THE ''removed'' REFUSAL IS VESTIGIAL SINCE A29: removal deletes the membership row (ADR-0059), so a previously removed person arrives with no state and joins as a fresh member — what stops a DEPARTED member letting themselves back in is that removal now cancels every live invitation addressed to the address the Organisation held for them, so their link is revoked before they present it. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
 
 revoke execute on function public.accept_organisation_invitation(text) from public, anon;
 grant execute on function public.accept_organisation_invitation(text)  to authenticated;

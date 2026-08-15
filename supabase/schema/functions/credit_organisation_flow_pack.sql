@@ -125,6 +125,10 @@ as $$
 declare
     v_period    date := date_trunc('month', now())::date;
     v_remainder numeric;
+    -- What the pack HELD once this credit settled, read back off the row rather
+    -- than re-derived from v_remainder + p_gb, so the audited figure cannot drift
+    -- from what the upsert actually wrote.
+    v_balance   numeric;
 begin
     if p_gb is null or p_gb <= 0 then
         raise exception 'credit_organisation_flow_pack: gb must be > 0';
@@ -155,7 +159,8 @@ begin
                   charged_from = excluded.charged_from,
                   expires_at   = excluded.expires_at,
                   credited_at  = now(),
-                  updated_at   = now();
+                  updated_at   = now()
+    returning balance_gb into v_balance;
 
     -- Lift every attributed photographer back out of pause that the new headroom
     -- covers. No row is minted first: see the header — exhaustion now lives on each
@@ -163,14 +168,87 @@ begin
     -- month has no row, no consumption and nothing to clear.
     perform public._organisation_flow_reconcile_exhaustion(p_organisation_id, v_period);
 
+    -- -----------------------------------------------------------------------
+    -- TWO LOGS, AND ONLY ONE OF THEM HAS EVER BEEN READABLE.
+    --
+    -- The _audit_append call below passes click_id = NULL, because a Flow pack
+    -- belongs to an ORGANISATION and there is no Click it happened in. The sole
+    -- reader of audit_log is fetch_audit_log, which filters
+    -- `where a.click_id = p_click_id` under a Click-admin gate — and NULL is
+    -- never equal to anything, so every organisation.flow_pack_credited row ever
+    -- written has been unreachable by every client. Not withheld: unreachable.
+    -- It was the one monetary event missing from the twelve actions that reach
+    -- an Organisation admin through list_organisation_audit_log.
+    --
+    -- The general row is KEPT rather than moved. It is the operator-side record,
+    -- readable with the service role, and pairing the two logs is what every
+    -- other organisation event already does — remove_organisation_member,
+    -- revoke_organisation_invitation, reinstate_organisation_member,
+    -- set_organisation_role, withdraw/settle_organisation_seat_change_request
+    -- all append to BOTH with the same action string. Dropping it here would
+    -- make this one event the exception for no reason.
+    -- -----------------------------------------------------------------------
     perform public._audit_append(
         null, 'organisation.flow_pack_credited', 'organisation', p_organisation_id,
         jsonb_build_object('gb', p_gb, 'expires_at', p_expires_at)
+    );
+
+    -- -----------------------------------------------------------------------
+    -- THE ORGANISATION-VISIBLE ROW, AND WHY IT CARRIES EXACTLY THESE THREE FACTS.
+    --
+    -- organisation_flow_pack is ONE ROW PER ORGANISATION and every credit
+    -- overwrites expires_at, so the pack row itself cannot answer "what did we
+    -- buy, and when". This log is the only place that history can live — which
+    -- is what the Licences page design's top-up history table (§4.3) is built
+    -- on, and its §9 names this exact gap as the reason the section had no home.
+    --
+    --   gb          what was bought. The design's Size column, and the input the
+    --               Paid column is computed from.
+    --   expires_at  the runway THIS credit set. The design's "Runway ran to"
+    --               column, and the reason the history is worth keeping at all,
+    --               since the next credit replaces it on the pack row.
+    --   balance_gb  what the pack held once this credit settled. It answers the
+    --               question §4.4 warns the copy has to answer first: a school
+    --               that tops up against a month it has already over-drawn sees
+    --               the gauge move by less than the receipt, and this is the
+    --               number that explains it rather than leaving it as a
+    --               short-change.
+    --
+    -- PRICE IS NOT STORED, AND MUST NOT BE. Pack pricing is flat and strictly
+    -- proportional at R0.50/GB with no volume discount (ADR-0042 §2.6), so the
+    -- design's Paid column is exactly gb x 0.50 and storing it would be a second
+    -- copy of a number already present. That is NOT the same as the quoted ORDER
+    -- price in the design's §5, which must be stored precisely because a
+    -- negotiated discount makes it non-derivable.
+    --
+    -- INVOICE IS NULL, AND STAYS NULL ON THIS ROW. _organisation_audit_append
+    -- takes invoice_number at INSERT and there is deliberately no updater — the
+    -- log is append-only. There is no payment rail in this slice, so no invoice
+    -- exists at credit time; when one does, it arrives on a LATER row rather
+    -- than being back-filled onto this one.
+    --
+    -- NO PERSON APPEARS IN detail, so the helper's no-invitee-emails rule
+    -- (ADR-0057) has nothing to bite on here. A pack credit is a quantity, a
+    -- date and a balance; none of it is erasable.
+    --
+    -- A NULL ACTOR IS CORRECT HERE, NOT MISSING. The helper stamps
+    -- actor_id = auth.uid(). This function is granted to nobody and is reachable
+    -- only with the service role, which has no auth.uid(), so an operator credit
+    -- lands with a null actor. organisation_audit_log.actor_id is nullable,
+    -- list_organisation_audit_log does not filter on it, and the console falls
+    -- through to "Unknown" rather than a blank or a crash. What that cell OUGHT
+    -- to say for a myClick operator is a console question, not a schema one.
+    -- -----------------------------------------------------------------------
+    perform public._organisation_audit_append(
+        p_organisation_id,
+        'organisation.flow_pack_credited',
+        jsonb_build_object('gb', p_gb, 'expires_at', p_expires_at, 'balance_gb', v_balance),
+        null
     );
 end;
 $$;
 
 comment on function public.credit_organisation_flow_pack(uuid, numeric, timestamptz) is
-    'ADR-0042 / ADR-0055 — operator credits a prepaid Flow Expansion Pack to an organisation. The only writer of organisation_flow_pack, which is one row per ORGANISATION and not per period, so the twelve-month runway survives every calendar-month boundary. Every credit settles: the new balance is what was STILL LIVE on the old pack plus what was just bought, and charged_from re-anchors to the current period, so a lapsed balance is never resurrected and over-draw from a period that CLOSED before the credit is never charged against the new purchase. The credit''s own period is deliberately outside that settlement: a top-up settles what the current month has already over-spent before it adds headroom. Replaces the runway; lifts a paused pool back out of pause. Granted to nobody; service role only.';
+    'ADR-0042 / ADR-0055 — operator credits a prepaid Flow Expansion Pack to an organisation. The only writer of organisation_flow_pack, which is one row per ORGANISATION and not per period, so the twelve-month runway survives every calendar-month boundary. Every credit settles: the new balance is what was STILL LIVE on the old pack plus what was just bought, and charged_from re-anchors to the current period, so a lapsed balance is never resurrected and over-draw from a period that CLOSED before the credit is never charged against the new purchase. The credit''s own period is deliberately outside that settlement: a top-up settles what the current month has already over-spent before it adds headroom. Replaces the runway; lifts a paused pool back out of pause. Audited to BOTH logs under organisation.flow_pack_credited: the operator-side audit_log row it always wrote (click_id null, so no client can reach it), and an organisation_audit_log row carrying gb, expires_at and the settled balance_gb, which is what makes the credit visible to a Seat-Admin and is the only history the Licences page top-up table can be built from, since the pack row keeps one expiry and every credit overwrites it. Price is deliberately absent: pack pricing is flat R0.50/GB (ADR-0042 section 2.6), so Paid is exactly gb x 0.50. Granted to nobody; service role only, which is why an operator credit carries a null actor.';
 
 revoke all on function public.credit_organisation_flow_pack(uuid, numeric, timestamptz) from public, anon, authenticated;

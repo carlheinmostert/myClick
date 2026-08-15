@@ -71,8 +71,32 @@
      wrap is wide enough to hold one. The three screens that are read rather than
      worked in stay narrow and centred: a sign-in form stretched across a 1040px
      column is unreadable, and it was the only width this page needed before the
-     Members table absorbed the seat list. */
-  .wrap { max-width: 1040px; margin: 0 auto; padding: 56px 24px 96px; }
+     Members table absorbed the seat list.
+
+     1040 WAS NOT ENOUGH FOR SIX COLUMNS AND AN UNTRUNCATED ADDRESS (A32). At 1040
+     with 24px each side the table had 992px, and realistic content needs about
+     1055px -- which does not break the page, it hides the Change column behind
+     #members-region's own sideways scroll, which is the exact failure that rule was
+     written to avoid. Both halves of the fix are needed and neither is enough
+     alone: the status vocabulary got shorter, and the page got wider.
+
+     THERE IS NO BREAKPOINT, AND THE ONE THAT WAS HERE COST 48px OF TABLE AND A
+     SCROLLBAR. It read `@media (min-width: 1200px) { max-width: min(1280px, 100% -
+     48px) }`, to keep a bezel margin on a 1280 laptop. The content box was therefore
+     viewport-48 below 1200 and viewport-96 above it: measured, 1151px at a 1199
+     viewport with the table quiet, and 1104px at 1200 with 26px hidden behind a
+     sideways scrollbar. WIDENING THE WINDOW BY ONE PIXEL INTRODUCED THE SCROLL THIS
+     RULE EXISTS TO REMOVE, and any hard breakpoint does it -- the step is the whole
+     margin, wherever the breakpoint is put.
+
+     So the margin at 1280 is the 24px of padding below, and nothing else. That is
+     less air than the min() gave and it is what pays for the Status column: the
+     fault words a photographer's Flow state puts there (over Flow, paused) take the
+     worst realistic row from a natural 1130px to 1211px, which fits in the 1232px
+     this leaves and does not fit in the 1184px the min() left. Measured on
+     tests/console/preview/members-table.html at a 1280 viewport, worst row a paused
+     photographer holding a hidden second seat: natural table 1211, region 1232. */
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 56px 24px 96px; }
   #screen-signin, #screen-join, #screen-picker { max-width: 620px; margin: 0 auto; }
   [hidden] { display: none !important; }
 
@@ -145,20 +169,41 @@
 
   /* An address is data an administrator reads, not an opaque handle: normal face,
      normal size. td.id stays monospace-muted for the id it still is.
-     NO dashed or dotted underline anywhere here -- in this project that affordance
-     means "tap to edit inline" and would promise an editor that does not exist. */
-  /* overflow-wrap rather than word-break: an address is kept whole while there is
-     room for it and only broken when there is not. word-break: break-all splits
-     every address mid-word whatever the column width, which turns a readable
-     table into a wall of fragments. The id below keeps break-all, because a UUID
-     has no natural break point to prefer. */
-  td.email { color: var(--fg); overflow-wrap: anywhere; }
-  td .sub { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+     NO underline of any broken kind anywhere here -- in this project that
+     affordance means "tap to edit inline" and would promise an editor that does
+     not exist. */
+  /* ONE LINE, WHOLE, NEVER SHORTENED (A32). This used to be overflow-wrap:anywhere,
+     which kept the address whole while there was room and broke it when there was
+     not -- a second line, which is the one thing this table no longer has. There
+     are no display names in this console, so the address IS the person and
+     "marketing.departmen..." collides with "marketing.director...": the room was
+     found in the other five columns instead. An address long enough to push the
+     table past the page still scrolls #members-region rather than wrapping, which
+     is the honest failure for a pathological value. */
+  td.email, td.you, td.id { white-space: nowrap; }
+  td.email { color: var(--fg); }
 
   /* A TABLE TOO WIDE FOR THE WINDOW SCROLLS ITSELF. The page body must never
      scroll sideways: the Members table went from four columns to six, and without
      this the whole page slides and the Role and Change columns leave the screen
-     with nothing to say they are there. */
+     with nothing to say they are there.
+
+     A32 MADE THIS THE LAST RESORT RATHER THAN THE EVERYDAY CASE. It stays -- a
+     phone, or one pathological address, still needs it -- but at a desk the six
+     columns now fit. Re-measured 2026-08-14 on tests/console/preview/members-table.html
+     at a 1280 viewport, after the Flow fault words joined the Status column: 1211px
+     of content in a 1232px region on the worst row the bench can draw (a paused
+     photographer holding a hidden second seat, beside the longest address on the
+     table), with the scrollbar quiet. The figure this said before -- 1099 in 1184 --
+     was taken before either the words or the page width moved.
+
+     ONE STATE STILL SCROLLS, and it is the degraded one: when the seat-totals read
+     FAILS, every row picks up "- seats unknown" as well, and the same bench measures
+     1328 against the 1232. It was already 1248 there before the Flow words existed,
+     so the scroll is not new -- but it is deeper. It is left alone deliberately: the
+     alternative is dropping a fault word from a row that has two faults, and a hint
+     may never be the only notice that something is wrong. A console whose licence
+     column has stopped working is a console already telling you so. */
   #members-region, #audit-region { overflow-x: auto; }
   #members-region table { min-width: 720px; }
 
@@ -180,35 +225,194 @@
      write is explained in words on a tinted notice, exactly like every other
      message in this console. */
 
-  select {
-    font: inherit; font-size: 13px; padding: 6px 9px;
-    background: transparent; color: var(--fg);
-    border: 1px solid var(--line); border-radius: 7px; max-width: 170px;
+  /* ---- The licence toggles (A35) -----------------------------------------
+     TWO buttons, not three radios. Streaming and Photographer; neither pressed is
+     no licence, and there is no None button to make it one. A radio group cannot
+     be un-chosen, and "press the one you hold to hand it back" is exactly that --
+     so aria-pressed carries the state and the arrow keys carry nothing.
+
+     THE HELD STATE IS FILLED, NOT BLUE. The licence somebody holds is data, and
+     blue on this console means "this is the thing you press" -- a blue mark on
+     every row would make eleven settled facts look like eleven pending actions.
+     Hover is where the accent belongs, because hover IS the offer to press. */
+  .licence { display: inline-flex; gap: 4px; }
+  .licence button {
+    width: 34px; height: 30px; display: flex; align-items: center; justify-content: center;
+    padding: 0; font: inherit; cursor: pointer;
+    background: transparent; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 8px;
   }
-  select:focus { outline: none; border-color: var(--accent-text); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-text) 26%, transparent); }
-  /* One width down the licence column, and wide enough for its longest word.
-     Sized to its own content, "Streaming" and "Photographer" render as two
-     different-width controls in the same column; sized to the column, the widest
-     option clips to "Photograp-" the moment the table is squeezed. A min-width is
-     what makes the column reserve the room instead. */
-  select.licence { min-width: 152px; max-width: 190px; }
+  .licence button[aria-pressed="true"] {
+    background: var(--fill); color: var(--bg); border-color: var(--fill);
+  }
+  .licence button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .licence button:hover { border-color: var(--accent-text); color: var(--accent-text); }
+  .licence button[aria-pressed="true"]:hover { color: var(--bg); }
+  /* AN OPTION WITH NO SEAT BEHIND IT IS aria-disabled, NOT `disabled`, and that is
+     deliberate: a disabled button is not focusable, so its reason would be
+     unreachable by keyboard -- an administrator would Tab straight past a control
+     that did nothing and never be told why. It stays in the tab order, announces
+     the state through ARIA, carries the reason in its own accessible name, and
+     main.js flashes the same sentence into the cell's transient on press. The fade
+     is for the eye and is not the notice. */
+  .licence button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+  .licence button[aria-disabled="true"]:hover { border-color: var(--line); color: var(--muted); }
+  /* THE RAIN IS CLIPPED BY ITS OWN BOX. streamGlyph emits all twelve cells of each
+     column, including the ones above the canvas at t = 0, because a column with only
+     its visible cells has nothing to bring down from above once it moves. Browsers
+     apply overflow:hidden to an outermost <svg> already; it is written down because
+     the drawing now DEPENDS on it rather than merely tolerating it. */
+  .licence .glyph { overflow: hidden; }
+
+  /* The licence cell: the control, its hint, the Flow strip under it, and the
+     transient. The strip's height is RESERVED on every row -- including the rows
+     with no bar at all -- so a table of eleven people is eleven identical heights
+     rather than two heights depending on who holds a photographer seat. */
+  /* A FIXED HEIGHT, ON EVERY ROW. 30 for the control, 4, then 14 for the strip --
+     and a row that has no control at all (a dead invitation, whose Licence cell is
+     the word None) takes the same 48, so the table does not step up and down as an
+     administrator scans it. nowrap for the same reason: the hint mark beside the
+     panel is 6px from wrapping under it, and a wrapped mark is a second line. */
+  .lic-cell {
+    position: relative; display: inline-block;
+    height: 48px; white-space: nowrap;
+    /* TOP, NOT BASELINE, and it is worth ten pixels. An inline-block takes its
+       baseline from its LAST line box, which here is the Flow strip -- so a
+       photographer's row aligned on the figure beside the bar and the browser added
+       a descender's worth of leading beneath it. Measured: 85px rows among 75px
+       rows, on exactly the rows that hold a photographer seat. */
+    vertical-align: top;
+  }
+  .flowstrip {
+    display: flex; align-items: center; gap: 6px;
+    height: 14px; margin-top: 4px; max-width: 150px;
+  }
+  .flowfigure {
+    font-size: 11px; color: var(--muted);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  /* Said only when it is needed, and then it goes away. Positioned OUT of the
+     table's flow: a row that has something to say must not be a row that changes
+     height.
+
+     ANCHORED RIGHT, NOT LEFT, so it cannot be the thing that puts a scrollbar under
+     the table. It keeps its fade -- which display:none would cost it, and the fade
+     is the whole point of a transient -- so the box is there even when nothing is
+     showing, and a 260px box anchored LEFT on a right-hand column hangs off the end
+     of the table and is counted in its scroll width. Growing leftwards, it cannot. */
+  .transient {
+    position: absolute; right: 0; top: 100%; z-index: 4;
+    width: max-content; max-width: 240px; text-align: right;
+    font-size: 12px; color: var(--muted); white-space: normal;
+    opacity: 0; transition: opacity 0.15s; pointer-events: none;
+  }
+  .transient.show { opacity: 1; }
 
   .btn.small { margin-top: 0; padding: 6px 12px; font-size: 13px; }
   .muted { color: var(--muted); font-size: 13px; }
 
-  /* The action column wraps rather than forcing the table wide: an assignee
-     menu and a button beside it are two controls, not a layout emergency. The
-     cell stays a real table-cell -- turning it into a flex container takes it out
-     of the table layout algorithm and the column stops agreeing with its own
-     header -- so the wrapping is done by ordinary inline flow. */
+  /* ---- The hint ----------------------------------------------------------
+     Every explanation this table used to print under an address lives in one of
+     these. Hover OR tap: main.js toggles aria-expanded, so a phone is not locked
+     out of the explanations.
+
+     IT IS NOT CALLED .hint. That name is already taken, six rules up, by the muted
+     paragraph under the sign-in form -- and quietly restyling the sign-in screen is
+     not something this table is entitled to do. */
+  .tip { position: relative; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .tip-mark {
+    width: 17px; height: 17px; padding: 0; border-radius: 50%;
+    border: 1px solid var(--accent); background: transparent; color: var(--accent-text);
+    font: 500 11px/15px inherit; cursor: pointer;
+  }
+  .tip-mark:hover { background: var(--accent); color: var(--on-accent); }
+  .tip-mark:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  /* DISPLAY, NOT VISIBILITY, AND THAT IS LOAD-BEARING. A hidden-but-laid-out
+     popover is 260px of absolutely positioned box hanging off the right-hand
+     columns, and every one of them counts towards #members-region's scrollWidth --
+     which put a sideways scrollbar under a table that fits, on a page whose whole
+     objective is not having one. Measured: 1280 of scroll width inside a 1184
+     region, with every hint shut. display:none takes them out of the box the
+     scrollbar is computed from. */
+  .tip-body {
+    display: none;
+    position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 8px);
+    width: 260px; padding: 10px 12px; border-radius: 9px;
+    background: var(--fg); color: var(--bg); font-size: 13px; line-height: 1.45;
+    z-index: 6; text-align: left; font-weight: 400; letter-spacing: 0;
+    white-space: normal; pointer-events: none;
+  }
+  .tip:hover > .tip-body, .tip-mark[aria-expanded="true"] + .tip-body { display: block; }
+  /* THE FIRST ROW OPENS DOWNWARDS, or its hint is not readable anywhere.
+     #members-region carries overflow-x: auto, and per CSS an auto on one axis forces
+     the other to auto as well -- so the region clips vertically too, and there is
+     only the header's height of room above row 0. Measured on the shipped page: a
+     58px popover on the first invitation row with 23px of it cut off, losing the
+     whole of its first line. The inline copy beside it is ellipsis-clipped by
+     design, so on that one row the text was unreachable in BOTH places. Rows 1 and
+     below have the row above to open into and are unaffected. */
+  #members-region tbody tr:first-child .tip-body,
+  #audit-region tbody tr:first-child .tip-body {
+    bottom: auto; top: calc(100% + 8px);
+  }
+  /* The Change column sits against the region's right edge, where a centred popover
+     hangs past it into the same clip. Anchored to the mark instead, it grows
+     leftwards over the table. The copy-invite hint holds the invitation URL, which
+     is the out-of-band recovery path -- not a box worth losing characters off. */
+  td.actions .tip-body { left: auto; right: 0; transform: none; }
+  .tip-line { display: block; }
+  .tip-line + .tip-line { margin-top: 7px; }
+  .tip-line.link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }
+  /* A glyph button's own words. It reveals on hover and on keyboard focus and NOT
+     on tap, because a tap on this control performs the act -- which is why both
+     destructive ones stop for a confirmation that names the act in sentences. */
+  .tip-act { margin-left: 0; }
+  .tip-act:focus-within > .tip-body { display: block; }
+  .iconbtn {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 30px; padding: 0; cursor: pointer;
+    background: transparent; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 8px;
+  }
+  .iconbtn:hover { border-color: var(--accent-text); color: var(--accent-text); }
+  .iconbtn:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+  .iconbtn:disabled { opacity: 0.5; cursor: default; }
+
+  /* THE ACTION COLUMN NO LONGER WRAPS, BECAUSE IT NO LONGER NEEDS TO. It used to
+     hold up to three word-labelled buttons -- "Re-send invite", "Cancel", "Make a
+     Seat Admin" -- and wrapping them was how the column stayed narrow enough to
+     fit; wrapping is now the one thing it may not do, and three 32px glyphs are
+     96px, which fits without help. The cell stays a real table-cell: turning it
+     into a flex container takes it out of the table layout algorithm and the
+     column stops agreeing with its own header. */
   /* Dates and counts are short and must not be broken across lines: a joined
      date reading "2026-07-" on one line and "01" on the next is unreadable at a
      glance, which is the only way this column is ever read. Account ids and
      tokens still wrap, because they are long and there is nowhere else for them
      to go. */
   td.when { white-space: nowrap; }
-  td.actions { padding-top: 9px; padding-bottom: 9px; text-align: left; }
-  td.actions > * { margin: 0 8px 6px 0; vertical-align: middle; }
+  /* The state word and its fault words are one short phrase and must not break
+     across lines: "Invited - seat" on one line and "stuck" on the next is
+     unreadable at the only speed this column is ever read at. */
+  td.status { white-space: nowrap; }
+  /* "Seat Admin" is two words and one fact. Left to wrap it becomes two lines on
+     every admin's row, which is the whole objective lost to the narrowest column
+     on the table. */
+  td.role-cell { white-space: nowrap; }
+  /* ONE LINE, CLIPPED, WITH THE WHOLE OF IT IN THE HINT. The notes are joined in
+     the order they were created, so the first one is what there is room for; a
+     reader who wants the rest presses the mark beside it. Ellipsis needs a bounded
+     box under table-layout: auto, which is what the max-width is for -- and the
+     cell itself must not wrap either, or the clipped line and the mark beside it
+     become two lines the moment they are 6px wider than the column. */
+  td.comment { white-space: nowrap; }
+  td.comment .line {
+    display: inline-block; max-width: 200px; vertical-align: middle;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--muted); font-size: 13px;
+  }
+  td.actions { padding-top: 9px; padding-bottom: 9px; text-align: left; white-space: nowrap; }
+  td.actions > * { margin: 0 6px 0 0; vertical-align: middle; }
   th:last-child { text-align: left; }
 
   /* A write failure reports where the write happened, so it needs air beneath it
@@ -377,9 +581,11 @@
      it. Monochrome: the bundle is the solid fill and the pack draw is the same
      fill at 45%, so the two stretches are one material at two weights rather
      than two colours carrying two meanings. */
-  td.flow { min-width: 200px; }
+  /* A30: it lives UNDER the licence control in the Licence cell now. "Their Flow"
+     as a column of its own is gone, and so is the width it reserved. At 6px it is
+     not a line of text; the figure beside it is what makes the shape readable. */
   .flowbar {
-    position: relative; height: 6px; max-width: 210px; margin: 3px 0 6px;
+    position: relative; flex: 1 1 auto; height: 6px; min-width: 60px;
     border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
   }
   .flowbar .own, .flowbar .pack { position: absolute; top: 0; bottom: 0; }
@@ -399,8 +605,16 @@
   .outcomes .word { color: var(--fg); }
   .outcomes .why { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
 
-  /* A link an administrator copies and sends themselves, because there is no
-     email rail yet and the console does not pretend there is one. */
+  /* A link an administrator can copy and send themselves when the email we send
+     does not arrive. IT IS NOT INSTEAD OF THE EMAIL: the invite panel says "We
+     email each address a link", and it does -- this is the out-of-band recovery
+     path, which deliverability to some mail hosts makes a real one.
+
+     ONLY IN THE INVITE MODAL'S OUTCOME REPORT. The Members table used to carry
+     this block on every invitation row, where one URL wrapped to four or six
+     monospace lines and was the single largest cause of row height; there the link
+     is a copy button in the Change column with the URL in its hint. Here it stays
+     text, because that report is a list of results read once, and there is room. */
   .joinlink {
     display: block; margin-top: 5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
@@ -423,5 +637,9 @@
   dialog.confirm p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
   dialog.confirm label { margin-top: 14px; }
   dialog.confirm textarea { margin-top: 0; }
+  /* The invite modal's licence picker carries its own spare count in the option
+     text ("Photographer - 12 spare"), which is longer than anything the members
+     column ever renders, so it is not held to that column's width. */
+  dialog.confirm select { max-width: 100%; min-width: 240px; }
   .confirm-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
   .confirm-buttons .btn { margin-top: 0; }

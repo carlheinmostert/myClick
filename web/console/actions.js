@@ -332,7 +332,12 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
     // would lose for good, and it carries the link for every address that was
     // actually invited.
     // A25: role is always member. The invite modal has no join-as picker.
-    async createInvitations({ organisationId, addresses, expiry }) {
+    //
+    // A28: it DOES carry a licence, and the seat is reserved by the same transaction
+    // that mints the row -- so by the time this resolves, either a seat is held and
+    // the email is queued, or no seat was found and the email is deliberately not.
+    // There is nothing to wait for in between and nothing here retries.
+    async createInvitations({ organisationId, addresses, product, expiry }) {
       const result = await perform({
         call: () =>
           api.inviteOrganisationMembersByEmail({
@@ -340,6 +345,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
             addresses,
             role: "member",
             expiry,
+            product,
           }),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
@@ -347,6 +353,12 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
       if (!result.ok) return result;
 
       const outcomes = result.value ?? [];
+      // ONLY THE ROWS WHOSE EMAIL WAS ACTUALLY QUEUED. An invited_awaiting_seat row is
+      // minted and held UNSENT on purpose, so its email_state is 'awaiting_seat' and
+      // will never reach 'sent' or 'failed' -- waiting on it would spend the whole
+      // poll budget and then report "the invitation email has not left yet" about a
+      // batch that behaved exactly as designed. The modal already says which addresses
+      // are waiting and why.
       const invitedIds = outcomes
         .filter((row) => row?.outcome === "invited" && row.invitation_id)
         .map((row) => row.invitation_id);
@@ -474,33 +486,43 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
 
     // ---- Members ---------------------------------------------------------
 
-    // Terminal, and it cascades. The seat count is named because an administrator
+    // A DELETE, and it cascades. The seat count is named because an administrator
     // removing one person can be lapsing several parents without being told.
-    async removeMember({ organisationId, organisationName, accountId, memberLabel, seatsHeld }) {
+    //
+    // THE COPY SAYS WHAT THE RECORD DOES, because A29 changed it. This used to
+    // promise "only a reinstatement by an admin brings them back", which was true of
+    // a soft flag and is false now: the row is deleted, there is no Reinstate
+    // control, and re-inviting them is the whole of the way back.
+    //
+    // IT ALSO SAYS WHAT THE INVITATION CANCELLATION CANNOT COVER. Removal cancels
+    // live invitations addressed to the address on record, which is what stops a
+    // departed member walking back in on a link they already hold. It cannot do that
+    // for somebody whose address we never recorded, and the dialog says so rather
+    // than implying the guarantee is total. addressOnRecord is false ONLY when the
+    // row positively says there is none; a row we could not read leaves it undefined
+    // and the sentence is left off, because a reassurance reached by guessing is the
+    // failure this console keeps refusing.
+    async removeMember({
+      organisationId,
+      organisationName,
+      accountId,
+      memberLabel,
+      seatsHeld,
+      addressOnRecord,
+    }) {
+      const gap =
+        addressOnRecord === false
+          ? " We hold no address for them, so we cannot find and cancel an invitation they may still be holding."
+          : "";
       return perform({
         confirmWith: {
           title: `Remove ${memberLabel} from ${organisationName}?`,
-          body: `${seatSentence(seatsHeld)} Removal is final: they cannot rejoin on any invitation, however fresh, and only a reinstatement by an admin brings them back. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
+          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "remove that person",
-      });
-    },
-
-    // Reinstatement is narrower than it sounds, and saying so here is cheaper
-    // than an administrator discovering it from an empty licence column.
-    async reinstateMember({ organisationId, accountId, memberLabel }) {
-      return perform({
-        confirmWith: {
-          title: `Reinstate ${memberLabel}?`,
-          body: "They come back as a member, not an admin, whatever they were before. They do NOT get their seats back -- removal returned those to the Organisation and this does not hand them out again. Set their licence afterwards if they need one.",
-          confirmLabel: "Reinstate them",
-        },
-        call: () => api.reinstateOrganisationMember(organisationId, accountId),
-        regions: [REGION.MEMBERS, REGION.HEADER],
-        action: "reinstate that person",
       });
     },
 
@@ -553,10 +575,16 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
 //
 // The verb is deliberately "returns to the Organisation" and never "they lose": a
 // held seat has switched nothing on for the invitee, so there is nothing of theirs
-// to end. The Cancel button only renders on a LIVE invitation (member_status
-// "awaiting_email_verification"), which is also the only state whose licence_product
-// the server's `held` CTE populates -- so on every press that can actually reach
-// here, this product is the seat really out of the pool.
+// to end. The Cancel button only renders on a LIVE invitation, and liveness is the
+// SET isLiveInvitationStatus knows -- since A28 that is awaiting_email_verification
+// plus the three awaiting-a-seat words, not one word.
+//
+// That widening does not reach this function's reassuring branch, and the reason is
+// worth writing down. An awaiting-a-seat row is BY DEFINITION one whose seat could
+// not be reserved, so its licence_product is null and the server's `held` CTE has
+// nothing to populate -- it lands on the null branch above, which says no seat is
+// being held, which is exactly true. So on every press that can actually reach here
+// with a product, that product is the seat really out of the pool.
 function heldSeatSentence(heldProduct) {
   if (heldProduct === undefined) {
     return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";
