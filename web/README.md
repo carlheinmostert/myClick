@@ -101,9 +101,10 @@ bundle ids here must match `PRODUCT_BUNDLE_IDENTIFIER` (`camera.myclick.ios`) an
 
 `org-invite/index.html` is served at `/org-invite`. Email invitations link here (not
 Click `/join`, not `console?invite=`). The page peeks the invitation (anon-granted),
-offers a custom-scheme open for an installed app, Accept when a browser session
-already exists, and a console link for existing passkey accounts. No one-tap sign-in
-credential is emailed (register decision 4).
+offers a custom-scheme open for an installed app — **two of them since 2026-08-15, one
+per build flavour**, see below — Accept when a browser session already exists, and a
+console link for existing passkey accounts. No one-tap sign-in credential is emailed
+(register decision 4).
 
 **There is deliberately NO install button here** (founder decision, 2026-08-14). It
 pointed at a `PLACEHOLDER` TestFlight URL that had never worked, and the honest fix was
