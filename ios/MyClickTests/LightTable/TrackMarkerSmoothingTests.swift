@@ -524,4 +524,53 @@ final class TrackMarkerSmoothingTests: XCTestCase {
                           "bottom-of-dial must visibly out-calm top-of-dial at device-measured shimmer — " +
                           "if this fails, a speed channel is back and the dial is decorative again")
     }
+
+    // MARK: - the marker instrument's per-track section (G6)
+
+    #if MYCLICK_DEVELOPER
+    /// G6 — the MKSW section: per-track box width beside per-track step, so the aggregate rawStep can be
+    /// read in FACE WIDTHS per track. The diag state is deliberately private and its flush is wall-clock
+    /// gated at 2 seconds, so this test takes the only honest seam there is: it drives a real smoother
+    /// across that gate and reads the file the instrument writes — the same artefact the device recipe
+    /// retrieves. The 2-second sleep is the price of not adding an injectable clock to a diag-only path.
+    func test_markerDiag_writesPerTrackWidthSection() throws {
+        let dir = try XCTUnwrap(
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let url = dir.appendingPathComponent("marker-diag.txt")
+        try? FileManager.default.removeItem(at: url)
+
+        let smoother = TrackMarkerSmoother()
+        let mover = UUID()      // 40pt wide, stepping 1px per tick
+        let still = UUID()      // 80pt wide, not moving at all
+        for i in 0..<5 {
+            _ = smoother.smoothed(
+                [face(mover, CGRect(x: 100 + CGFloat(i), y: 100, width: 40, height: 40)),
+                 face(still, CGRect(x: 500, y: 500, width: 80, height: 80))],
+                seconds: Double(i) * step)
+        }
+        Thread.sleep(forTimeInterval: 2.05)   // cross the flush gate
+        _ = smoother.smoothed(
+            [face(mover, CGRect(x: 105, y: 100, width: 40, height: 40)),
+             face(still, CGRect(x: 500, y: 500, width: 80, height: 80))],
+            seconds: 5 * step)
+
+        let text = try XCTUnwrap(try? String(contentsOf: url, encoding: .utf8),
+                                 "the instrument flushed nothing — the diag file was never written")
+        let mksw = try XCTUnwrap(text.split(separator: "\n").last { $0.hasPrefix("MKSW[inst=") },
+                                 "no MKSW section follows the MKS line")
+        XCTAssertTrue(mksw.contains("shown=2/2"), "both tracks were sampled, both must print: \(mksw)")
+        XCTAssertTrue(mksw.contains(String(mover.uuidString.prefix(4))),
+                      "the mover's id4 is missing from \(mksw)")
+        XCTAssertTrue(mksw.contains(String(still.uuidString.prefix(4))),
+                      "the still track's id4 is missing from \(mksw)")
+        // The width statistics are the point of G6: each track's own box width, not a shared value.
+        XCTAssertTrue(mksw.contains("w=40.0(40.0-40.0)"),
+                      "the 40pt track's width stats are wrong or missing: \(mksw)")
+        XCTAssertTrue(mksw.contains("w=80.0(80.0-80.0)"),
+                      "the 80pt track's width stats are wrong or missing: \(mksw)")
+        // The still track took 5 samples but never stepped: width n and step n are independent.
+        XCTAssertTrue(mksw.contains("step=0.00 r=0.000 n=5"),
+                      "the still track must show zero step over five step samples: \(mksw)")
+    }
+    #endif
 }

@@ -203,10 +203,12 @@ final class TrackMarkerSmoother {
     // responds and every draw site routes through here. Four code-reading theories died (unit-dependent beta,
     // per-tick seek resets, slider echo, track fragmentation — the clip is tracks=1, whole), so the device
     // answers directly: what floor is IN FORCE at draw time, how often a filter re-seeds, and how far the
-    // output actually sits from the input. One line every ~2 seconds while markers draw, to
-    // `Library/Application Support/marker-diag.txt` — same retrieval recipe as `videorender-diag.txt`.
+    // output actually sits from the input. One MKS line plus one MKSW line every ~2 seconds while markers
+    // draw, to `Library/Application Support/marker-diag.txt` — same retrieval recipe as
+    // `videorender-diag.txt`.
     //
     //   <ts> MKS[floor=<f> calls=<n> faces=<n> seeds=<n> reseeds=<n> held=<n> rawStep=<px> delta=<px>]
+    //   MKSW[inst=<4hex> shown=<k>/<tracks> <id4> w=<mean>(<min>-<max>) step=<mean> r=<ratio> n=<n>; ...]
     //
     //   floor    the minCutoff `params` returned at flush — a stuck dial prints here
     //   seeds    fresh filters (first sample passes RAW) — ≈calls would be a reset storm
@@ -214,11 +216,34 @@ final class TrackMarkerSmoother {
     //   rawStep  mean |raw midX step| between consecutive samples — the input shimmer itself
     //   delta    mean |smoothed - raw| midX — 0 at a low floor means the filter's output IS the input
     //
+    // The MKSW section (G6) is the same shimmer, PER TRACK, against that track's own box width:
+    //
+    //   inst     4 hex chars from `ObjectIdentifier(self)` — tells the strip's smoother from the loupe's
+    //            in a shared file
+    //   shown    k of the tracks seen this window; at most 6 print, by n descending, so any omission
+    //            is explicit
+    //   id4      first 4 chars of the track's UUID
+    //   w        mean raw `face.rect` width, min-max in parens — min-max exposes windows where the
+    //            subject moved in depth
+    //   step     that track's mean |raw midX step|, from the SAME `face.rect` as w; the per-track
+    //            steps sum exactly to the aggregate rawStep
+    //   r        step mean / width mean — the shimmer in face widths, the answer variable
+    //   n        that track's step sample count
+    //
     // Gated MYCLICK_DEVELOPER (present in ReleaseDev), display-inert, touches nothing sealed.
     private var diagCalls = 0, diagFaces = 0, diagSeeds = 0, diagReseeds = 0, diagHeld = 0
     private var diagRawStepSum: CGFloat = 0; private var diagRawStepN = 0
     private var diagDeltaSum: CGFloat = 0; private var diagDeltaN = 0
     private var diagRawPrev: [UUID: CGFloat] = [:]
+    // G6 — per-track accumulation for the MKSW section. A stat exists only for tracks sampled this
+    // flush window; width accumulates on EVERY sample, step only where the aggregate takes one.
+    private struct DiagTrackStat {
+        var wSum: CGFloat = 0, wMin: CGFloat = .infinity, wMax: CGFloat = 0
+        var wN = 0
+        var stepSum: CGFloat = 0
+        var stepN = 0
+    }
+    private var diagTrackStats: [UUID: DiagTrackStat] = [:]
     private var diagLastFlush = Date()
 
     private static let diagStamp: DateFormatter = {
@@ -238,19 +263,43 @@ final class TrackMarkerSmoother {
                           Double(TrackMarkerSmoothing.params.minCutoff),
                           diagCalls, diagFaces, diagSeeds, diagReseeds, diagHeld,
                           Double(rawStep), Double(delta))
+        // G6 — the per-track MKSW section, appended AFTER the MKS line, whose bytes stay identical.
+        // `inst` distinguishes the strip's smoother instance from the loupe's in the shared file; both
+        // write here, and without it two interleaved MKSW lines would read as one incoherent surface.
+        let inst = String(format: "%04x", UInt(bitPattern: ObjectIdentifier(self).hashValue) & 0xFFFF)
+        let ranked = diagTrackStats.sorted { a, b in
+            a.value.stepN != b.value.stepN ? a.value.stepN > b.value.stepN
+                                           : a.key.uuidString < b.key.uuidString
+        }
+        let entries = ranked.prefix(6).map { entry -> String in
+            let s = entry.value
+            let wMean = s.wN > 0 ? s.wSum / CGFloat(s.wN) : 0
+            let stepMean = s.stepN > 0 ? s.stepSum / CGFloat(s.stepN) : 0
+            let ratio = wMean > 0 ? stepMean / wMean : 0
+            return String(format: "%@ w=%.1f(%.1f-%.1f) step=%.2f r=%.3f n=%d",
+                          String(entry.key.uuidString.prefix(4)),
+                          Double(wMean), Double(s.wMin), Double(s.wMax),
+                          Double(stepMean), Double(ratio), s.stepN)
+        }
+        let trackLine = String(format: "MKSW[inst=%@ shown=%d/%d%@%@]\n",
+                               inst, entries.count, ranked.count,
+                               entries.isEmpty ? "" : " ",
+                               entries.joined(separator: "; "))
+        let payload = line + trackLine
         if let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let url = dir.appendingPathComponent("marker-diag.txt")
             if let handle = try? FileHandle(forWritingTo: url) {
                 defer { try? handle.close() }
                 _ = try? handle.seekToEnd()
-                if let data = line.data(using: .utf8) { try? handle.write(contentsOf: data) }
+                if let data = payload.data(using: .utf8) { try? handle.write(contentsOf: data) }
             } else {
-                try? line.data(using: .utf8)?.write(to: url)
+                try? payload.data(using: .utf8)?.write(to: url)
             }
         }
         diagCalls = 0; diagFaces = 0; diagSeeds = 0; diagReseeds = 0; diagHeld = 0
         diagRawStepSum = 0; diagRawStepN = 0; diagDeltaSum = 0; diagDeltaN = 0
+        diagTrackStats.removeAll()
         diagLastFlush = Date()
     }
     #endif
@@ -259,6 +308,17 @@ final class TrackMarkerSmoother {
     /// the subject is — see `EmbeddedRenderMovieController` for each call site and why it is one.
     func reset() {
         states.removeAll()
+        #if MYCLICK_DEVELOPER
+        // G6 — the instrument's raw-step baseline resets with the filters. reset() fires on load, seek,
+        // loop restart and teardown; the first sample after any of them sits wherever the new playhead
+        // landed, so differencing it against the pre-reset raw would inject one huge spurious step per
+        // track — a wrap spike is a measurement artefact, not shimmer. Clearing here slightly lowers
+        // aggregate rawStep versus the build-2417 baseline (27-50px) by dropping wrap spikes —
+        // accepted 2026-08-15. The deliberate NON-clear across ordinary flushes in `diagFlushIfDue()`
+        // stands: a flush is not a discontinuity, so the cross-flush step is real data.
+        diagRawPrev.removeAll()
+        diagTrackStats.removeAll()
+        #endif
     }
 
     /// Whether any track is currently carrying filter state. Test seam: it is how a reset is observed
@@ -294,9 +354,19 @@ final class TrackMarkerSmoother {
             } else {
                 diagSeeds += 1
             }
+            // G6 — width on EVERY sample; per-track step only where the aggregate takes one, so the
+            // per-track steps sum exactly to rawStep. Width and step read the SAME `face.rect`.
+            var stat = diagTrackStats[id] ?? DiagTrackStat()
+            stat.wSum += face.rect.width
+            stat.wMin = min(stat.wMin, face.rect.width)
+            stat.wMax = max(stat.wMax, face.rect.width)
+            stat.wN += 1
             if let previousRaw = diagRawPrev[id] {
-                diagRawStepSum += abs(face.rect.midX - previousRaw); diagRawStepN += 1
+                let step = abs(face.rect.midX - previousRaw)
+                diagRawStepSum += step; diagRawStepN += 1
+                stat.stepSum += step; stat.stepN += 1
             }
+            diagTrackStats[id] = stat
             diagRawPrev[id] = face.rect.midX
             #endif
             let next = TrackMarkerSmoothing.advance(state: states[id], to: face.rect, seconds: seconds)
