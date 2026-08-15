@@ -21,8 +21,10 @@
     .wordmark b { font-weight:700; }
     .invite { font-size:clamp(1.125rem,4vw,1.4rem); line-height:1.5; margin:0 0 0.5rem; }
     .sub { color:var(--muted); font-size:1rem; line-height:1.6; margin:0 0 2rem; }
-    .btn { display:inline-block; background:var(--btn); color:var(--btnfg); text-decoration:none;
-      font-weight:600; font-size:1.0625rem; padding:0.85rem 1.6rem; border-radius:0.75rem; }
+    /* No .btn rule: this page has no button since the install button went (see the note in
+       the body). --btn/--btnfg stay in the palette above so it remains the SAME variable set
+       as index.html and org-invite/index.html, which README §5 records as deliberate — they
+       are unused here, not stale. */
     .secondary { display:block; margin-top:1.25rem; color:var(--muted); font-size:0.95rem; }
     .secondary a { color:inherit; }
     .hint { margin-top:2.5rem; padding-top:1.5rem; border-top:1px solid var(--line);
@@ -34,15 +36,44 @@
     <h1 class="wordmark">my<b>Click</b></h1>
     <p class="invite" id="invite">You're invited to join a Click on myClick.</p>
     <p class="sub">myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>
-    <a class="btn" id="get" href="#">Get myClick</a>
-    <span class="secondary">Already have myClick? <a id="open" href="#">Tap to join</a></span>
-    <p class="hint">Once myClick is installed, tap your invite link again to finish joining.</p>
+    <!-- THERE IS NO INSTALL BUTTON HERE EITHER (founder decision, 2026-08-15, extending
+         the 2026-08-14 decision that took the same button off /org-invite). It pointed at
+         a placeholder TestFlight join link that had never worked. The dead URL is left out
+         of this file on purpose, the same way it was left out of that one: this page is
+         served to the public, and a shipped join URL invites somebody to try it. The
+         reasoning carries over unchanged:
+
+           1. There is no App Store listing yet. myClick is in closed testing.
+           2. A PUBLIC TestFlight link would be worse than a dead one. This page is reached
+              from an invite link, and an invite link gets forwarded — that is what invite
+              links are for — so a public link would let anybody who was ever forwarded one
+              install the beta, which is not what "closed" means.
+
+         WHAT DOES NOT CARRY OVER IS THE SENTENCE, and that is the whole difference between
+         the two pages. /org-invite can tell the reader that whoever invited them will send
+         an install link, because an Organisation admin invited them and an admin can do
+         that. Here the inviter is another PARENT, who cannot add a tester to anything —
+         only we can, by hand, in App Store Connect. Reusing the org-invite line would aim
+         the reader at somebody who cannot help and have them ask for something that is not
+         theirs to give. So the hint below says what is true of THIS situation and stops. -->
+
+    <!-- TWO OPEN-IN-THE-APP LINKS, ONE PER FLAVOUR — see the long note on the same pair in
+         org-invite/index.html for the reasoning and the two rejected alternatives. Short
+         version: URL_SCHEME is a per-config build setting in `ios/project.yml`, so a dev
+         build claims `myclickdev://` and nothing on that phone owns `myclick://`. The page
+         cannot tell which is installed; the reader can, because the test build is called
+         "myClick dev" on their Home Screen. The second span and the one script line that
+         fills it are deletable together at public launch. -->
+    <span class="secondary">Already have myClick? <a id="open" href="#">Open in myClick</a></span>
+    <span class="secondary">Is yours called myClick dev? <a id="open-dev" href="#">Open in the test build</a></span>
+    <p class="hint">
+      myClick is still in closed testing, so there is nothing to download here yet — and the
+      person who invited you cannot change that. The beta is a short list we add people to by
+      hand; it is not theirs to hand out. Keep this link: when there is an app to install,
+      tapping it again is all it takes to join.
+    </p>
   </main>
   <script>
-    // TODO(carl): replace with the PUBLIC TestFlight link from App Store Connect
-    // (External group > Enable Public Link). One-line swap; becomes the App Store URL at launch.
-    var TESTFLIGHT_URL = "https://testflight.apple.com/join/PLACEHOLDER";
-
     function b64urlDecode(s) {
       if (!s) return null;
       try {
@@ -70,9 +101,10 @@
       inviteEl.textContent = "You're invited to join a Click on myClick.";
     }
 
-    document.getElementById("get").href = TESTFLIGHT_URL;
     // The in-app fallback: same params, custom scheme, for the rare case the universal link did not intercept.
     document.getElementById("open").href = "myclick://join" + location.search;
+    // Closed testing only. Goes at public launch, with the `open-dev` span it fills.
+    document.getElementById("open-dev").href = "myclickdev://join" + location.search;
   </script>
 </body>
 </html>
