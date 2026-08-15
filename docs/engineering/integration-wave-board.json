@@ -4416,6 +4416,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A37"
+            },
+            {
+              "branch": "feat/ci-apply-and-functions",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A36"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4435,7 +4442,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "48316fa6",
+      "tip": "6fce6cb2",
       "deviceBuild": null
     }
   ],
