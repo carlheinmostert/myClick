@@ -21,8 +21,32 @@ implemented:
       code:
       - web/join/index.html
       tests: []
+  - id: join-no-install-route
+    statement: While myClick is in closed testing the join page offers no way to install the app. It says so plainly instead of showing a button that goes nowhere, and it does not point the reader at the person who invited them, because another parent cannot add a tester.
+    load_bearing: false
+    roles:
+    - new
+    screens:
+    - join
+    evidence:
+      code:
+      - web/join/index.html
+      tests: []
+  - id: join-open-per-build-flavour
+    statement: The page offers two labelled open-in-the-app links, one for the public build and one for the test build, because the custom URL scheme differs per build flavour and a web page cannot detect which flavour is installed.
+    load_bearing: false
+    roles:
+    - new
+    screens:
+    - join
+    evidence:
+      code:
+      - web/join/index.html
+      tests: []
   honest_limits:
   - The web handoff cannot complete membership without the app and account flow.
+  - There is no install route from this page during closed testing, and the person who sent the invitation cannot create one either — only the myClick team can add a tester.
+  - The page cannot tell which build flavour is installed, so it asks the reader to pick the link matching the app on their phone rather than guessing for them.
   failures: []
 planned:
   status: none
