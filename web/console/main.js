@@ -22,6 +22,10 @@ import {
   renderInviteOutcomes,
   inviteLicenceOptions,
   inviteLicenceHint,
+  // A40: the ladder's one rule, imported rather than restated. What a press asks the
+  // server for and what the renderer lights are the same arithmetic, and the moment
+  // this file kept its own copy of it the two could drift a release apart.
+  licenceLadderTarget,
   renderAuditRows,
   renderConfirm,
   renderNotice,
@@ -1031,16 +1035,27 @@ async function runLicenceChange(control) {
     // quiet wrong-information failure this console exists to prevent. One line is a
     // cheap guard against a cross-file coupling going quiet.
     clearNotice("members-notice");
-    // THE PRESSED ONE RELEASES, THE OTHER REPLACES. There is no None button, so
-    // "no licence" is what pressing the held toggle produces -- aria-pressed is the
-    // renderer's own statement of what the server last said this row holds, so it is
-    // the row's truth and not a state the screen can have wandered into.
-    const held = control.getAttribute?.("aria-pressed") === "true";
-    const to = held ? null : control.dataset.product;
+    // A40 -- THE LADDER DECIDES, AND IT DECIDES FROM licence_product.
+    //
+    // THIS USED TO READ aria-pressed, and the ladder is what made that wrong. It was a
+    // fair reading while a mark was lit if and only if the row held that exact product:
+    // pressed meant release, unpressed meant take. It is not any more. Streaming is now
+    // lit BENEATH a held Photographer as a display derivation -- one seat, two lit marks
+    // -- so "pressed" no longer identifies what the row holds, and a press decided from
+    // it would send null for a photographer row's Photographer button. That is the seat
+    // handed back to the pool when the administrator asked to step DOWN to streaming:
+    // silent, and indistinguishable on screen from what they meant.
+    //
+    // So the decision is taken from the row the console PAINTED -- the same
+    // `licence_product` the renderer lit the marks from -- and licenceLadderTarget is
+    // the one function that turns it into what the server is asked for. The screen and
+    // the write read the same field, which is what stops them ever disagreeing.
+    const row = licenceRowFor(control);
+    const to = licenceLadderTarget(row?.licence_product ?? null, control.dataset.product);
     const result =
       control.dataset.act === "invitation-licence"
-        ? await invitationLicenceChange(control, to)
-        : await memberLicenceChange(control, to);
+        ? await invitationLicenceChange(control, row, to)
+        : await memberLicenceChange(control, row, to);
     if (result?.cancelled) {
       // PUT BACK WHATEVER THE SLOT WAS EXPLAINING, for runAction's reason exactly:
       // no RPC was issued and no region was re-read, so a still-true failure from an
@@ -1083,10 +1098,28 @@ function refocusLicence({ group, product }) {
   }
 }
 
+// THE ROW A LICENCE TOGGLE ACTS ON, found in what the console last painted.
+//
+// ONE LOOKUP FOR BOTH KINDS, because A40 gave it a second caller and a second job. It
+// used to be done twice, inside each of the two change functions, purely to name the
+// person in the confirmation. Now runLicenceChange needs the SAME row first, to decide
+// what the press even asks for -- and a row looked up twice is a row that can be found
+// twice differently. It is fetched once and handed down.
+//
+// A MISS IS null AND IS NOT PAPERED OVER. The callers below already say what an
+// unnameable row does to their sentence; what a miss must never do is silently become
+// "holds nothing", which would turn a photographer's step-down into a fresh grant.
+// current.rows is what the table was drawn from, so a toggle on screen has a row here.
+function licenceRowFor(control) {
+  const rows = current.rows ?? [];
+  return control.dataset.act === "invitation-licence"
+    ? rows.find((r) => r.invitation_id === control.dataset.invitation)
+    : rows.find((r) => r.account_id === control.dataset.account);
+}
+
 // A member's seat, resolved by ACCOUNT.
-function memberLicenceChange(select, to) {
+function memberLicenceChange(select, row, to) {
   const accountId = select.dataset.account;
-  const row = (current.rows ?? []).find((r) => r.account_id === accountId);
   return actions.setMemberLicence({
     organisationId: current.row.organisation_id,
     accountId,
@@ -1102,9 +1135,8 @@ function memberLicenceChange(select, to) {
 // has no account_id at all, so labelFor would return the string it was given rather
 // than a person. An invitation nobody can name says so, rather than putting a raw id
 // into a sentence about giving somebody's seat back.
-function invitationLicenceChange(select, to) {
+function invitationLicenceChange(select, row, to) {
   const invitationId = select.dataset.invitation;
-  const row = (current.rows ?? []).find((r) => r.invitation_id === invitationId);
   return actions.setInvitationLicence({
     organisationId: current.row.organisation_id,
     invitationId,

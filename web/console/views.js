@@ -314,17 +314,145 @@ export function streamGlyph(px) {
   return `${out}</svg>`;
 }
 
-// PHOTOGRAPHER IS THE CAMERA DESTINATION'S OWN SYMBOL -- SF Symbol `camera`, which is
-// what `Destination.symbol` returns for `.camera`. Redrawn as SVG because SF Symbols
-// cannot ship on a website; the drawing is the symbol's shape, not an invention.
+// PHOTOGRAPHER IS THE IRIS SHUTTER, WHICH IS THE MARK THE CAMERA DESTINATION WEARS IN
+// THE APP -- the same six blades on the same pivots, breathing on the same 3s loop.
+// The static SF Symbol `camera` this column used to carry is DELETED rather than left
+// beside it, the way `viewfinder` was deleted when the camera replaced it: a mark
+// nobody can pick is a mark nobody picks by mistake.
 //
-// IT IS NOT `viewfinder`, which this column used to wear. That mark belongs to the
-// Clicks hub and naming a Photographer seat with it points at the wrong destination.
-export function cameraGlyph(px) {
-  // The stroke is specified in the 24-unit viewBox, so it stays optically constant
-  // whatever size the mark is drawn at.
-  const stroke = ((Math.max(1, px * 0.07) * 24) / px).toFixed(2);
-  return `<svg class="glyph" width="${px}" height="${px}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linejoin="round"><path d="M3 8.5a2 2 0 0 1 2-2h2.2l1.1-1.9a1.4 1.4 0 0 1 1.2-.7h5a1.4 1.4 0 0 1 1.2.7l1.1 1.9H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.8" r="3.6"/></g></svg>`;
+// NOT REDRAWN BY EYE. Every number below is lifted verbatim from the canonical asset,
+// docs/design/iris-shutter/iris-shutter-22x38.svg on main, which is commented and is
+// the source of truth: the blade path, the pivot at (9.6, 0), the six pins one per 60
+// degrees, and the mechanism drawn 2.6x larger than the frame and turned 30 degrees so
+// every pin lies outside it and the blades enter from the edges.
+//
+// FLATTENED TO MONOCHROME currentColor, AND THE POLARITY COMES FROM THE APP. The
+// canonical asset is a full-colour drawing -- a white radial flood behind dark gradient
+// blades, with grey bevels on every cutting edge -- and it cannot live in this column:
+// the held state fills the button and sets `color: var(--bg)`, so a mark carrying its
+// own colours would sit unchanged on an inverted button while the rain beside it
+// flipped.
+//
+// WHICH LEAVES THE QUESTION OF WHAT THE INK IS, and CameraFocusGlyph has already
+// answered it. Filling the blades solid and letting the aperture be a hole is the
+// obvious flattening and it is WRONG: the blades cover everything the aperture does not,
+// so at this size the mark becomes a near-solid tile with a dot in it -- drawn, looked
+// at, and rejected. The app makes the blade bodies almost invisible (white at 0.03
+// rising to 0.14 across the radial) and keeps only "the iris edge detail crisp", so what
+// the eye actually reads is six cutting edges converging on an opening. That is the
+// drawing, and it is what is ported here: a whisper of fill, and the two edges at full
+// strength.
+//
+// THE EDGE FADES ARE DROPPED AND THE FILL RAMP IS FLATTENED, both for the same reason.
+// The canonical fades each bevel toward its tip as it slides under its neighbour, over a
+// stroke 0.16 mechanism units wide -- which at this size is 0.24 CSS pixels. A gradient
+// along a sub-pixel stroke is not a fade, it is a lighter stroke, and a `currentColor`
+// gradient stop is the one construction that would stop the mark inverting cleanly.
+// Uniform strokes at the canonical width, and one fill-opacity.
+//
+// THE FRAME HAIRLINE GOES TOO. The app draws one because its glyph floats on frosted
+// glass with nothing bounding it; here the button's own 1px border is that boundary, and
+// a second rectangle inside it is a box drawn around a box.
+//
+// THE SEVENTH BLADE STAYS, AND THE MEASUREMENT IS WHY. The canonical carries a
+// wedge-clipped repaint of blade 0, opacity-animated, restoring the blade overlap near
+// the open pose that 2-D stacking cannot close -- real irises flex in 3-D and this one
+// cannot. It was dropped from an earlier draft of this glyph on the reasoning that flat
+// opaque blades tile to the same union whatever order they stack in, which is true and
+// was measured true: with an opaque fill, no pixel's coverage changed and the layer was
+// dead weight.
+//
+// That reasoning died with the opaque fill. Re-measured against the drawing that
+// actually ships -- translucent bodies, so overlaps ACCUMULATE -- at 30px, 3x device
+// pixel ratio, twenty points across the cycle: 5.62% of pixels differ, 2743 of them by
+// more than 16/255, worst channel delta 51/255. That is a visible wedge across the open
+// half of the loop, not a rounding artefact. The app draws this layer too, for the same
+// reason and on the same clip. It costs a seventh of the fill work and it is earning it.
+//
+// THE MECHANISM IS NUDGED 1.8pt LEFT, WHICH THE CANONICAL SVG DOES NOT DO AND THE APP
+// DOES. `CameraFocusGlyph.mechanismCenterOffsetX` is -1.8/22 for a reason that applies
+// here word for word: at the rest pose the aperture sits about 1.8pt right of optical
+// centre, so a mechanism centred in the slot draws an opening that is not. In a 34x30
+// button with the mark centred, an off-centre aperture reads as a mark hung crooked.
+// Same slot, same pose, same correction -- this follows the app rather than the asset,
+// because the app is the mark the founder pointed at.
+//
+// THE MARKUP IS THE STILL FRAME AT t = 0, exactly as streamGlyph's is: the blades sit
+// at -25.5 degrees of swing, which is the open pose and the frame the loop holds
+// through. Reduced motion, no requestAnimationFrame, a server-rendered snapshot -- all
+// of them show the mark the app draws with its clock torn down, and rain.js starts from
+// here rather than having to reach a first frame.
+//
+// data-pivot CARRIES THE ONE NUMBER THE CLOCK NEEDS, for data-start / data-travel's
+// reason: the swing is the clock's business and the mechanism is the drawing's, and the
+// two files are joined by what the markup says rather than by an import that would make
+// the renderer depend on the animation.
+const IRIS_BLADE =
+  "M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42 Q-1.87 4.74 2.74 10.24 A10.6 10.6 0 0 0 10.08 -3.28 Q9.4 -3.6 8.38 -2.89 Z";
+const IRIS_CUTTING_EDGE = "M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42";
+const IRIS_LEADING_EDGE = "M-2.4 -2.42 Q-1.87 4.74 2.74 10.24";
+const IRIS_PIVOT = 9.6;
+const IRIS_OPEN_SWING = -25.5;
+// The app's blade bodies run 0.03 to 0.14 across their radial. One number standing in
+// for that ramp, at the top of it: below this the blades stop reading as bodies at all
+// and the mark becomes six loose arcs.
+const IRIS_BLADE_FILL = 0.14;
+// Verbatim from the canonical, and in MECHANISM units -- it is inside the scale(2.6),
+// so the stroke thins with the mark exactly as the asset's does.
+const IRIS_EDGE_WIDTH = 0.16;
+// CameraFocusGlyph.mechanismCenterOffsetX, in the 22-wide frame's own units.
+const IRIS_CENTRE_X = 11 - 1.8;
+// The wedge the seam repaint is clipped to, verbatim from the canonical.
+const IRIS_SEAM_CLIP = "M0 0 L12.98 -5.25 A14 14 0 0 1 10.72 9 Z";
+
+// A DOM id IS A DOCUMENT-WIDE NAME, and this mark carries one into a table that draws
+// forty of them. The `<use>` in each blade resolves against the whole document, so two
+// rows sharing an id would have one row's blades quietly referencing the other row's
+// defs -- and the key it is built from is a database id, which is neither guaranteed to
+// be a legal id nor safe to interpolate raw.
+//
+// So the key is REDUCED to the characters an id may hold and a hash of the original is
+// appended. The reduction keeps the id readable in devtools; the hash is what keeps two
+// keys that differ only in the characters the reduction strips from colliding, and what
+// makes the output safe whatever the server sent.
+function irisId(key) {
+  const raw = String(key ?? "");
+  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i += 1) hash = ((hash * 33) ^ raw.charCodeAt(i)) >>> 0;
+  return `iris-${safe}-${hash.toString(36)}`;
+}
+
+// `px` is the HEIGHT, and the width follows the canonical 22:38 frame -- the same
+// contract streamGlyph has, so the two marks are optically the same size in the pair
+// and neither has to be nudged against the other.
+export function irisGlyph(px, key) {
+  const id = irisId(key);
+  const w = px * (22 / 38);
+  const swung = (blade) =>
+    `<g data-blade="${blade}" transform="rotate(${IRIS_OPEN_SWING} ${IRIS_PIVOT} 0)">` +
+    `<use href="#${id}-blade"/></g>`;
+  let blades = "";
+  for (let blade = 0; blade < 6; blade += 1) {
+    blades += `<g transform="rotate(${blade * 60})">${swung(blade)}</g>`;
+  }
+  // The seam repaint, last so it lands over blade 5's tip. It sits at blade 0's pin
+  // rather than on a rotated one -- that is the single overlap 2-D stacking cannot
+  // close -- and it fades out as the iris shuts, on its own keyTimes, which rain.js
+  // writes. data-seam is how the clock finds it.
+  blades += `<g clip-path="url(#${id}-seam)" data-seam opacity="1">${swung(6)}</g>`;
+  return (
+    `<svg class="glyph" data-iris data-pivot="${IRIS_PIVOT}" width="${w.toFixed(
+      1,
+    )}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
+    `<defs><g id="${id}-blade">` +
+    `<path d="${IRIS_BLADE}" fill="currentColor" fill-opacity="${IRIS_BLADE_FILL}"/>` +
+    `<path d="${IRIS_CUTTING_EDGE}" fill="none" stroke="currentColor" stroke-width="${IRIS_EDGE_WIDTH}" stroke-linecap="round"/>` +
+    `<path d="${IRIS_LEADING_EDGE}" fill="none" stroke="currentColor" stroke-width="${IRIS_EDGE_WIDTH}" stroke-linecap="round"/>` +
+    `</g><clipPath id="${id}-seam"><path d="${IRIS_SEAM_CLIP}"/></clipPath></defs>` +
+    `<g transform="translate(${IRIS_CENTRE_X} 19) rotate(30) scale(2.6)">${blades}</g>` +
+    `</svg>`
+  );
 }
 
 // THE CHANGE COLUMN'S MARKS. Line drawings on a 22x20 box, monochrome, inheriting
@@ -632,16 +760,86 @@ export function noSpareSentence(product) {
   return `${productLabel(product)} cannot be chosen: no seat of that kind is spare.`;
 }
 
-// THE LICENCE COLUMN (A35). TWO TOGGLES AND NO None BUTTON -- Streaming and
-// Photographer, each one `<button type="button" aria-pressed>` inside a
-// `role="group"`. NEITHER PRESSED IS NO LICENCE. Pressing the one this row already
-// holds RELEASES it; pressing the other REPLACES it.
+// AND WHY PHOTOGRAPHER CANNOT BE PUT DOWN, which is a different sentence for a
+// different act and needs to be, or it would read as a refusal to hand a seat back.
+// Under the ladder, turning Photographer off does not release anything: it ASSIGNS the
+// streaming seat the row is left holding, and that seat has to come from the
+// Organisation's streaming pool like any other. With the pool empty the press cannot
+// be honoured, so it is barred rather than allowed and refused.
 //
-// THEY ARE MUTUALLY EXCLUSIVE, AND THAT IS THE MODEL RATHER THAN THE WIDGET. A paid
-// Photographer licence already includes Streaming (ADR-0042), so both-held is not a
-// state the database has. Two independent checkboxes would let this screen show
-// something the database cannot be, which is the one thing this console exists not to
-// do -- so one pressed at most, always.
+// IT NAMES THE WAY OUT, because there is one and an administrator who is not told it
+// concludes the seat is stuck. Streaming's own toggle still releases outright, and
+// releasing costs nothing.
+export function noStepDownSentence() {
+  return (
+    "Photographer cannot be turned off here: stepping down leaves them on a streaming " +
+    "seat and no streaming seat is spare. Press Streaming to take the seat back " +
+    "altogether, which costs nothing."
+  );
+}
+
+// THE LADDER (A40). One axis, three rungs -- no licence, then streaming, then
+// photographer -- and the two buttons are the two rungs above the bottom.
+//
+// A PHOTOGRAPHER LICENCE INCLUDES STREAMING (ADR-0042: R99 includes R49), and until A40
+// this column said the opposite with its shape. Two mutually exclusive toggles drew
+// Photographer and Streaming as rival choices, so the one fact the pricing rests on --
+// that the dear seat contains the cheap one -- was the one fact the control denied.
+// Lighting both is how the containment becomes visible.
+const LADDER = [null, "streaming", "photographer"];
+const rungOf = (product) => {
+  const rung = LADDER.indexOf(product ?? null);
+  return rung < 0 ? 0 : rung;
+};
+
+// WHAT A PRESS ASKS THE SERVER FOR. Each button owns a rung: pressing it while the row
+// is AT OR ABOVE that rung steps down to the rung below, and pressing it from below
+// climbs to it. That one rule is every case the founder settled --
+//
+//   Photographer from nothing or from streaming  -> photographer  (both light up)
+//   Photographer while held                      -> streaming     (a REAL seat, kept)
+//   Streaming while held, at either rung         -> null          (both go dark)
+//   Streaming from nothing                       -> streaming
+//
+// -- and it INVERTS what the two buttons used to send, deliberately. The pressed
+// Photographer sent null and now sends streaming; Streaming on a photographer row sent
+// streaming and now sends null.
+//
+// THE SECOND LINE IS THE ONE THAT COSTS MONEY. Streaming lit UNDER a held Photographer
+// is a pure display derivation -- one licence row, one seat. Streaming lit after
+// Photographer is turned off is a licence the Organisation is paying R49 a month for,
+// drawn from its streaming pool, because `licence.assignee_id` is the schema's only
+// truth and there is no "lit but not held" column to fake it with. The confirmation in
+// actions.js says so in words before the write goes out.
+export function licenceLadderTarget(current, product) {
+  const rung = LADDER.indexOf(product);
+  if (rung < 1) return null;
+  return rungOf(current) >= rung ? LADDER[rung - 1] : product;
+}
+
+// THE LICENCE COLUMN (A35, made a LADDER in A40). TWO TOGGLES AND NO None BUTTON --
+// Streaming and Photographer, each one `<button type="button" aria-pressed>` inside a
+// `role="group"`. NEITHER PRESSED IS NO LICENCE.
+//
+// THEY ARE A LADDER, NOT A PAIR OF RIVALS, AND THAT IS THE MODEL RATHER THAN THE
+// WIDGET. A paid Photographer licence already INCLUDES Streaming (ADR-0042 -- the R99
+// seat contains the R49 one), so a photographer row lights BOTH marks: the containment
+// is the product's central fact and a control that drew the two as alternatives was
+// denying it on every row. See licenceLadderTarget for what each press sends.
+//
+// LIT IS NOT THE SAME AS HELD, IN EXACTLY ONE DIRECTION. Streaming lit BENEATH a held
+// Photographer is derived for the eye only -- one licence row, one seat, one charge.
+// Nothing is written twice and nothing is billed twice. What is NOT derived is what
+// happens when Photographer is turned off: the row is left holding a real streaming
+// licence out of the Organisation's streaming pool, because `licence.assignee_id` is
+// the schema's only truth and there is no column for a seat that is lit and not held.
+// The console must not draw a state the database cannot be in, so it does not pretend:
+// the step down is an assignment, it needs a spare streaming seat, and it says so.
+//
+// THIS FUNCTION IS PURE RENDER AND THE SCHEMA DID NOT MOVE. Both facts below come off
+// `licence_product` alone -- what is pressed, and what a press would ask for -- and
+// set_organisation_member_licence already does drop-then-assign atomically inside one
+// transaction under the Organisation lock. No migration, no second row, no new column.
 //
 // A RADIO GROUP CANNOT BE UN-CHOSEN, WHICH IS WHY THE RADIOS ARE GONE. That is the
 // single thing radios do not do, and "press the one you hold to hand it back" is
@@ -670,14 +868,21 @@ export function noSpareSentence(product) {
 // keyboard -- a keyboard user Tabs straight past the control and is never told why it
 // did nothing. `aria-disabled` announces the same state, keeps the button in the tab
 // order, and main.js explains on press through the transient this console already
-// uses. An option is available when it is this row's CURRENT product (keeping what
-// you hold costs no spare seat) or when that product has a spare seat.
+// uses.
 //
-// A21: photographer includes streaming -- but that is not the same as refusing a
-// downgrade. Photographer to Streaming is a replace
-// (set_organisation_member_licence drops photographer, then assigns streaming), so
-// Streaming stays pressable whenever a streaming seat is spare; only "none spare"
-// greys it.
+// A40 -- AVAILABILITY IS A QUESTION ABOUT THE PRESS, NOT ABOUT THE BUTTON. It used to
+// ask "does the product on this button have a spare seat", which was the same question
+// while every press either took that product or released. Under the ladder a press can
+// take a DIFFERENT product from the one under the finger: turning Photographer off
+// assigns streaming. So each button is gated on the seat its own press would consume,
+// which is licenceLadderTarget's answer, and the only free press is the one that
+// targets nothing.
+//
+// THAT IS WHY THE PHOTOGRAPHER TOGGLE NOW CONSULTS spare.streaming. With no streaming
+// seat spare it greys OUT rather than letting the press through to a refusal, and the
+// reason it gives is not "no photographer seat" -- there may be plenty -- but that the
+// seat it would leave them on does not exist. Handing the seat back entirely is still
+// free and still one press away, on Streaming, and the sentence says so.
 //
 // WHEN WE CANNOT TELL, THE CONTROL STAYS LIVE AND SAYS SO ON PRESS. A failed
 // dashboard read leaves availability unknown, and a control that might silently
@@ -743,35 +948,46 @@ export function licenceControl(row, dash) {
   // for both kinds of invitation row.
   const group = escapeHtml(`licence-${invitation ? row.invitation_id : row.account_id}`);
 
-  const toggle = (product, spareCount, mark) => {
-    const held = current === product;
-    const available = !spare || held || spareCount > 0;
+  const toggle = (product, mark) => {
+    // LIT MEANS "AT OR ABOVE THIS RUNG", which is what makes a photographer row light
+    // both. It is the same arithmetic the press uses, so what the eye reads and what
+    // the button sends can never disagree.
+    const lit = rungOf(current) >= LADDER.indexOf(product);
+    const target = licenceLadderTarget(current, product);
+    const spareForTarget = target === "photographer" ? spare?.photographer : spare?.streaming;
+    const available = !spare || target === null || spareForTarget > 0;
+    // THE BARRED SENTENCE NAMES THE SEAT THE PRESS WOULD HAVE TAKEN, which is not
+    // always the product on the button: a barred Photographer on a photographer row is
+    // short of a STREAMING seat.
+    const stepDown = target !== null && target !== product;
+    const why = stepDown ? noStepDownSentence() : noSpareSentence(product);
     // THE NAME IS THE THING, NOT THE VERB. aria-pressed already says which way this
     // is set, so an accessible name of "Release Photographer" would say it twice and
     // disagree with itself the moment the state changed.
     const optionLabel = available
       ? `${productLabel(product)} for ${who}`
-      : `${productLabel(product)} for ${who} - no seat is spare`;
+      : stepDown
+        ? `${productLabel(product)} for ${who} - no streaming seat is spare to step down to`
+        : `${productLabel(product)} for ${who} - no seat is spare`;
     // FOCUSABLE AND REFUSED, rather than skipped and silent. See the aria-disabled
     // paragraph above; data-unavailable is the sentence main.js flashes on press.
-    const barred = available
-      ? ""
-      : ` aria-disabled="true" data-unavailable="${escapeHtml(noSpareSentence(product))}"`;
+    const barred = available ? "" : ` aria-disabled="true" data-unavailable="${escapeHtml(why)}"`;
     // THE MARK IS NOT SELF-EXPLANATORY AND IS NOT ASKED TO BE. `title` is the
     // platform's own tooltip -- no CSS, no layout, no second popover competing with
     // the cell's hint -- and it names the product for anybody who does not know the
-    // rain from the camera. aria-label says the same thing to a screen reader, where
+    // rain from the iris. aria-label says the same thing to a screen reader, where
     // a title is not reliably announced.
-    return `<button type="button" class="lic" data-licence="${group}" data-product="${product}"${wiring}${barred} aria-pressed="${held}" title="${escapeHtml(
+    return `<button type="button" class="lic" data-licence="${group}" data-product="${product}"${wiring}${barred} aria-pressed="${lit}" title="${escapeHtml(
       optionLabel,
     )}" aria-label="${escapeHtml(optionLabel)}">${mark}</button>`;
   };
 
+  // The iris is keyed on the row, because its blades reference a def by id and forty
+  // rows in one document would otherwise share one name. Same key the group uses.
   return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${toggle(
     "streaming",
-    spare?.streaming ?? 0,
     streamGlyph(22),
-  )}${toggle("photographer", spare?.photographer ?? 0, cameraGlyph(18))}</span>`;
+  )}${toggle("photographer", irisGlyph(22, invitation ? row.invitation_id : row.account_id))}</span>`;
 }
 
 // WHAT THE LICENCE CELL'S HINT SAYS, in the order a reader needs it: what this seat
@@ -816,12 +1032,18 @@ export function licenceWords(row, dash) {
   }
   words.push(...flowWords(row));
 
+  // A40 -- THE SAME QUESTION licenceControl ASKS, IN THE SAME ORDER, so the hint and
+  // the greyed button can never give different reasons. It is asked of the PRESS
+  // rather than of the product: turning Photographer off assigns streaming, so a row
+  // with photographer seats to spare and no streaming seat still has a barred
+  // Photographer, and the sentence for it names the streaming seat.
   const current = row.licence_product ?? null;
-  for (const [value, count] of [
-    ["streaming", spare.streaming],
-    ["photographer", spare.photographer],
-  ]) {
-    if (current !== value && count <= 0) words.push(noSpareSentence(value));
+  for (const product of ["streaming", "photographer"]) {
+    const target = licenceLadderTarget(current, product);
+    if (target === null) continue;
+    const count = target === "photographer" ? spare.photographer : spare.streaming;
+    if (count > 0) continue;
+    words.push(target === product ? noSpareSentence(product) : noStepDownSentence());
   }
   return words;
 }

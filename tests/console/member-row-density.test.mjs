@@ -192,6 +192,17 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   // The 30px height is what keeps .lic-cell at 48 (30 for the control, 4, then 14 for
   // the Flow strip), and that is what keeps every row exactly 75px tall -- measured,
   // twelve rows, one unique height, on both branches.
+  //
+  // A40 SWAPPED THE PHOTOGRAPHER MARK AND MOVED NONE OF THESE NUMBERS, which is worth
+  // recording because the new mark is PORTRAIT -- a 22x38 iris going into a 34x30
+  // landscape box, where the static camera it replaced was a square 18x18. It is drawn
+  // at the rain's own height, so both marks are 12.69 x 22 and the taller one still
+  // clears the 30px box by 8. Re-measured in Chromium at 1280 on the same nine hard
+  // rows, against the pre-A40 branch in the same run: control 34x30 unchanged, group
+  // 72px unchanged, Licence column 158.34px unchanged, table max-content 1105.66px
+  // unchanged, row heights [75] unchanged, no mark overflowing its button, no sideways
+  // scroll. The only measurement that moved is the set of glyph boxes, from
+  // ["12.69x22", "18x18"] to ["12.69x22"] -- the pair is now one size.
   assert.match(css, /\.licence button \{[\s\S]*?width: 34px; height: 30px;/);
   assert.match(css, /\.licence \{ display: inline-flex; gap: 4px; \}/);
   assert.match(css, /\.lic-cell \{[\s\S]*?height: 48px;/);

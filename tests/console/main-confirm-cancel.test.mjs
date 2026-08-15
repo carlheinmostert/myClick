@@ -18,7 +18,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makePage, makeClient, bootMain, flush, OK, BOOM } from "./page-stub.mjs";
-import { MEMBER, HELD_INVITATION, INVITATION, DASH } from "./fixtures.mjs";
+import { MEMBER, PHOTOGRAPHER, HELD_INVITATION, INVITATION, DASH } from "./fixtures.mjs";
 
 const ORG = {
   organisation_id: "org-1",
@@ -47,13 +47,18 @@ const client = makeClient({
         return OK([ORG]);
       case "get_organisation_dashboard":
         return OK([DASH]);
-      // An active member, somebody INVITED who already has a photographer seat held
-      // for them, and somebody invited who holds nothing. The third row is what lets
-      // the cancel dialog be tested on BOTH of its data-driven branches: a sentence
-      // read off the row is only proved to be read off the row if two rows on the
-      // same screen produce two different sentences.
+      // An active member holding nothing, an active member holding a PHOTOGRAPHER seat,
+      // somebody INVITED who already has a photographer seat held for them, and somebody
+      // invited who holds nothing. The two invitation rows are what let the cancel dialog
+      // be tested on BOTH of its data-driven branches: a sentence read off the row is
+      // only proved to be read off the row if two rows on the same screen produce two
+      // different sentences.
+      //
+      // A40 ADDED THE PHOTOGRAPHER. main.js now decides what a press asks for from the
+      // row's own `licence_product`, so a test about pressing a held seat needs a row
+      // that actually holds one -- there is no flag to assert it with any more.
       case "list_organisation_member_rows":
-        return OK([MEMBER, HELD_INVITATION, INVITATION]);
+        return OK([MEMBER, PHOTOGRAPHER, HELD_INVITATION, INVITATION]);
       // The read that fails all the way through this file. Its notice is the one a
       // cancelled confirmation must not erase.
       case "list_organisation_audit_log":
@@ -130,14 +135,24 @@ async function press(control) {
 // A toggle as the delegated handler sees it: main.js reads
 // event.target.closest("button[data-licence]") and acts on what comes back.
 //
-// `held` IS THE ROW'S TRUTH. aria-pressed is written by the renderer and by nothing
-// else, so main.js reads it to decide whether this press RELEASES the seat (held) or
-// TAKES it (not held). There is no None button to press instead.
-function toggleNode({ act, key, product, held = false }, accountId) {
+// A40 -- THE FAKE NO LONGER CARRIES A `held` FLAG, AND LOSING IT IS THE CHANGE.
+//
+// It used to stub `getAttribute("aria-pressed")`, because main.js read that attribute
+// to decide whether a press released the seat or took it. Under the ladder aria-pressed
+// no longer identifies what a row HOLDS -- Streaming is lit beneath a held Photographer
+// as a display derivation -- so main.js reads `licence_product` off the row it painted,
+// and a fake still answering aria-pressed would be stubbing a question nobody asks.
+//
+// SO THE ROW IS THE FIXTURE NOW, NOT AN ARGUMENT. Which seat a press acts on is decided
+// by what `list_organisation_member_rows` returned for that id, which is why the stub
+// above serves a real photographer row. A test that wants a different holding has to
+// name a different row rather than assert one into existence beside the table -- which
+// is strictly stronger: the old fake could claim a holding the painted table contradicted
+// and nothing would have noticed.
+function toggleNode({ act, key, product }, accountId) {
   const control = trackDisabled({
     dataset: { act, [key]: accountId, licence: `licence-${accountId}`, product },
   });
-  control.getAttribute = (name) => (name === "aria-pressed" ? String(held) : null);
   // MATCHES ON data-licence, NOT ON THE ACT. A blocked pair carries no act at all and
   // a barred one is refused before the act is looked at, so the one selector main.js
   // uses is the one this fake has to answer to. The earlier version of this fake
@@ -147,13 +162,13 @@ function toggleNode({ act, key, product, held = false }, accountId) {
   return control;
 }
 
-const licenceOption = (accountId, product, held) =>
-  toggleNode({ act: "licence", key: "account", product, held }, accountId);
+const licenceOption = (accountId, product) =>
+  toggleNode({ act: "licence", key: "account", product }, accountId);
 
 // The invited row's control. Same delegated handler, different act, and it names an
 // INVITATION rather than an account.
-const invitationOption = (invitationId, product, held) =>
-  toggleNode({ act: "invitation-licence", key: "invitation", product, held }, invitationId);
+const invitationOption = (invitationId, product) =>
+  toggleNode({ act: "invitation-licence", key: "invitation", product }, invitationId);
 
 function actionButton(act, dataset = {}) {
   const button = trackDisabled({ dataset: { act, ...dataset } });
@@ -191,7 +206,7 @@ test("ESCAPING A LICENCE CONFIRMATION LEAVES THE ROLE FAILURE ON SCREEN", async 
   // and re-reads nothing, so the role failure above is still true.
   page.confirmAnswer = "";
   const before = issued.length;
-  const control = licenceOption("acc-1", "photographer", false);
+  const control = licenceOption("acc-1", "photographer");
   await press(control);
   await flush();
 
@@ -210,7 +225,7 @@ test("a licence change that is CONFIRMED clears the stale failure, because the r
   // The other side of the same coin: a decided write must not leave a message about
   // an earlier, unrelated failure standing.
   page.confirmAnswer = "confirm";
-  const control = licenceOption("acc-1", "photographer", false);
+  const control = licenceOption("acc-1", "photographer");
   await press(control);
   await flush();
 
@@ -244,8 +259,13 @@ test("the invited row renders its control, held seat and all", async () => {
 test("HOLDING A DIFFERENT SEAT REACHES THE SERVER AS AN INVITATION WRITE", async () => {
   // photographer -> streaming is a reduction, so it stops; confirming it must send
   // set_organisation_invitation_licence naming the INVITATION, not the account write.
+  //
+  // A40 MOVED WHICH BUTTON PERFORMS IT. The step down is now the PHOTOGRAPHER toggle
+  // going off -- inv-held holds photographer, so pressing its own mark drops one rung
+  // to streaming. Pressing Streaming on this row now means something else entirely,
+  // which the next test pins.
   page.confirmAnswer = "confirm";
-  const control = invitationOption("inv-held", "streaming", false);
+  const control = invitationOption("inv-held", "photographer");
   const before = args.length;
   await press(control);
   await flush();
@@ -260,11 +280,26 @@ test("HOLDING A DIFFERENT SEAT REACHES THE SERVER AS AN INVITATION WRITE", async
   });
 });
 
+test("AND PRESSING STREAMING ON THAT ROW GIVES THE SEAT BACK ALTOGETHER", async () => {
+  // The other half of the inversion, on the invited row. Streaming is lit here because
+  // photographer includes it, so pressing it darkens both marks and holds nothing --
+  // it does NOT step down to a streaming reservation.
+  page.confirmAnswer = "confirm";
+  const control = invitationOption("inv-held", "streaming");
+  const before = args.length;
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the invited row's toggle");
+  const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
+  assert.equal(write?.name, "set_organisation_invitation_licence");
+  assert.equal(write.rpcArgs.p_product, null, "pressing the lit Streaming held a seat instead");
+});
+
 test("and refusing that confirmation sends nothing at all", async () => {
   page.confirmAnswer = "";
-  // Pressing the seat this row HOLDS: the release, which is what the None button used
-  // to be for.
-  const control = invitationOption("inv-held", "photographer", true);
+  // Stepping the held seat down: a reduction, so it stops to ask.
+  const control = invitationOption("inv-held", "photographer");
   const before = issued.length;
   await press(control);
   await flush();
@@ -385,7 +420,7 @@ test("A SCRIPTED CLICK WRITES NOTHING, so nothing but a person allocates a bille
   // guard used cannot tell them apart and must not be asked to.
   page.confirmAnswer = "confirm";
   const before = issued.length;
-  const control = licenceOption("acc-1", "streaming", false);
+  const control = licenceOption("acc-1", "streaming");
   await page.fire("admin-region", "click", { target: control, isTrusted: false });
   await flush();
 
@@ -396,7 +431,7 @@ test("A SCRIPTED CLICK WRITES NOTHING, so nothing but a person allocates a bille
 test("PRESSING THE OTHER TOGGLE REPLACES THE SEAT, naming the product pressed", async () => {
   page.confirmAnswer = "confirm";
   const before = args.length;
-  const control = licenceOption("acc-1", "photographer", false);
+  const control = licenceOption("acc-1", "photographer");
   await press(control);
   await flush();
 
@@ -410,21 +445,45 @@ test("PRESSING THE OTHER TOGGLE REPLACES THE SEAT, naming the product pressed", 
   });
 });
 
-test("PRESSING THE TOGGLE THEY HOLD RELEASES IT, which is what None used to be", async () => {
-  // The whole reason the radios had to go: a radio group cannot be un-chosen, and
-  // handing a seat back is exactly that. aria-pressed true means this row holds this
-  // product, so the write asks for null -- no licence -- rather than for the product
-  // under the finger.
+// A40 -- THE INVERSION, THROUGH THE REAL main.js, ON A ROW THAT REALLY HOLDS A SEAT.
+//
+// This is the defect the ladder would have shipped if main.js had gone on reading
+// aria-pressed: on a photographer row BOTH marks are lit, so an aria-pressed reading
+// sends null for either of them -- and pressing Photographer, which the administrator
+// means as "step them down to streaming", would silently hand the seat back to the pool
+// instead. The two tests below are the two presses, and they must disagree.
+test("PRESSING PHOTOGRAPHER ON A PHOTOGRAPHER ROW STEPS DOWN, it does not release", async () => {
   page.confirmAnswer = "confirm";
   const before = args.length;
-  const control = licenceOption("acc-1", "photographer", true);
+  const control = licenceOption("acc-photo", "photographer");
   await press(control);
   await flush();
 
   assertDriven(control, "the licence toggle");
   const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
   assert.equal(write?.name, "set_organisation_member_licence");
-  assert.equal(write.rpcArgs.p_product, null, "pressing the held seat asked for it again");
+  assert.equal(
+    write.rpcArgs.p_product,
+    "streaming",
+    "turning Photographer off handed the seat back instead of stepping down -- main.js " +
+      "is deciding from aria-pressed rather than from the row's licence_product",
+  );
+});
+
+test("AND PRESSING STREAMING ON THAT SAME ROW RELEASES, which is what None used to be", async () => {
+  // The whole reason the radios had to go: a radio group cannot be un-chosen, and
+  // handing a seat back is exactly that. Streaming is lit here by inclusion rather than
+  // by holding, and pressing it still darkens both marks: no licence.
+  page.confirmAnswer = "confirm";
+  const before = args.length;
+  const control = licenceOption("acc-photo", "streaming");
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the licence toggle");
+  const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
+  assert.equal(write?.name, "set_organisation_member_licence");
+  assert.equal(write.rpcArgs.p_product, null, "pressing the lit Streaming did not release");
 });
 
 test("AND THE RELEASE STOPS TO ASK, because a seat going back is a reduction", async () => {
@@ -432,7 +491,7 @@ test("AND THE RELEASE STOPS TO ASK, because a seat going back is a reduction", a
   // option used to raise, on the control that replaced it.
   page.confirmAnswer = "";
   const before = issued.length;
-  const control = licenceOption("acc-1", "photographer", true);
+  const control = licenceOption("acc-photo", "streaming");
   await press(control);
   await flush();
 

@@ -257,11 +257,15 @@
      is for the eye and is not the notice. */
   .licence button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
   .licence button[aria-disabled="true"]:hover { border-color: var(--line); color: var(--muted); }
-  /* THE RAIN IS CLIPPED BY ITS OWN BOX. streamGlyph emits all twelve cells of each
-     column, including the ones above the canvas at t = 0, because a column with only
-     its visible cells has nothing to bring down from above once it moves. Browsers
-     apply overflow:hidden to an outermost <svg> already; it is written down because
-     the drawing now DEPENDS on it rather than merely tolerating it. */
+  /* BOTH MARKS ARE CLIPPED BY THEIR OWN BOX, and both DEPEND on it rather than merely
+     tolerating it. streamGlyph emits all twelve cells of each column, including the
+     ones above the canvas at t = 0, because a column carrying only its visible cells
+     has nothing to bring down from above once it moves. irisGlyph (A40) is a 22x38 crop
+     over a mechanism drawn 2.6x larger and turned 30 degrees: every pivot pin sits
+     outside the frame and the closed-pose blades tile well past its corners, so what
+     the crop hides is most of the drawing. Browsers apply overflow:hidden to an
+     outermost <svg> already; it is written down because removing it would not degrade
+     either mark, it would scatter blades across the table. */
   .licence .glyph { overflow: hidden; }
 
   /* The licence cell: the control, its hint, the Flow strip under it, and the

@@ -257,7 +257,17 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
               body:
                 to === null
                   ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If that seat has already funded 200 GB for them this month it returns spent, so whoever gets it next is metered against nothing until the month turns. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
-                  : "They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
+                  : // A40 -- THIS DIALOG NOW STANDS BEHIND THE PHOTOGRAPHER TOGGLE
+                    // GOING OFF, and the first sentence is what that press costs.
+                    //
+                    // Turning Photographer off does not hand a seat back. It leaves
+                    // them holding a REAL streaming licence, taken out of the streaming
+                    // seats this Organisation pays for -- one photographer seat
+                    // returned, one streaming seat spent, R49 a month that was not
+                    // being spent a moment ago. The screen shows this as a mark going
+                    // dark, which is the least expensive-looking thing a press can
+                    // look like, so the money is said in words before it is spent.
+                    "They keep a streaming seat, and that seat is taken from this Organisation's streaming seats and billed like any other - turning Photographer off moves them down a step, it does not hand the seat back. To take a seat back altogether, press Streaming instead. They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
           : gainingPhotographer
@@ -302,7 +312,11 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
               body:
                 to === null
                   ? `Nothing is taken away from them - they have not arrived, so the seat has switched nothing on for them and they have not been told about it. It returns to the Organisation for somebody else, and if it is handed out before they join they will arrive with no seat. You can hold another one for them while one is spare.`
-                  : "The photographer seat returns to the Organisation. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
+                  : // A40, and the same money as the member dialog one row-kind over: a
+                    // step down is not a hand-back. The photographer seat goes back and
+                    // a STREAMING seat is reserved in its place, out of this
+                    // Organisation's streaming pool and billed from now.
+                    "The photographer seat returns to the Organisation and a streaming seat is held for them instead, taken from this Organisation's streaming seats and billed like any other - this moves them down a step rather than giving the seat back. To hold nothing for them, press Streaming instead. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
               confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
             }
           : null,
