@@ -3132,7 +3132,8 @@
             {
               "id": "A-T48",
               "text": "Trigger any Light Table error - easiest is to tap a face marker on a VIDEO and pick a roster name, which still fails on purpose. PASS: the grey message at the top reads as a COMPLETE sentence with both ends on screen, wrapping to two lines if it needs to. FAIL: it runs off the edges like it did on 2250. [A32]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2591. The Apply Focus refusal reads as a complete sentence, both ends on screen."
             },
             {
               "id": "A-T49",
@@ -4381,7 +4382,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3d90bda8",
+      "tip": "d1fe1ef1",
       "deviceBuild": null
     }
   ],
