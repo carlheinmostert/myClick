@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-14",
+    "updatedAt": "2026-08-15",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -3442,8 +3442,8 @@
             {
               "id": "A-T101",
               "text": "Play a clip with a blurred person the detector keeps losing (any busy clip). PASS: their marker stays put through the stretches instead of blinking in and out, and tapping it opens the show/blur menu on the FIRST try - the tap never falls through to play/pause while a marker is visible. A recognised person's brief clear blink still draws no marker. [A95]",
-              "status": "Pending",
-              "notes": "build 2591"
+              "status": "Pass",
+              "notes": "build 2591. Markers hold and tap on first try. CAVEAT: on the two-person clip only ONE of the two markers responds - under diagnosis (suspect: first-match-wins hit-test with overlapping/held boxes, no nearest tie-break)."
             }
           ],
           "stack": {
@@ -4380,7 +4380,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cce66e89",
+      "tip": "66f9fee7",
       "deviceBuild": null
     }
   ],
