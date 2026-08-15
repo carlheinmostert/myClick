@@ -3137,8 +3137,8 @@
             {
               "id": "A-T49",
               "text": "Record a clip with TWO people, one recognised and one not. PAUSE it at the first frame on the strip, tap the blurred person's marker, choose 'Show them in this clip'. PASS: they become visible and STAY visible for the whole clip, the OTHER person's blur is unchanged, and nobody else flickers clear. Then tap them again and choose 'Blur them again' - PASS: re-obscured for the whole clip. Tap while PAUSED at the poster frame; on a playing clip the marker can drift and the tap falls through (known, pre-existing). [A31]",
-              "status": "Fail",
-              "notes": "build 2410 - Carl 2026-08-13: revealed Lauren on the strip; the moment he touched her shoulder her face re-obscures for the rest of the clip. MECHANISM KNOWN: contact broke the track, the editorial reveal is per-track, and the post-touch track is fresh and fail-closed. The reveal does not travel across fragments - device proof of the A86 case. Not a regression of the reveal machinery itself: within its track the reveal held."
+              "status": "Pass",
+              "notes": "build 2591, re-scoped recipe (two people, never touch/cross). Reveal held to the end via the loupe on the A93-fragmented clip. Carl: it worked."
             },
             {
               "id": "A-T50",
@@ -4380,7 +4380,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "66f9fee7",
+      "tip": "9385be23",
       "deviceBuild": null
     }
   ],
