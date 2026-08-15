@@ -75,9 +75,34 @@
 -- for — and the promise is a fact about the invitation, not a stage in the ladder. The
 -- standing is computed from it here, in one place, exactly as every other word is.
 --
+-- ===========================================================================
+-- address_status IS A CLOSED VOCABULARY TOO, and A30 adds a word to it.
+-- ===========================================================================
+-- Members carry on_record / none_recorded / account_closed (0112). Invitation rows
+-- carried exactly one word, 'addressed', because an invitation row without an address
+-- was not returned at all. A30 gives them a second:
+--
+--   addressed          the invitation still holds the address it was sent to
+--   address_forgotten  (A30) it HAD one and we let it go — thirty days after the
+--                      invitation was revoked or expired
+--                      (_sweep_dead_organisation_invitation_addresses), paying the
+--                      retention debt ADR-0058 §4 recorded. `address` is NULL on this
+--                      row, and this word is the only thing standing between that null
+--                      and an empty cell
+--
+-- THE WORD AND THE PREDICATE ARE ONE CHANGE, not two. The arm below used to select on
+-- `addressee_email is not null`, so nulling the column did not blank the cell — it
+-- removed the ROW, silently, from the table an administrator reads to answer "did we
+-- ever invite this person". Widening the predicate without adding the word would have
+-- traded a vanished row for a blank one, which is the same failure wearing different
+-- clothes. See the arm's own comment, and the header of the sweep.
+--
 -- A REDEEMED ADDRESSED INVITATION IS NOT RETURNED AT ALL. used_count > 0 means the
 -- person is now a member, and they are already on this list as a member row. Showing
--- both would be one human rendered twice.
+-- both would be one human rendered twice. It is also swept at accept time — accept
+-- copies the address onto the membership row with stronger provenance — so a redeemed
+-- invitation is both nulled AND excluded, and the used_count clause is what makes the
+-- second of those independent of the first.
 --
 -- THAT DEDUPE IS KEYED ON THE TOKEN REDEEMED, SO ONE CASE ESCAPES IT, and this
 -- paragraph used to claim it could not. If the person an addressed invitation was
@@ -352,7 +377,14 @@ as $$
                i.addressee_email                                 as address,
                null::public.organisation_contact_provenance      as address_provenance,
                null::timestamptz                                 as address_recorded_at,
-               'addressed'::text                                 as address_status,
+               -- A30 — THE RETENTION SWEEP GETS A WORD, and this is the whole of what
+               -- stops it being a silent deletion. See the header block above the
+               -- vocabulary: a swept row has a NULL address, and the arm below still
+               -- returns it, so without a word here the cell would render empty and
+               -- the row would read as a rendering fault.
+               case when i.addressee_email_forgotten_at is not null
+                    then 'address_forgotten'
+                    else 'addressed' end::text                   as address_status,
                i.role,
                case
                    when i.revoked_at is not null then 'invitation_cancelled'
@@ -395,8 +427,20 @@ as $$
           left join held h on h.invitation_id = i.id
          cross join gate g
          where i.organisation_id  = p_organisation_id
-           and i.addressee_email is not null
-           -- A redeemed invitation is a member now, and is on this list as one.
+           -- A30 — THIS PREDICATE IS THE TRAP THE SWEEP WALKED INTO, and the second
+           -- disjunct is the repair. It used to read `addressee_email is not null`
+           -- alone, which meant nulling the column did not blank a cell — it made the
+           -- ROW DISAPPEAR from this table, silently, thirty days after a
+           -- cancellation. addressee_email_forgotten_at is what separates the two
+           -- states a bare null collapses: a COHORT LINK never had an address and is
+           -- correctly absent, while a SWEPT invitation had one and we let it go, and
+           -- an administrator asking "did we ever invite this person" is owed that row
+           -- and the word above.
+           and (i.addressee_email is not null
+                or i.addressee_email_forgotten_at is not null)
+           -- A redeemed invitation is a member now, and is on this list as one. It is
+           -- also swept at accept time, so this clause is what keeps a redeemed row
+           -- out despite the disjunct above.
            and i.used_count = 0
            and g.ok
     ),
@@ -434,7 +478,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_photographer_seat, awaiting_streaming_seat, awaiting_seat, awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, A28 added the three awaiting-a-seat words for an invitation minted promising a licence that could not be seated - nothing has been emailed to those people, so they sort FIRST, and the word names the product because giving them one is the administrator''s next act - and A29 made ''removed'' vestigial: removal deletes the membership row, so a removed person leaves this table rather than sitting on it behind a Reinstate button, and the word survives only because the enum does. A redeemed invitation is not returned, because that person is now a member row. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_photographer_seat, awaiting_streaming_seat, awaiting_seat, awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, A28 added the three awaiting-a-seat words for an invitation minted promising a licence that could not be seated - nothing has been emailed to those people, so they sort FIRST, and the word names the product because giving them one is the administrator''s next act - and A29 made ''removed'' vestigial: removal deletes the membership row, so a removed person leaves this table rather than sitting on it behind a Reinstate button, and the word survives only because the enum does. A redeemed invitation is not returned, because that person is now a member row. address_status is a closed vocabulary as well (on_record / none_recorded / account_closed for members, addressed for invitations), and A30 adds ''address_forgotten'': the retention sweep nulls addressee_email thirty days after an invitation was revoked or expired, and this arm selects invitation rows on the address being present - so the word and the widened predicate that keeps a swept row on the table are ONE change, because nulling the column alone would have made the row VANISH silently and widening alone would have rendered a blank cell. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;

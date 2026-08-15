@@ -161,7 +161,19 @@ begin
 
     -- See the header: a cohort link names nobody, so a seat held against it has no
     -- arrival to wait for and would bind to whichever link-holder redeemed first.
-    if v_invitation.addressee_email is null then
+    --
+    -- A30 QUALIFIES THIS ON addressee_email_forgotten_at, and the qualification is
+    -- about the SENTENCE rather than about the outcome. Since the retention sweep
+    -- landed, a null addressee_email has two meanings: a cohort link that never had
+    -- one, and a dead invitation whose address we let go thirty days after it died.
+    -- Both are refused either way — the second falls through to the liveness guard
+    -- immediately below and is refused there. But refused with the RIGHT WORDS: telling
+    -- an administrator that the invitation they addressed to one parent last month "is
+    -- a shareable link rather than an invitation to one person" is a sentence they
+    -- cannot act on and cannot even recognise. A swept row hears "that invitation has
+    -- been cancelled, has expired, or has already been accepted", which is true.
+    if v_invitation.addressee_email is null
+       and v_invitation.addressee_email_forgotten_at is null then
         raise exception 'set_organisation_invitation_licence: invitation % is a shareable link rather than an invitation to one person, so a seat cannot be held for it. Invite them by address first.',
             p_invitation_id
             using errcode = 'insufficient_privilege';

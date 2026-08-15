@@ -259,7 +259,7 @@ test("setOrganisationInvitationLicence is a VOID write, so success must not read
   );
 });
 
-test("inviteOrganisationMembersByEmail names all five parameters the function declares", async () => {
+test("inviteOrganisationMembersByEmail names all six parameters the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
   await makeApi(client).inviteOrganisationMembersByEmail({
     organisationId: "org-1",
@@ -267,6 +267,7 @@ test("inviteOrganisationMembersByEmail names all five parameters the function de
     role: "member",
     expiry: "2026-08-23T00:00:00.000Z",
     product: "photographer",
+    message: "Sports day photos are up.",
   });
   assert.deepEqual(client.calls, [
     {
@@ -282,9 +283,29 @@ test("inviteOrganisationMembersByEmail names all five parameters the function de
         // silently go back to minting licence-less invitations, which is the exact
         // defect A28 exists to close.
         p_product: "photographer",
+        // A30. One message for the whole paste, carried into the email as a block
+        // headed with the Organisation's name.
+        p_message: "Sports day photos are up.",
       },
     },
   ]);
+});
+
+test("an absent message is sent as a real null, not as undefined", async () => {
+  // PostgREST drops an undefined key from the JSON body, so the parameter would simply
+  // not be named and the SQL default would apply -- which lands in the same place today
+  // and would stop doing so the moment that default changed. A null is the console
+  // SAYING there is no message rather than declining to mention it.
+  const client = fakeClient({ data: [], error: null });
+  await makeApi(client).inviteOrganisationMembersByEmail({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    role: "member",
+    expiry: "2026-08-23T00:00:00.000Z",
+    product: "streaming",
+  });
+  assert.equal(client.calls[0].args.p_message, null);
+  assert.ok("p_message" in client.calls[0].args, "p_message was not named at all");
 });
 
 test("requestOrganisationSeatChange names all five parameters the function declares", async () => {

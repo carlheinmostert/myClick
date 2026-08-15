@@ -47,13 +47,28 @@
 -- undeliverable_reason, so no mail goes. Gating it here would be a second copy of the
 -- liveness rule with nothing riding on it.
 --
--- THE RETURNS TABLE CHANGED, SO 0127 DROPS THE OLD FUNCTION AND THIS FILE RE-GRANTS.
--- A DROP discards the ACL and the CREATE restores Postgres' default of EXECUTE TO
--- PUBLIC; 0018 lost a grant exactly that way and left create_account anon-executable
--- for fourteen migrations. This claim is SERVICE-ROLE ONLY — it hands out recipient
--- addresses — so the revoke below names anon AND authenticated, and
--- supabase/tests/0127_invitation_carries_its_licence.test.sql asserts the result from
--- pg_proc rather than trusting it.
+-- A30 — invitation_message. THE ADMINISTRATOR'S OWN WORDS, written onto the invitation
+-- row by the mint and handed to the mailer here, because this claim is the only channel
+-- the edge function has. Nothing is interpreted on the way: it is stored as typed,
+-- returned as stored, and escaped exactly once at the point it becomes HTML.
+--
+-- IT IS RETURNED HERE AND NOWHERE ELSE THAT AN OUTSIDER CAN REACH.
+-- peek_organisation_invitation deliberately does NOT carry it: that function is
+-- ANON-EXECUTABLE, so anybody who was ever forwarded a link could otherwise read what a
+-- school wrote to one parent. The message goes to the addressee's inbox and stops there.
+--
+-- A RECLAIMED ROW COMPOSES THE SAME MESSAGE, and so does a re-send: both re-read this
+-- row, and the words are on it. That is the whole reason the message is stored per
+-- invitation rather than against a batch.
+--
+-- THE RETURNS TABLE CHANGED TWICE, SO 0127 AND THEN 0130 DROPPED THE OLD FUNCTION AND
+-- THIS FILE RE-GRANTS. A DROP discards the ACL and the CREATE restores Postgres' default
+-- of EXECUTE TO PUBLIC; 0018 lost a grant exactly that way and left create_account
+-- anon-executable for fourteen migrations. This claim is SERVICE-ROLE ONLY — it hands out
+-- recipient addresses, and now an administrator's private note as well — so the revoke
+-- below names anon AND authenticated, and
+-- supabase/tests/0130_invitation_message_and_address_sweep.test.sql asserts the result
+-- from pg_proc rather than trusting it, as 0127's test did before it.
 -- ---------------------------------------------------------------------------
 create or replace function public.claim_organisation_invitation_emails(
     p_limit integer default 50
@@ -65,7 +80,8 @@ returns table (
     recipient_email      text,
     occurred_at          timestamptz,
     undeliverable_reason text,
-    held_product         public.licence_product
+    held_product         public.licence_product,
+    invitation_message   text
 )
 language plpgsql
 security definer
@@ -100,7 +116,8 @@ begin
                    i.revoked_at,
                    i.expiry,
                    i.used_count,
-                   i.max_uses
+                   i.max_uses,
+                   i.invitation_message
     )
     select u.id,
            u.organisation_id,
@@ -126,7 +143,12 @@ begin
                    then 'organisation is missing or not active'
                else null
            end,
-           l.product
+           l.product,
+           -- A30. Returned even on an UNDELIVERABLE row, which costs nothing and is
+           -- one fewer conditional: the mailer sends nothing at all when
+           -- undeliverable_reason is set, so there is no shape in which a message
+           -- reaches an inbox the row could not be delivered to.
+           u.invitation_message
       from updated u
       left join public.organisation o on o.id = u.organisation_id
       -- licence_one_seat_per_invitation makes this at most one row per invitation,
@@ -136,7 +158,7 @@ end;
 $$;
 
 comment on function public.claim_organisation_invitation_emails(integer) is
-    'A20 / A28 — service-role claim for the organisation-invitation email drain. Locks pending (and stale sending) invitation rows, returns the Organisation name, addressee_email AND the licence product actually held for that invitation, and surfaces undeliverable_reason for cancelled/expired/redeemed/blank rows rather than skipping them. A28 added held_product because the mailer was blind to the seat and the copy could therefore only hedge; it is read off the LICENCE row, so a NULL means no seat is held and the copy that names none is the honest one. Rows held back for want of a seat sit in email_state = ''awaiting_seat'' and are never claimed, so a claimed row is always one this function can tell the truth about.';
+    'A20 / A28 / A30 — service-role claim for the organisation-invitation email drain. Locks pending (and stale sending) invitation rows, returns the Organisation name, addressee_email, the licence product actually held for that invitation AND the administrator''s own message, and surfaces undeliverable_reason for cancelled/expired/redeemed/blank rows rather than skipping them. A28 added held_product because the mailer was blind to the seat and the copy could therefore only hedge; it is read off the LICENCE row, so a NULL means no seat is held and the copy that names none is the honest one. A30 added invitation_message, which is stored on the invitation row by the mint and is why re-send and a crash-window reclaim both compose the same mail; it is deliberately NOT returned by peek_organisation_invitation, which is anon-executable, so a forwarded link discloses nothing an administrator wrote. Rows held back for want of a seat sit in email_state = ''awaiting_seat'' and are never claimed, so a claimed row is always one this function can tell the truth about.';
 
 revoke execute on function public.claim_organisation_invitation_emails(integer) from public, anon, authenticated;
 grant execute on function public.claim_organisation_invitation_emails(integer) to service_role;

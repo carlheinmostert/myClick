@@ -26,6 +26,7 @@ import {
   // server for and what the renderer lights are the same arithmetic, and the moment
   // this file kept its own copy of it the two could drift a release apart.
   licenceLadderTarget,
+  inviteMessageCount,
   renderAuditRows,
   renderConfirm,
   renderNotice,
@@ -871,6 +872,11 @@ el("org-crumb").addEventListener("click", (event) => {
 el("open-invite-modal").addEventListener("click", () => {
   el("invite-outcome").innerHTML = "";
   paintInviteLicence();
+  // A30. The counter is repainted on open for the same reason the licence picker is:
+  // the box keeps whatever was typed into it last (an administrator inviting three
+  // batches for one shoot should not retype the message three times), so the count
+  // beside it has to be told about that rather than starting at 500 over full text.
+  paintInviteMessageCount();
   el("invite-dialog").showModal();
 });
 
@@ -880,6 +886,17 @@ el("invite-licence").addEventListener("change", () => {
     el("invite-licence").value,
   );
 });
+
+// A30. `input` rather than `keyup`: it fires on paste, on drag-drop and on the
+// autocomplete menu, which is where a five-hundred-character limit actually gets hit.
+el("invite-message").addEventListener("input", paintInviteMessageCount);
+
+// THE COUNT IS A COURTESY, NOT THE ENFORCEMENT. maxlength stops the typing, 0130's
+// CHECK makes an oversized message unrepresentable, and invite_organisation_members_by_email
+// refuses one with a sentence. This just means nobody discovers the limit by hitting it.
+function paintInviteMessageCount() {
+  el("invite-message-count").textContent = inviteMessageCount(el("invite-message").value);
+}
 
 function paintInviteLicence() {
   const select = el("invite-licence");
@@ -1191,6 +1208,10 @@ async function dispatch(button, act) {
       // such option. Read straight off the control rather than remembered in module
       // state, so what is sent is what the administrator can see selected.
       product: el("invite-licence").value,
+      // A30: one message for the whole paste too, and read the same way for the same
+      // reason. Sent raw -- the server trims it, stores a blank as NULL, and refuses
+      // a web address in it with a sentence the console shows verbatim.
+      message: el("invite-message").value,
       // Computed from the browser clock. Minutes of skew are immaterial against a
       // window measured in days, and passing it explicitly keeps what the console
       // asked for visible rather than hidden in a SQL default.

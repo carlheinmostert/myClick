@@ -351,7 +351,13 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
     // that mints the row -- so by the time this resolves, either a seat is held and
     // the email is queued, or no seat was found and the email is deliberately not.
     // There is nothing to wait for in between and nothing here retries.
-    async createInvitations({ organisationId, addresses, product, expiry }) {
+    //
+    // A30: it carries a MESSAGE too, one for the whole paste. A message with a web
+    // address in it is refused by the server for the WHOLE call -- nothing is minted and
+    // nothing is emailed -- which arrives here as an ordinary failure and is shown
+    // verbatim in the modal. That is correct rather than harsh: a batch minted with the
+    // link quietly stripped out would be a batch nobody asked for.
+    async createInvitations({ organisationId, addresses, product, expiry, message }) {
       const result = await perform({
         call: () =>
           api.inviteOrganisationMembersByEmail({
@@ -360,6 +366,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
             role: "member",
             expiry,
             product,
+            message,
           }),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
