@@ -47,9 +47,9 @@
           "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
         },
         {
-          "hash": "fbf74dce1e46f23a43708eef600d4120d0a791398b50ffc3cc330ca2ce951138",
+          "hash": "941d0cb7a691854b7bcecbf4e9be9791a3dd56d1df77aa5cdc784697fcbb8f78",
           "id": "organisation-invitation-link-opens-in-the-app",
-          "load_bearing": false,
+          "load_bearing": true,
           "roles": [
             "member",
             "new"
@@ -58,7 +58,7 @@
             "home",
             "join"
           ],
-          "statement": "An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its own once you are signed in. It keeps for fourteen days, and it is forgotten when you sign out, because an invitation belongs to the account it was sent to, not to the phone it was tapped on."
+          "statement": "An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its own once you are signed in. It keeps for fourteen days, and signing out forgets it, because an invitation belongs to the account it was sent to and not to the phone it was tapped on. There is one exception and you have to ask for it — if you take the app's offer to sign out and come back on the address an invitation was sent to, that one invitation is carried across that one sign-out and comes back up when you return. Nothing else survives a sign-out, a second sign-out carries nothing, and the carried invitation lapses after about an hour."
         },
         {
           "hash": "9086193bf9e1543524d0b3dc086ebef1c3f5a9e3eac1584fe58901e015e67e0d",
@@ -138,6 +138,7 @@
         "icons": []
       },
       "honest_limits": [
+        "One invitation can outlive a sign-out, which is a deliberate exception to the rule that nothing belonging to one account is left sitting in front of the next. It only happens when the person asks for it, it carries one invitation once, and it lapses after about an hour.",
         "A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in about a second and a half and have no recording HUD to explain a hold.",
         "Some development-only diagnostics are intentionally outside the user contract.",
         "The shell's steadiness depends on which camera state each view observes. A view that observes the whole viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather than one the structure guarantees on its own."
@@ -196,7 +197,7 @@
           "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
         },
         {
-          "hash": "84ce551ed7c392c0fba4939631ee8ef7246e12a556feb44bfcf9fd5a7bcb28f8",
+          "hash": "41b437037b93be85fa267ec0aa12829d98a5b9b697630b090f0f42f9eab37760",
           "id": "organisation-invitation-accept",
           "load_bearing": true,
           "roles": [
@@ -206,7 +207,47 @@
           "screens": [
             "join"
           ],
-          "statement": "An Organisation invitation names the Organisation and the role it offers before asking anything of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under your own account, and a licence held for you becomes active at the same moment. An invitation that has expired, been cancelled or already been used reads as not available — the app deliberately does not say which, because the link may be in hands it was never meant for."
+          "statement": "An Organisation invitation names the Organisation and the role it offers before asking anything of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under your own account. If your invitation email named a licence, the Organisation that invited you is paying for it — nothing is billed to you, and it starts working the moment you accept. An invitation that has expired, been cancelled or already been used reads as not available — the app deliberately does not say which, because the link may be in hands it was never meant for."
+        },
+        {
+          "hash": "9549308e6d672bdf95a81800257078492268154c3ae258d4f589270238da2b67",
+          "id": "organisation-invitation-invited-address-decides",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "An Organisation invitation that was sent to a named address can only be accepted by that address. Already being a member of the Organisation, or one of its admins, does not change the answer. Tap one while signed in on a different account and the app tells you so plainly instead of appearing to work. It names the address you are signed in as, and never the address the invitation was sent to — the person it was meant for already knows that, so printing it could only tell the wrong person something new. A refused tap costs the invitation nothing. It is still there for whoever it was sent to."
+        },
+        {
+          "hash": "3c904f129ced103eeb920b06fa208152b9f4ad5f056f7ef8be5d43b5b3ffc80a",
+          "id": "organisation-invitation-sheet-reads-in-full",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "The Organisation invitation sheet is as tall as its own words. It used to open at a fixed height that cut its explanation to a single truncated line, so the part a reader most needed was the part they could not see. Its buttons now sit side by side on one row, the action for the state you are in beside Close, except just after you have joined, where Done stands alone rather than next to a Close that would mean the same thing."
+        },
+        {
+          "hash": "dd7a0c6d502567d09d3a69b65c3b83c85cd9de4747b553b79d0788e4e8f99edf",
+          "id": "organisation-invitation-switch-account-offer",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "When an invitation is refused because you are on the wrong account, the app offers to sign you out so you can come back on the invited address. It is an offer and never happens on its own — signing out costs you a re-authentication, and the account you are on may well be the one you want. The card says what it will do before you agree to it. Take it and your invitation is held while you sign back in with your passkey, and it comes straight back up when you return. Signing back in proves you control the invited address rather than simply claiming it."
         },
         {
           "hash": "7b11fa50af276cf22a8de3ff3eb511666521002a31c1e4f360c0c09329c5a0dd",
@@ -267,7 +308,9 @@
         "icons": []
       },
       "honest_limits": [
-        "Member removal and opt-out are forward-only for copies already exported."
+        "Member removal and opt-out are forward-only for copies already exported.",
+        "An invitation carried across a sign-out is held for that one sign-out and for about an hour. That is deliberately short — it is a journey in progress, not storage. A second sign-out carries nothing, and if it lapses nothing is lost, because the invitation is still in the invitee's inbox and the link still works.",
+        "If the address on your account has changed since you joined an Organisation, an invitation addressed to your old address is refused. Nothing is damaged, but the app cannot tell that apart from a forwarded link and does not try to."
       ],
       "id": "clicks-membership-premises",
       "mental_model": "Membership, photographer permission, administration and recognised-person opt-in are separate relationships.",
@@ -1515,6 +1558,20 @@
           "statement": "Settings has a Viewfinder section with one switch, \"Show zoom pill\". It is on by default so the zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still appear while you drag."
         },
         {
+          "hash": "4432746c44e14330df69054e9a6f0c5353212767e6c58058e58f2cb20817b164",
+          "id": "sign-in-gate-names-a-held-organisation-invitation",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join",
+            "settings"
+          ],
+          "statement": "If you signed out on purpose to come back on the address an Organisation invitation was sent to, the sign-in screen says so instead of meeting you with a bare prompt. It names the Organisation you are part-way through joining and tells you the invitation is held until you are done, so giving up a session does not read as having lost it. It never prints the address the invitation was sent to. This is an unauthenticated screen on a phone that has just been signed out, which is exactly where a forwarded link ends up — the real recipient already knows which address it went to, so showing it here could only tell the wrong person something new. When the Organisation's name is not known, the screen says the same thing without it rather than leaving a gap."
+        },
+        {
           "hash": "a21a050748bd4c40da83c7138e8547c112479c7f0cda3f319edef87b22b32fc3",
           "id": "sign-in-screen-shows-the-mark",
           "load_bearing": false,
@@ -1552,6 +1609,7 @@
       },
       "honest_limits": [
         "Some support information is technical and does not change product behavior.",
+        "The sign-in screen shows one held invitation at a time. If a Click invitation and an Organisation invitation are somehow both waiting, the Click one is the one you see.",
         "myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is currently using, so the Click half will change colour when the real one is picked.",
         "Your own account name is one free-text field. It is not split into a first name and a surname, because we will not guess where someone's surname starts in their own name."
       ],

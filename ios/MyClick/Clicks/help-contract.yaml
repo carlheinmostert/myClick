@@ -118,7 +118,8 @@ implemented:
   - id: organisation-invitation-accept
     statement: An Organisation invitation names the Organisation and the role it offers before asking anything
       of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under
-      your own account, and a licence held for you becomes active at the same moment. An invitation that has
+      your own account. If your invitation email named a licence, the Organisation that invited you is paying
+      for it — nothing is billed to you, and it starts working the moment you accept. An invitation that has
       expired, been cancelled or already been used reads as not available — the app deliberately does not say
       which, because the link may be in hands it was never meant for.
     load_bearing: true
@@ -136,8 +137,73 @@ implemented:
       - ios/MyClickTests/Clicks/OrganisationInviteLinksTests.swift
       - supabase/tests/0105_organisation_invitation.test.sql
       - supabase/tests/0114_addressed_invitations.test.sql
+  - id: organisation-invitation-invited-address-decides
+    statement: >-
+      An Organisation invitation that was sent to a named address can only be accepted by that address.
+      Already being a member of the Organisation, or one of its admins, does not change the answer. Tap one
+      while signed in on a different account and the app tells you so plainly instead of appearing to work.
+      It names the address you are signed in as, and never the address the invitation was sent to — the
+      person it was meant for already knows that, so printing it could only tell the wrong person something
+      new. A refused tap costs the invitation nothing. It is still there for whoever it was sent to.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    - admin
+    screens:
+    - join
+    evidence:
+      code:
+      - ios/MyClick/Clicks/OrganisationInviteView.swift
+      - supabase/schema/functions/accept_organisation_invitation.sql
+      tests:
+      - ios/MyClickTests/Clicks/OrganisationInviteHandoverTests.swift
+      - supabase/tests/0114_addressed_invitations.test.sql
+  - id: organisation-invitation-switch-account-offer
+    statement: >-
+      When an invitation is refused because you are on the wrong account, the app offers to sign you out so
+      you can come back on the invited address. It is an offer and never happens on its own — signing out
+      costs you a re-authentication, and the account you are on may well be the one you want. The card says
+      what it will do before you agree to it. Take it and your invitation is held while you sign back in with
+      your passkey, and it comes straight back up when you return. Signing back in proves you control the
+      invited address rather than simply claiming it.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    screens:
+    - join
+    evidence:
+      code:
+      - ios/MyClick/Clicks/OrganisationInviteView.swift
+      - ios/MyClick/Clicks/PendingOrganisationInviteStore.swift
+      tests:
+      - ios/MyClickTests/Clicks/OrganisationInviteHandoverTests.swift
+  - id: organisation-invitation-sheet-reads-in-full
+    statement: >-
+      The Organisation invitation sheet is as tall as its own words. It used to open at a fixed height that
+      cut its explanation to a single truncated line, so the part a reader most needed was the part they
+      could not see. Its buttons now sit side by side on one row, the action for the state you are in beside
+      Close, except just after you have joined, where Done stands alone rather than next to a Close that
+      would mean the same thing.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    screens:
+    - join
+    evidence:
+      code:
+      - ios/MyClick/Clicks/OrganisationInviteView.swift
+      tests: []
   honest_limits:
   - Member removal and opt-out are forward-only for copies already exported.
+  - An invitation carried across a sign-out is held for that one sign-out and for about an hour. That is
+    deliberately short — it is a journey in progress, not storage. A second sign-out carries nothing, and if
+    it lapses nothing is lost, because the invitation is still in the invitee's inbox and the link still works.
+  - If the address on your account has changed since you joined an Organisation, an invitation addressed to
+    your old address is refused. Nothing is damaged, but the app cannot tell that apart from a forwarded link
+    and does not try to.
   failures: []
 planned:
   status: accepted-not-shipped
