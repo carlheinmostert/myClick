@@ -127,6 +127,21 @@ export function accountLabel(accountId, viewerAccountId, rows) {
   return recordedAddress(accountId, rows) ?? accountId;
 }
 
+// A30 — WHAT A SWEPT INVITATION ROW SAYS WHERE ITS ADDRESS USED TO BE.
+//
+// Two strings, deliberately, and neither is the other's abbreviation. The Member cell
+// holds ONE line and is scanned down a column, so it says the shortest true thing.
+// The note has room for the reason, and the reason is the whole point: this is a
+// retention promise being kept, not a row that lost its data.
+//
+// "No address on the invitation" WOULD HAVE BEEN A LIE. That sentence already exists on
+// this table for a cohort link, which genuinely never named anybody -- and a swept row
+// is the opposite: it named somebody, and we let the name go on purpose. Printing the
+// same words for both would tell an administrator their invitation was never addressed.
+export const ADDRESS_FORGOTTEN_LABEL = "Address removed";
+export const ADDRESS_FORGOTTEN_NOTE =
+  "Address removed 30 days after this invitation ended - we do not keep the addresses of dead invitations";
+
 // WHERE THE ADDRESS CAME FROM, IN WORDS, ON EVERY ROW.
 //
 // "Recorded from the account" means we read it off their account and nobody proved
@@ -140,9 +155,19 @@ export function accountLabel(accountId, viewerAccountId, rows) {
 //
 // An UNRECOGNISED status renders verbatim rather than blank: something added
 // server-side should look odd, not invisible.
+//
+// A30 ADDS 'address_forgotten', WHICH IS AN INVITATION-ROW WORD. The retention sweep
+// nulls an invitation's addressee_email thirty days after it was cancelled or expired,
+// so that row's address really is gone -- which, unaddressed, is exactly the blank cell
+// this comment forbids. An invitation row does not reach contactNote (memberNotes
+// returns early for it), so the two places it is actually rendered are the Member cell
+// and the invitation's own note; the entry is here as well because this table is the
+// rendering of a CLOSED server-side vocabulary and a word missing from it would fall
+// through to the verbatim branch and print an identifier at somebody.
 const CONTACT_STATUS_NOTES = {
   none_recorded: "No address on record",
   account_closed: "This account has been closed",
+  address_forgotten: ADDRESS_FORGOTTEN_NOTE,
 };
 
 export function contactNote(row) {
@@ -495,6 +520,39 @@ export function inviteLicenceHint(dash, selected = "streaming") {
     return `No ${label} seats are spare. Everyone in this list is still invited, and every invitation waits unsent until you give them a seat from their Members row - we never email a licence nobody is holding.`;
   }
   return `${count} ${label} ${count === 1 ? "seat is" : "seats are"} spare. Paste more addresses than that and the rest are still invited - their invitations wait, unsent, until you give them a seat from their Members row.`;
+}
+
+// A30 — THE COUNT UNDER THE MESSAGE BOX.
+//
+// THE LIMIT IS 500 AND IT IS THE SERVER'S. maxlength on the textarea stops the typing,
+// 0130's CHECK makes an oversized message unrepresentable however it arrives, and the
+// mint refuses one with a sentence. This function exists so nobody DISCOVERS the limit
+// by hitting it mid-sentence.
+//
+// IT COUNTS WHAT WILL BE STORED, not what is in the box. The server trims before it
+// stores, so trailing whitespace is not spent characters and reporting it as spent
+// would make the counter disagree with the thing it is counting. A box holding only
+// whitespace is an empty box, and says so rather than reading "3 of 500 used".
+//
+// THE PHRASING TURNS OVER AT THE END. Counting up is the right reading almost all the
+// time ("42 of 500"); it is only in the last stretch that "how much is left" is the
+// question, and that is where somebody is deciding whether to finish the sentence.
+export const INVITE_MESSAGE_LIMIT = 500;
+
+export function inviteMessageCount(value) {
+  const used = typeof value === "string" ? value.trim().length : 0;
+  if (used === 0) {
+    return `Optional. Up to ${INVITE_MESSAGE_LIMIT} characters, no web addresses.`;
+  }
+  const left = INVITE_MESSAGE_LIMIT - used;
+  if (left <= 50) {
+    return left === 1
+      ? "1 character left."
+      : left <= 0
+        ? "No characters left."
+        : `${left} characters left.`;
+  }
+  return `${used} of ${INVITE_MESSAGE_LIMIT} characters.`;
 }
 
 // WHAT A HELD SEAT SAYS ON THE ROW OF THE PERSON IT IS HELD FOR.
@@ -1138,6 +1196,9 @@ export function memberNotes(row, rows, viewerAccountId) {
     notes.push(
       expires ? `Invited ${invited}, the invitation runs out ${expires}` : `Invited ${invited}`,
     );
+    // A30. Why the Member cell says "Address removed" rather than an address. The
+    // Member cell has room for two words; this is where the reason lives.
+    if (row.address_status === "address_forgotten") notes.push(ADDRESS_FORGOTTEN_NOTE);
     const stranded = strandedInvitationNote(row, rows);
     if (stranded) notes.push(stranded);
     return notes;
@@ -1277,8 +1338,15 @@ export function renderMemberRows(rows, viewerAccountId, options = {}) {
     .map((row) => {
       const invitation = row.row_kind === "invitation";
       const isYou = Boolean(viewerAccountId) && row.account_id === viewerAccountId;
+      // A30. THREE STATES, NOT TWO. An invitation row can now have an address, have
+      // NEVER had one (a cohort link), or have HAD one that the retention sweep let go
+      // thirty days after it died -- and the last two must not share a sentence. See
+      // ADDRESS_FORGOTTEN_LABEL.
       const primary = invitation
-        ? row.address || "No address on the invitation"
+        ? row.address ||
+          (row.address_status === "address_forgotten"
+            ? ADDRESS_FORGOTTEN_LABEL
+            : "No address on the invitation")
         : accountLabel(row.account_id, viewerAccountId, rows);
       const whoClass = isYou ? "you" : row.address ? "email" : "id";
 

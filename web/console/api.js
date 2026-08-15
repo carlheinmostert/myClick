@@ -241,7 +241,21 @@ export function makeApi(client) {
     // held. An address the Organisation has no spare seat for is still minted, and its
     // email is held back rather than sent licence-less; that comes back as the
     // invited_awaiting_seat outcome on its row.
-    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry, product }) {
+    //
+    // A30: it also carries the administrator's own MESSAGE, one for the whole paste
+    // exactly as the licence is. Sent raw. The server trims it, stores a blank as null,
+    // and REFUSES a web address in it with a sentence -- which this console shows
+    // verbatim, like every other RPC refusal (see errors.js). Nothing is validated here
+    // beyond the textarea's own maxlength, because a rule enforced in a browser is not
+    // a rule and this text leaves our DKIM-signed domain to a stranger.
+    async inviteOrganisationMembersByEmail({
+      organisationId,
+      addresses,
+      role,
+      expiry,
+      product,
+      message,
+    }) {
       return unwrap(
         await client.rpc("invite_organisation_members_by_email", {
           p_organisation_id: organisationId,
@@ -249,6 +263,7 @@ export function makeApi(client) {
           p_role: role,
           p_expiry: expiry,
           p_product: product,
+          p_message: message ?? null,
         }),
         "invite_organisation_members_by_email",
       );

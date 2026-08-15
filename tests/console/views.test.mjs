@@ -22,7 +22,7 @@ import {
   roleLabel,
   auditActionLabel,
 } from "../../web/console/views.js";
-import { MEMBER, PHOTOGRAPHER, INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
+import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
 test("escapeHtml neutralises the five dangerous characters", () => {
   assert.equal(escapeHtml(`<script>&"'`), "&lt;script&gt;&amp;&quot;&#39;");
@@ -168,6 +168,46 @@ test("an address CONFIRMED by invitation is not described as one we merely read 
 
 test("an unrecognised address status renders verbatim rather than blank", () => {
   assert.equal(contactNote({ address_status: "some_future_state" }), "some_future_state");
+});
+
+// ---------------------------------------------------------------------------
+// A30 — THE ROW WHOSE ADDRESS THE RETENTION SWEEP LET GO
+// ---------------------------------------------------------------------------
+
+test("a swept invitation still appears, and says what happened to its address", () => {
+  // THE WHOLE POINT OF address_status ON AN INVITATION ROW. The sweep nulls
+  // addressee_email thirty days after the invitation died. Rendering `row.address`
+  // straight would print an empty cell -- and list_organisation_member_rows selecting
+  // on the address alone would have removed the row entirely, silently, from the table
+  // an administrator reads to answer "did we ever invite this person".
+  const html = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(html.includes("Address removed"), "the swept row renders no address and no reason");
+  assert.ok(
+    html.includes("30 days after this invitation ended"),
+    "the row never says WHY the address is gone",
+  );
+  // And the row is still a cancelled invitation, which is a separate fact from its
+  // address being gone.
+  assert.ok(html.includes("Cancelled"));
+});
+
+test("a swept invitation does NOT claim it never had an address", () => {
+  // "No address on the invitation" already exists on this table for a cohort link,
+  // which genuinely never named anybody. A swept row is the opposite: it named
+  // somebody and we let the name go on purpose. One sentence for both would tell an
+  // administrator their addressed invitation was never addressed.
+  const swept = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(!swept.includes("No address on the invitation"));
+
+  // The other half of the pair, so this test cannot pass by the sentence having been
+  // deleted outright: a row that really never had an address still says so.
+  const cohort = renderMemberRows(
+    [{ ...INVITATION, address: null, address_status: "addressed" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(cohort.includes("No address on the invitation"));
+  assert.ok(!cohort.includes("Address removed"));
 });
 
 test("your own row still reads You, and carries your recorded address so drift is visible", () => {

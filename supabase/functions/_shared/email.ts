@@ -62,6 +62,13 @@ export interface OrganisationInvitationDelivery {
   // invitation whose promised seat could not be found never reaches this shape: it
   // is held at email_state = 'awaiting_seat' and the claim does not pick it up.
   held_product: "photographer" | "streaming" | null;
+  // A30. The administrator's own words, stored on the invitation row by the mint and
+  // handed over by the claim — this is the only channel that carries them, and
+  // peek_organisation_invitation deliberately does not, because it is anon-executable.
+  // NULL is the ordinary case: most invitations carry no message and the block is
+  // simply not drawn. Optional on the type so a pre-A30 delivery shape still compiles
+  // and reads as "no message" rather than as a missing field.
+  invitation_message?: string | null;
 }
 
 export interface EmailSendResult {

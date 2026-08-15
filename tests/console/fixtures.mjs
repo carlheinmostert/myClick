@@ -143,6 +143,24 @@ export const CANCELLED_INVITATION = {
   licence_product: null,
 };
 
+// A30 — A CANCELLED INVITATION WHOSE ADDRESS THE RETENTION SWEEP HAS LET GO.
+//
+// Thirty days after it died, _sweep_dead_organisation_invitation_addresses nulls
+// addressee_email and list_organisation_member_rows returns the row with
+// address_status = 'address_forgotten'. The row is still HERE, deliberately: a bare
+// null would have made it vanish from the Members table, which is the silent failure
+// the whole address_status vocabulary exists to prevent.
+//
+// It is a distinct fixture from a cohort link rather than a reuse of one, because that
+// is the exact confusion this state has to survive: `address: null` is true of both,
+// and only address_status separates "never had one" from "had one and we let it go".
+export const SWEPT_INVITATION = {
+  ...CANCELLED_INVITATION,
+  invitation_id: "inv-swept",
+  address: null,
+  address_status: "address_forgotten",
+};
+
 // Five photographer seats spare, twenty-eight streaming seats spare, a live pack.
 //
 // THE THREE PACK FIGURES ARE A SHAPE THE SERVER CAN ACTUALLY PRODUCE, and the old
