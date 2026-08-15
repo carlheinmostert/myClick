@@ -2054,6 +2054,13 @@ export function renderAdder(billing, targets, quote, quoteState) {
   // different act, so the sentence names it.
   const floorSentence = (assigned, held) => {
     const used = assigned + held;
+    // NOBODY HOLDS ONE AND THE TARGET IS ALREADY ZERO. The other two sentences both
+    // tell the administrator to go and take a seat back, which here would send them
+    // to the Members page to undo something nobody has done. A seat count cannot be
+    // negative, and saying so is the whole of the answer.
+    if (used === 0) {
+      return "Nobody is holding one, and a seat count cannot go below zero.";
+    }
     if (held <= 0) {
       return `${used} ${used === 1 ? "seat is" : "seats are"} in use, all handed out. Take one back on the Members page to go lower.`;
     }

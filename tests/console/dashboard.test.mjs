@@ -304,6 +304,28 @@ test("with nothing held the floor sentence says so rather than naming a reservat
   assert.ok(!/cancel an invitation/.test(html));
 });
 
+test("AN ORGANISATION HOLDING NONE IS NOT SENT TO UNDO SOMETHING NOBODY DID", () => {
+  // The other two floor sentences both say "take a seat back on the Members page",
+  // which at zero would send an administrator looking for an assignee who does not
+  // exist. A seat count cannot be negative, and saying so is the whole of the answer.
+  const html = renderLicences({
+    dash: DASH,
+    billing: {
+      ...BILLING,
+      photographer_seats_owned: 0,
+      photographer_seats_assigned: 0,
+      photographer_seats_held: 0,
+      photographer_seats_available: 0,
+      photographer_monthly_ex_vat: 0,
+    },
+    pending: { photographer: 0, streaming: 40, topupGb: 0 },
+    nowMs: NOW,
+  });
+  assert.match(html, /Nobody is holding one, and a seat count cannot go below zero/);
+  assert.ok(!/0 seats are in use/.test(html), "the page reported zero seats as being in use");
+  assert.ok(!/Take one back/.test(html), "the page sent an administrator to undo something nobody did");
+});
+
 test("above the floor there is no sentence to say", () => {
   const html = render({ pending: { photographer: 4, streaming: 40, topupGb: 0 } });
   assert.ok(!/data-floor="/.test(downButton(html, "photographer")[0]));
