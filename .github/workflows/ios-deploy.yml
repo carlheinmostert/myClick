@@ -33,11 +33,37 @@ name: iOS Deploy (TestFlight)
 #     would archive, sign and upload to TestFlight as a side effect of "just checking". Worse,
 #     it would ship an app enforcing a licence against a database that may not have had the
 #     migration applied. A separate prefix makes "look" and "ship" different actions.
+#
+#   - push an `apply-staging-*` TAG: runs the schema job FOR REAL -- migrations, canonical
+#     functions and edge functions all land on staging -- and ships NO app. A third prefix
+#     makes "apply" a third action, on the same principle that made "look" the second one.
+#     This exists because a console- or server-only change could previously only reach the
+#     staging database by riding a `deploy-staging-*` tag, which archives, signs and uploads
+#     a build nobody changed. That happened: a breaker touching ZERO files under ios/ still
+#     shipped build 2589 because applying its migrations left no other route.
+#
+#     THE COUPLING IS DELIBERATELY ONE-DIRECTIONAL, and this is the part to not "tidy up"
+#     later. `deploy-staging-*` still applies-then-ships, because the hazard in the header
+#     above is real: an app that enforces a licence against a database which never got the
+#     migration is broken in the field. Shipping therefore REQUIRES applying. Applying does
+#     not require shipping -- schema can move ahead of the app perfectly safely, since the
+#     migrations are additive and idempotent. So `apply-staging-*` is a strict subset of
+#     `deploy-staging-*`, never a parallel path with its own semantics.
+#
+#     REJECTED ALTERNATIVE: reusing the main path's `ios/**`-changed gate on the tag path, so
+#     one tag could decide for itself whether to ship. On a tag push `github.event.before` is
+#     not meaningful, so the diff base would have to be the previous deploy tag -- brittle,
+#     and it silently converts "ship it" into "maybe ship it", which is the opposite of the
+#     principle above. Two explicit prefixes beat one clever tag.
+#
+#     NOTE ON STYLE: the prefix tests below are repeated literally rather than hoisted into a
+#     single `env` variable. GitHub Actions does not expose the `env` context in a job-level
+#     `if:`, so there is no variable to hoist them into -- the repetition is forced, not lazy.
 
 on:
   push:
     branches: [main]
-    tags: ['deploy-staging-*', 'schema-check-*']
+    tags: ['deploy-staging-*', 'apply-staging-*', 'schema-check-*']
 
 concurrency:
   # Never cancel an in-flight upload; let it finish.
@@ -161,13 +187,14 @@ jobs:
       # twice on purpose -- in the `if:` and again inside the step -- mirroring the function
       # apply below. `--require-staging` is the third tooth and the only one that looks at the
       # connection string itself rather than at what this workflow believes it is doing.
+      # Both APPLYING prefixes qualify; only `schema-check-*` is plan-only.
       - name: Apply migrations
-        if: startsWith(github.ref_name, 'deploy-staging-')
+        if: ${{ startsWith(github.ref_name, 'deploy-staging-') || startsWith(github.ref_name, 'apply-staging-') }}
         run: |
           set -euo pipefail
           # Re-assert the invariant where the action happens, not only in the `if:` above.
           case "${{ github.ref_name }}" in
-            deploy-staging-*) ;;
+            deploy-staging-*|apply-staging-*) ;;
             *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
           esac
           scripts/apply-migrations.sh --require-staging
@@ -175,9 +202,10 @@ jobs:
       # ---------------------------------------------------------------------------------
       # FUNCTIONS SECOND.
       #
-      # On a `deploy-staging-*` tag the step above has already landed the migrations, so this
-      # plan runs against a target that is up to date and the apply script's own ordering
-      # guard passes -- which is precisely the proof that the applier did its job.
+      # On a `deploy-staging-*` or `apply-staging-*` tag the step above has already landed the
+      # migrations, so this plan runs against a target that is up to date and the apply
+      # script's own ordering guard passes -- which is precisely the proof that the applier
+      # did its job.
       #
       # On a `schema-check-*` tag nothing was applied, so migrations may still be pending. The
       # function plan cannot run in that state: its gate (c) refuses, by design, before it
@@ -186,11 +214,11 @@ jobs:
       # as many words. The migration plan above has already listed exactly what is pending.
       # ---------------------------------------------------------------------------------
       - name: Plan (DRY_RUN, applies nothing)
-        if: ${{ startsWith(github.ref_name, 'deploy-staging-') || steps.migplan.outputs.pending == '0' }}
+        if: ${{ startsWith(github.ref_name, 'deploy-staging-') || startsWith(github.ref_name, 'apply-staging-') || steps.migplan.outputs.pending == '0' }}
         run: DRY_RUN=1 scripts/apply-schema-functions.sh
 
       - name: Why the function plan did not run
-        if: ${{ !startsWith(github.ref_name, 'deploy-staging-') && steps.migplan.outputs.pending != '0' }}
+        if: ${{ !startsWith(github.ref_name, 'deploy-staging-') && !startsWith(github.ref_name, 'apply-staging-') && steps.migplan.outputs.pending != '0' }}
         run: |
           echo "The function plan was skipped: ${{ steps.migplan.outputs.pending }} migration(s) are pending"
           echo "on the target, and the canonical functions must never be planned -- let alone applied --"
@@ -200,12 +228,12 @@ jobs:
       # THE FUNCTION APPLY. Gated on the TAG PREFIX, not on an input or a variable, so there is
       # no value anyone can pass that turns a `schema-check-*` run into an apply.
       - name: Apply
-        if: startsWith(github.ref_name, 'deploy-staging-')
+        if: ${{ startsWith(github.ref_name, 'deploy-staging-') || startsWith(github.ref_name, 'apply-staging-') }}
         run: |
           set -euo pipefail
           # Re-assert the invariant where the action happens, not only in the `if:` above.
           case "${{ github.ref_name }}" in
-            deploy-staging-*) ;;
+            deploy-staging-*|apply-staging-*) ;;
             *) echo "::error::refusing to apply from tag '${{ github.ref_name }}'" >&2; exit 1 ;;
           esac
           scripts/apply-schema-functions.sh
@@ -213,12 +241,20 @@ jobs:
       - name: Say which mode this was
         if: always()
         run: |
-          if [ "${{ startsWith(github.ref_name, 'deploy-staging-') }}" = "true" ]; then
+          if [ "${{ startsWith(github.ref_name, 'deploy-staging-') || startsWith(github.ref_name, 'apply-staging-') }}" = "true" ]; then
+            # Say plainly whether an app follows, so the reader never has to infer it from the
+            # tag prefix. This is the whole distinction `apply-staging-*` was added to make.
+            if [ "${{ startsWith(github.ref_name, 'apply-staging-') }}" = "true" ]; then
+              ships="no — \`apply-staging-*\` applies schema and edge functions only"
+            else
+              ships="yes — \`deploy-staging-*\` also uploads to the dev TestFlight"
+            fi
             {
               echo "### Schema: APPLIED (tag \`${{ github.ref_name }}\`)"
               echo ""
               echo "- migrations pending before the run: \`${{ steps.migplan.outputs.pending }}\`"
               echo "- canonical functions: applied"
+              echo "- app ships: $ships"
             } >> "$GITHUB_STEP_SUMMARY"
           else
             {
@@ -228,25 +264,254 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # ---------------------------------------------------------------------------------------
+  # EDGE FUNCTIONS: supabase/functions/** -> the staging project's Deno runtime
+  #
+  # Until this job existed, NOTHING deployed edge functions. There was no `supabase functions
+  # deploy` anywhere in .github/ or scripts/ -- only hand-typed commands in handover docs. The
+  # consequence was silent and repeatable: PR #1171 changed supabase/functions/_shared/
+  # email-core.mjs, the branch merged and deployed, and the invitation email kept sending the
+  # OLD copy, because "deployed" had never included the functions and nobody redeployed them by
+  # hand. The database moved; the functions did not. This job closes that gap.
+  #
+  # RUNS ON THE APPLYING PREFIXES ONLY, and `needs: [schema]`. Deploying a function is an
+  # APPLY, so `schema-check-*` (plan-only) must not reach it. The dependency is an ordering
+  # requirement, not decoration: functions call RPCs, so a function must never arrive ahead of
+  # the migration that defines what it calls. `needs` + a plain `if:` (no `always()`) gives
+  # exactly that -- a failed schema job blocks this one.
+  #
+  # DEPLOY-ALL, ENUMERATED BY THE CLI FROM THE DIRECTORY -- never a hand-list, and never a
+  # changed-files heuristic. supabase/functions/_shared/ fans out across all 14 functions, so
+  # "which functions changed?" is only answerable by walking the import graph: a one-line edit
+  # to email-core.mjs changes the behaviour of every function that imports it. Deploy-all is
+  # idempotent (the CLI reports "No change found" and skips the upload when the bundle hash
+  # matches), so the cost of being correct here is a few seconds. A hand-list would go stale
+  # the first time somebody adds a function and forgets this file.
+  #
+  # RUN FROM THE REPO ROOT WITH --project-ref, AND THIS IS THE SHARP EDGE. Passing a ref
+  # instead of `supabase link` keeps the CLI reading supabase/config.toml, which is where the
+  # per-function `verify_jwt` flags live. 8 of the 13 [functions.*] blocks are
+  # `verify_jwt = false`, and three carry written warnings that a redeploy defaulting to true
+  # 401s the cron drain. That is not hypothetical -- it has already caused an outage:
+  # send-organisation-invitations returning UNAUTHORIZED_NO_AUTH_HEADER left invitations stuck
+  # at email_state = pending forever while the console cheerfully reported the invite as sent.
+  # The CLI's only per-deploy override is the blunt `--no-verify-jwt`, which would flip ALL of
+  # them, so config.toml is not merely the tidy way to hold these flags -- it is the only way.
+  # Verified by hand on CLI 2.90.0 before this job was written: deploying from the repo root
+  # with --project-ref preserved every flag, all 8 false and all 6 true, with no per-function
+  # argument. Bundling happens in Docker, as it did in that check; `--use-api` is deliberately
+  # NOT passed, so CI runs the same path that was verified.
+  #
+  # NO --prune. Pruning deletes functions present on the project but absent locally, which
+  # turns a bad checkout into data loss. Deploying is additive here; removals stay manual.
+  #
+  # VERIFIED WITH A LIVE PROBE, NOT A LOG LINE. "Deployed Functions on project ..." only proves
+  # the upload was accepted; it says nothing about the gate in front of it. So every function
+  # declared `verify_jwt = false` is POSTed with NO Authorization header and asserted NOT to
+  # come back with the gateway's UNAUTHORIZED_NO_AUTH_HEADER. Note what a PASS looks like: a
+  # 401 or 403 from the function's OWN dispatch-secret check is CORRECT and expected -- the
+  # request got through the gateway and reached our code, which is exactly the property under
+  # test. Asserting 2xx would be wrong: it would demand these functions accept an unauthorised
+  # caller. The two cases are both 401, so the status code cannot tell them apart; the
+  # discriminating signal is the `sb-error-code` header, which only the gateway sets.
+  #
+  # FAILS LOUDLY, BUT DOES NOT GATE THE TESTFLIGHT UPLOAD. The migration coupling exists
+  # because a shipped app can enforce a rule the database lacks -- a broken schema makes the
+  # binary wrong. An edge function is not on that path: it runs server-side and is redeployable
+  # in seconds without touching the app. Blocking a signed build on a function deploy would
+  # trade a real, slow cost for a hazard that does not exist. So `deploy` does not list this
+  # job in `needs:`; a red run here is loud and fixable on its own.
+  # ---------------------------------------------------------------------------------------
+  deploy-functions:
+    name: Deploy edge functions
+    needs: [schema]
+    if: ${{ startsWith(github.ref_name, 'deploy-staging-') || startsWith(github.ref_name, 'apply-staging-') }}
+    # A FIXED group, for the same reason the schema job uses one: two tags pushed close
+    # together must not deploy functions to one project concurrently.
+    concurrency:
+      group: deploy-functions-staging
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Required: SUPABASE_ACCESS_TOKEN (secret) and SUPABASE_STAGING_PROJECT_REF (variable)
+    # live on this environment. Without it the job gets neither.
+    environment: staging
+    permissions:
+      contents: read
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      PROJECT_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+      # Pinned in the file, in the open, on purpose. A repository variable is typed into a web
+      # form by a human and can be mistyped or repointed; a literal in a reviewed file cannot
+      # change without a diff somebody reads. Project refs are not secret -- the client already
+      # ships the staging one -- so pinning it here costs nothing and makes a mismatch
+      # diagnosable from the log instead of mysterious.
+      EXPECTED_PROJECT_REF: gjwsgizrruxhviuffhqj
+      # Production. Named explicitly so the refusal can say WHY, and so a grep for this ref
+      # finds the guard that keeps it unreachable from here.
+      FORBIDDEN_PROJECT_REF: wmfunnzchykqkkeuqmev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Refuse any project but staging
+        run: |
+          set -euo pipefail
+          if [ -z "${PROJECT_REF:-}" ]; then
+            echo "::error::SUPABASE_STAGING_PROJECT_REF is empty or missing on the 'staging' environment." >&2
+            exit 1
+          fi
+          if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+            echo "::error::SUPABASE_ACCESS_TOKEN is empty or missing on the 'staging' environment." >&2
+            exit 1
+          fi
+          if [ "$PROJECT_REF" = "$FORBIDDEN_PROJECT_REF" ]; then
+            echo "::error::refusing to deploy functions to PRODUCTION ($FORBIDDEN_PROJECT_REF)." >&2
+            exit 1
+          fi
+          if [ "$PROJECT_REF" != "$EXPECTED_PROJECT_REF" ]; then
+            echo "::error::project ref '$PROJECT_REF' is not staging ('$EXPECTED_PROJECT_REF'). Refusing." >&2
+            exit 1
+          fi
+          echo "Target project ref: $PROJECT_REF (staging)."
+
+      - uses: supabase/setup-cli@v1
+        with:
+          # Pinned, not "latest", matching supabase-sql-tests.yml. The verify_jwt-from-
+          # config.toml behaviour this job depends on was verified on exactly this version.
+          version: 2.90.0
+
+      - name: Deploy every function in supabase/functions/
+        run: |
+          set -euo pipefail
+          # From the repo root and with no function name: the CLI enumerates the directory
+          # itself. Verified on 2.90.0 that this bundles exactly the 14 function directories
+          # and skips _shared/ (a leading underscore is not a function) along with its three
+          # *.test.mjs / *_test.ts files, which are pulled in only as dependencies where a
+          # function actually imports them.
+          supabase functions deploy --project-ref "$PROJECT_REF"
+
+      - name: Prove verify_jwt survived the redeploy
+        run: |
+          set -euo pipefail
+          BASE="https://${PROJECT_REF}.supabase.co"
+
+          # Read the expected gate for every function straight out of config.toml -- the same
+          # file the CLI read when deploying. Deriving both sides from one source is what stops
+          # this assertion from rotting: add a function tomorrow and it is covered with no edit
+          # here. Blocks end at the next [section] header, so a stray verify_jwt elsewhere in
+          # the file cannot be misattributed to the last function seen.
+          decl="$(awk '
+            /^\[functions\./ { n=$0; sub(/^\[functions\./,"",n); sub(/\].*$/,"",n); cur=n; next }
+            /^\[/ { cur=""; next }
+            cur != "" && $0 ~ /^[[:space:]]*verify_jwt[[:space:]]*=/ {
+              print cur, (($0 ~ /=[[:space:]]*false/) ? "false" : "true"); cur=""
+            }
+          ' supabase/config.toml)"
+
+          open="$(printf '%s\n' "$decl" | awk '$2=="false"{print $1}')"
+          guarded="$(printf '%s\n' "$decl" | awk '$2=="true"{print $1}')"
+          n_open="$(printf '%s\n' "$open" | grep -c . || true)"
+
+          # A parse that silently yields nothing would make every assertion below vacuously
+          # true -- the exact shape of failure this repo refuses elsewhere. Fail instead.
+          if [ "$n_open" -eq 0 ]; then
+            echo "::error::parsed ZERO verify_jwt=false functions from supabase/config.toml -- the probe would prove nothing." >&2
+            exit 1
+          fi
+          echo "Probing $n_open function(s) declared verify_jwt = false, with NO Authorization header."
+
+          fail=0
+
+          # THE ASSERTION. A 401/403 from the function's own secret check is a PASS: the
+          # request cleared the gateway and ran our code. The failure being hunted is the
+          # gateway answering first, which it marks with sb-error-code: UNAUTHORIZED_NO_AUTH_HEADER.
+          while IFS= read -r fn; do
+            [ -n "$fn" ] || continue
+            hdr="$(mktemp)"; body="$(mktemp)"
+            code="$(curl -sS -m 30 -o "$body" -D "$hdr" -w '%{http_code}' \
+                      -X POST "$BASE/functions/v1/$fn" \
+                      -H 'Content-Type: application/json' -d '{}' || echo 000)"
+            sb="$(awk 'BEGIN{IGNORECASE=1} /^sb-error-code:/ {gsub(/\r/,""); print $2; exit}' "$hdr")"
+
+            # A transport failure or a 404 must not pass by default: neither carries an
+            # sb-error-code, so testing only for that string would read them as healthy.
+            if [ "$code" = "000" ]; then
+              echo "::error::$fn -- no HTTP response from $BASE" >&2; fail=1
+            elif [ "$code" = "404" ]; then
+              echo "::error::$fn -- HTTP 404, the function is not deployed" >&2; fail=1
+            elif [ "${sb:-}" = "UNAUTHORIZED_NO_AUTH_HEADER" ]; then
+              echo "::error::$fn -- the gateway rejected an unauthenticated call ($sb). config.toml says verify_jwt = false, so the deploy did NOT honour it. Any cron drain calling this function is now 401ing." >&2
+              fail=1
+            else
+              echo "  pass  $fn -- HTTP $code, reached the function (sb-error-code=${sb:-none})"
+            fi
+            rm -f "$hdr" "$body"
+          done <<< "$open"
+
+          # The mirror image, and a real regression if it ever trips: a function that is
+          # SUPPOSED to be JWT-guarded but answers an unauthenticated caller has quietly become
+          # public. Nothing else in CI would notice.
+          while IFS= read -r fn; do
+            [ -n "$fn" ] || continue
+            hdr="$(mktemp)"
+            code="$(curl -sS -m 30 -o /dev/null -D "$hdr" -w '%{http_code}' \
+                      -X POST "$BASE/functions/v1/$fn" \
+                      -H 'Content-Type: application/json' -d '{}' || echo 000)"
+            sb="$(awk 'BEGIN{IGNORECASE=1} /^sb-error-code:/ {gsub(/\r/,""); print $2; exit}' "$hdr")"
+            if [ "$sb" = "UNAUTHORIZED_NO_AUTH_HEADER" ]; then
+              echo "  pass  $fn -- gateway-guarded, as config.toml declares"
+            else
+              echo "::error::$fn -- config.toml says verify_jwt = true, but an unauthenticated POST was NOT rejected by the gateway (HTTP $code, sb-error-code=${sb:-none}). This function is exposed." >&2
+              fail=1
+            fi
+            rm -f "$hdr"
+          done <<< "$guarded"
+
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::edge functions deployed, but the JWT gates do not match supabase/config.toml." >&2
+            exit 1
+          fi
+          echo "All verify_jwt gates match supabase/config.toml."
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### Edge functions: deployed to \`${PROJECT_REF:-unknown}\` (tag \`${{ github.ref_name }}\`)"
+            echo ""
+            echo "- every function under \`supabase/functions/\` was deployed (enumerated by the CLI, not hand-listed)"
+            echo "- \`verify_jwt\` gates probed live against the declarations in \`supabase/config.toml\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   deploy:
     name: Deploy to TestFlight
     needs: [schema]
-    # FOUR CASES, and three of them behave differently. Written to be read, not to be clever:
+    # FIVE CASES, and four of them behave differently. Written to be read, not to be clever:
     #
     #   1. schema-check-* tag      schema SUCCEEDS, but this must NOT ship -> excluded by the
     #                              startsWith guard. "Looking" never ships.
-    #   2. deploy-staging-* tag,   schema SUCCESS  -> ships. The normal dev TestFlight path.
-    #   3. deploy-staging-* tag,   schema FAILURE  -> blocked. `result` is 'failure', which is
+    #   2. apply-staging-* tag     schema SUCCEEDS and really applies, but this must NOT ship
+    #                              -> excluded by its own startsWith guard. "Applying" never
+    #                              ships either. This is the exclusion that makes a server-only
+    #                              change reachable without archiving an app nobody changed.
+    #   3. deploy-staging-* tag,   schema SUCCESS  -> ships. The normal dev TestFlight path.
+    #   4. deploy-staging-* tag,   schema FAILURE  -> blocked. `result` is 'failure', which is
     #                              neither 'success' nor 'skipped'. This is the coupling: a
     #                              broken apply stops the ship -- and since the migration apply
     #                              lives inside that job, a failed MIGRATION blocks the upload
     #                              through this same clause, with nothing extra wired up.
-    #   4. push to main            schema SKIPPED (its `if` is tags-only) -> ships the PROD
+    #   5. push to main            schema SKIPPED (its `if` is tags-only) -> ships the PROD
     #                              lane. `always()` is what lets a skipped dependency through;
     #                              without it GitHub would skip this job too.
+    #
+    # The `deploy-functions` job is deliberately NOT in `needs:` -- see its header for why an
+    # edge-function failure must be loud without blocking this upload.
     if: >-
       ${{ always()
           && !startsWith(github.ref_name, 'schema-check-')
+          && !startsWith(github.ref_name, 'apply-staging-')
           && (needs.schema.result == 'success' || needs.schema.result == 'skipped') }}
     runs-on: [self-hosted, macOS]
     timeout-minutes: 60
@@ -284,6 +549,14 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ github.ref_type }}" = "tag" ]; then
+            # Re-assert where the action happens, not only in the job-level `if:` above --
+            # the same twice-checked pattern the schema job's apply steps use. Only ONE tag
+            # prefix may ship; the other two apply or look. If the job-level guard is ever
+            # loosened by accident, this refuses rather than quietly uploading a build.
+            case "${{ github.ref_name }}" in
+              deploy-staging-*) ;;
+              *) echo "::error::refusing to ship from tag '${{ github.ref_name }}' -- only deploy-staging-* ships an app" >&2; exit 1 ;;
+            esac
             echo "lane=beta_dev" >> "$GITHUB_OUTPUT"
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "Tag ${{ github.ref_name }} -> dev lane (beta_dev) -> myClick-dev TestFlight."
