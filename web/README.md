@@ -2,12 +2,17 @@
 
 ## Table of contents
 
-1. [What is here](#1-what-is-here)
-2. [apple-app-site-association (passkeys + applinks)](#2-apple-app-site-association-passkeys--applinks)
-3. [Hosting requirements](#3-hosting-requirements)
-4. [The TEAMID (filled)](#4-the-teamid-filled)
-5. [join/ — the universal-link invite landing page](#5-join--the-universal-link-invite-landing-page)
-6. [help/ — product Help shell + content pack](#6-help--product-help-shell--content-pack)
+Numbered to match the section headings, which is why 5a precedes 5 — it was added
+above section 5 and its number was never reconciled. Listed in document order so the
+contents match the file rather than tidying over it.
+
+- [1. What is here](#1-what-is-here)
+- [2. apple-app-site-association (passkeys + applinks)](#2-apple-app-site-association-passkeys--applinks)
+- [3. Hosting requirements](#3-hosting-requirements)
+- [4. The TEAMID (filled)](#4-the-teamid-filled)
+- [5a. org-invite/ — Organisation invitation landing page (A20)](#5a-org-invite--organisation-invitation-landing-page-a20)
+- [5. join/ — the universal-link invite landing page](#5-join--the-universal-link-invite-landing-page)
+- [6. help/ — product Help shell + content pack](#6-help--product-help-shell--content-pack)
 
 ## 1. What is here
 
@@ -96,18 +101,34 @@ bundle ids here must match `PRODUCT_BUNDLE_IDENTIFIER` (`camera.myclick.ios`) an
 
 `org-invite/index.html` is served at `/org-invite`. Email invitations link here (not
 Click `/join`, not `console?invite=`). The page peeks the invitation (anon-granted),
-offers a custom-scheme open for an installed app, Accept when a browser session
-already exists, and a console link for existing passkey accounts. No one-tap sign-in
-credential is emailed (register decision 4).
+offers a custom-scheme open for an installed app — **two of them since 2026-08-15, one
+per build flavour**, see below — Accept when a browser session already exists, and a
+console link for existing passkey accounts. No one-tap sign-in credential is emailed
+(register decision 4).
 
 **There is deliberately NO install button here** (founder decision, 2026-08-14). It
 pointed at a `PLACEHOLDER` TestFlight URL that had never worked, and the honest fix was
 removal rather than a real link: there is no App Store listing yet, and a *public*
 TestFlight link on a page reached from a forwardable email would let anyone who was
 ever forwarded one install the closed beta. The page says myClick is in closed testing
-and that whoever invited them will send an install link. `/join` still carries its own
-`TESTFLIGHT_URL` placeholder (section 5) — same dead link, different page, and it was
-left alone because this decision was scoped to the Organisation invitation path.
+and that whoever invited them will send an install link. **On 2026-08-15 the same
+decision was extended to `/join`**, which had been left alone as out of scope — see
+section 5 for the copy, which is deliberately *different* because the inviter there is
+another parent and cannot produce an install link at all.
+
+**Two "open in the app" links, one per flavour** (founder decision, 2026-08-15).
+`URL_SCHEME` is a **per-config** build setting in `ios/project.yml`: Debug and
+ReleaseDev get `myclickdev`, only Release gets `myclick`. So on a tester's phone
+nothing owned the single `myclick://` link this page used to serve, and Safari answered
+"the address is invalid" (confirmed on device). The AASA file was not at fault — it
+lists both app ids and declares `/org-invite?invite=*`. The page cannot detect the
+flavour, so it asks: "Open in myClick" and "Open in the test build", the second
+identified for the reader by the Home Screen name of the dev build, *myClick dev*.
+The second link is one `<span>` plus one script line, deletable together at public
+launch. Rejected: probe-then-fall-back (an unregistered scheme raises the
+invalid-address alert immediately, so the probe fires the very error being removed) and
+scheme-from-config (no framework, no build step, and one Vercel project serves both
+flavours from the same origin). `/join` carries the same pair for the same reason.
 
 ## 5. join/ — the universal-link invite landing page
 
@@ -125,10 +146,22 @@ What it does, entirely client-side (no server call, server-blind):
   link the inviter chose to send; nothing is fetched, so no plaintext name touches any server
   (same server-blind posture as the in-app preview). The preview text is set with
   `textContent` (never `innerHTML`), so a hostile link param cannot inject markup.
-- "Get myClick" button → a `TESTFLIGHT_URL` placeholder (one-line swap to the public TestFlight
-  link, then the App Store URL at launch).
-- "Already have myClick? Tap to join" → a `myclick://join` + the same query, the custom-scheme
-  fallback for the rare case the universal link did not intercept.
+- **No install button** (founder decision, 2026-08-15). It carried a `TESTFLIGHT_URL`
+  placeholder that had never worked, and it goes for the reasons section 5a already records
+  for `/org-invite`: no App Store listing, and a *public* TestFlight link on a page reached
+  from a forwardable invite link defeats the meaning of a closed beta.
+- **The replacement copy is NOT the org-invite copy, and that is the point.** `/org-invite`
+  can say that whoever invited you will send an install link, because an Organisation admin
+  invited you and an admin can do that. Here the inviter is **another parent**, who cannot add
+  a tester to anything — only we can, by hand, in App Store Connect. So this page says the
+  beta is a short list we add people to by hand, that it is not the inviter's to hand out, and
+  that keeping the link is all that is needed for later. It points the reader at nobody and
+  promises no link.
+- "Already have myClick? **Open in myClick**" → `myclick://join` + the same query, the
+  custom-scheme fallback for the rare case the universal link did not intercept.
+- "Is yours called myClick dev? **Open in the test build**" → `myclickdev://join` + the same
+  query. Same per-config-`URL_SCHEME` reason as section 5a, and deletable in one piece the
+  same way.
 
 It matches the brand-neutral `index.html` style (same CSS variables, light/dark via
 `prefers-color-scheme`, the `my`**`Click`** wordmark, no accent colour) and is `noindex`.
