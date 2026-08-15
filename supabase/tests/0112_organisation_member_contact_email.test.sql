@@ -65,6 +65,9 @@ declare
     v_org2    uuid;
     v_token   text;
     v_token2  text;
+    -- B.1's UNADDRESSED cohort token. Its own variable rather than a reuse of
+    -- v_token2, which is still holding the v_org2 invitation minted in the setup.
+    v_tok_open text;
     v_email   text;
     v_prov    public.organisation_contact_provenance;
     v_status  text;
@@ -166,13 +169,70 @@ begin
         'B: the recorded address followed a change to auth.users -- it is meant to be a snapshot, got '
         || coalesce(v_email, '<null>');
 
-    perform public.accept_organisation_invitation(v_token);
+    --    B.1 THE NO-OP ITSELF, PROBED ON AN UNADDRESSED TOKEN. It used to be probed
+    --        with the addressed one above, and A39 made that a refusal rather than a
+    --        no-op (B.2 asserts the refusal). The property under test here is
+    --        unchanged and still worth a guard: an already-ACTIVE member re-presenting
+    --        a token must write NOTHING, whatever the token is. The unaddressed
+    --        cohort shape is the path where the membership short-circuit is still the
+    --        first thing accept looks at, so it is where the no-op now lives.
+    --
+    --        The moved address is what gives this teeth, exactly as before: now() is
+    --        frozen, so a writer that erased and re-recorded would stamp an identical
+    --        timestamp -- only a changed VALUE can betray it.
+    perform pg_temp.become(v_admin);
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, null)
+    returning id::text into v_tok_open;
+    perform pg_temp.become(v_joiner);
+    perform public.accept_organisation_invitation(v_tok_open);
     select m.contact_email into v_email
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 'c-joiner@test.local',
         'A: re-presenting a token to an ALREADY-ACTIVE member rewrote the contact record -- the documented '
         || 'no-op is broken, got ' || coalesce(v_email, '<null>');
+    select i.used_count into v_n from public.organisation_invitation i where i.id = v_tok_open::uuid;
+    assert v_n = 0,
+        'B.1: the already-active no-op counted a redemption, used_count = ' || v_n;
+
+    --    B.2 A39 -- AND ON AN ADDRESSED TOKEN THE SAME MEMBER IS NOW REFUSED, because
+    --        their account address has MOVED and the addressee guard runs ahead of the
+    --        membership short-circuit. Founder decision, asserted at the one site in
+    --        this suite that already reasons about address drift.
+    --
+    --        WHY REFUSE SOMEBODY WHO IS ALREADY IN. Nothing stored here separates
+    --        "the rightful addressee whose address moved" from "a member who simply
+    --        is not the addressee" -- the membership row records the address as at
+    --        joining, not which invitation it was redeemed on. Excusing active
+    --        members would therefore re-open the traced defect in full (0105 case H:
+    --        the account that hit it WAS an active member, and an admin). And the
+    --        refusal costs this member nothing: they are still in, with the same
+    --        role, the same seat and the same recorded address -- the no-op they lose
+    --        was one that wrote nothing anyway. What they gain is a sentence naming
+    --        their CURRENT address, which is how the drift reaches the Organisation
+    --        that needs to know about it.
+    v_raised := false; v_err := '';
+    begin
+        perform public.accept_organisation_invitation(v_token);
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised,
+        'B.2: an active member whose address has moved silently no-opped on an addressed invitation '
+        || 'that is no longer theirs -- the addressee guard is behind the membership short-circuit again';
+    assert v_err like '%wrong_address%',
+        'B.2: the drift refusal lost the stable wrong_address token the client keys on: ' || v_err;
+    assert v_err like '%c-joiner-moved@test.local%',
+        'B.2: the refusal did not name the caller''s CURRENT address, which is the whole actionable part: ' || v_err;
+    --        And it changed nothing: still active, still carrying the address recorded
+    --        at joining.
+    select m.state, m.contact_email into v_state, v_email
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_joiner;
+    assert v_state = 'active', 'B.2: a refused accept disturbed an existing membership';
+    assert v_email = 'c-joiner@test.local',
+        'B.2: a refused accept rewrote the recorded address, got ' || coalesce(v_email, '<null>');
 
     perform pg_temp.become(v_admin);
     select r.contact_email into v_email

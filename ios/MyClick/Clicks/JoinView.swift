@@ -49,10 +49,30 @@ struct JoinView: View {
     /// sheet is exactly as tall as what it holds and rests at the bottom of the screen. SwiftUI has no
     /// "content height" detent, so it is measured. Seeded non-zero so the sheet never presents at zero
     /// height on the first frame.
+    ///
+    /// THE SEED IS ALSO A CEILING UNLESS THE CONTENT IS PINNED TO ITS TRUE HEIGHT — see the
+    /// `.fixedSize` on `content` below. This measure-and-feed-back loop converges DOWNWARD ONLY, and
+    /// `OrganisationInviteView` (cloned from this file) shipped stuck in it.
     @State private var contentHeight: CGFloat = 240
 
     var body: some View {
         content
+            // THE MEASUREMENT'S ONE LOAD-BEARING MODIFIER, and it belongs HERE, on the container.
+            //
+            // The detent is driven by a height measured from a sheet that has already been given a
+            // height, so the loop can only ever shrink: at the 240 seed SwiftUI compresses the body copy
+            // to fit, the GeometryReader measures the COMPRESSED height, and 240 confirms itself. That
+            // is exactly what `OrganisationInviteView` — a clone of this file — shipped doing, proved on
+            // the Simulator on 2026-08-15 by re-seeding at 600 and watching the same copy render in
+            // full.
+            //
+            // This card escaped it only because every `Text` inside `messageStack` carries its own
+            // `.fixedSize`, so today's copy happens to be measured honestly. That is protection by
+            // coincidence: the next state added here, or the next line added to `working(...)` (which
+            // has no such modifier), reintroduces the bug silently. Proposing nil height to the
+            // CONTAINER covers the whole subtree instead, present and future. The per-`Text` modifiers
+            // below are left in place — they are harmless and self-documenting where the copy is.
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 24)
             .padding(.top, 20)
             .padding(.bottom, 24)
