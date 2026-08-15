@@ -4283,7 +4283,7 @@
             "count": 26,
             "building": 0
           },
-          "notes": "Merge target moved from staging to integ/post-2217-wave 2026-08-05. RULE: whatever ships together travels together. The web console is its own deployable (deploy-console.sh, Vercel) so console work targets staging. Anything the iOS app consumes - including the server changes it depends on - goes through the active integration wave, or the two halves reach a phone at different times. This branch carries both the licence gates and the Swift message that renders their refusal, so it rides the wave.",
+          "notes": "Breaker 2 integrated on integ/org-licences-and-invites (tip 5a450e82), PR #1186 into integ/post-2217-wave, MERGEABLE, 24 commits. Carries: Licences page + licence ladder + iris glyph (A34/A40), invitation email + custom message (A35), iOS invite sheet + address decides (A39), invite web pages both URL schemes (A37), CI apply-staging tag + edge function deploy (A36). GREEN: console 540/0, shared email core 85/0, migration ordinals (0129 + 0130 new, no collision), function redefinition diff, migration plan logic, sql-test-rig self-tests. RED, KNOWN AND EXPECTED: Portal E2E - invite-mint-revoke fails because it runs against LIVE staging, whose ledger is at 0128, so invite_organisation_members_by_email(...p_message...) from 0130 is not in the schema cache and get_organisation_billing from 0129 is missing. Clears only once 0129 + 0130 are applied - which is what A36's apply-staging-* tag exists for. RED, REAL BLOCKER: Help contract gate - user-visible behaviour changed without its contract on app-shell, clicks-membership-premises, settings-auth-help, triggered by the iOS invite sheet and sign-in changes. Needs a myclick-help PR linked via --help-pr, or a true exemption. Under diagnosis. MERGE ORDER when green: merge PR #1186, then apply 0129 then 0130 in that order, then deploy the console.",
           "onDeviceBuild": "Not merged",
           "branches": [
             {
@@ -4483,9 +4483,10 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
-          "pr": 1103,
+          "pr": 1186,
           "prs": [
-            1103
+            1103,
+            1186
           ],
           "mergedAtSha": "22424660"
         }
@@ -4499,7 +4500,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "552ce7b4",
+      "tip": "4e813ba3",
       "deviceBuild": null
     }
   ],
