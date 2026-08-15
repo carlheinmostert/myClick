@@ -4409,6 +4409,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A34"
+            },
+            {
+              "branch": "fix/invite-pages-scheme-and-install",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A37"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4428,7 +4435,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2ce6798d",
+      "tip": "48316fa6",
       "deviceBuild": null
     }
   ],
