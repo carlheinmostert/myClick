@@ -47,6 +47,7 @@ final class AppSettings: ObservableObject {
     private static let tickLightTableModalLinkKey = "ticks.lightTableModalLink"
     private static let tickStreamPerfProbeKey = "ticks.streamPerfProbe"
     private static let tickStreamAutoScrollKey = "ticks.streamAutoScroll"
+    private static let tickObscureCostProbeKey = "ticks.obscureCostProbe"
     /// Master switch for the DEBUG-only shell render probe (`ShellRenderProbe`) — the instrument that reports
     /// WHY `RingNavShell`'s body re-evaluates during a drag. Ungated (not behind `#if DEBUG`) so the property
     /// compiles in every build exactly like `memoryWatchdogKey`; only the probe and its Settings row are DEBUG.
@@ -115,6 +116,15 @@ final class AppSettings: ObservableObject {
     static let tickLightTableModalLinkDefault: Bool = true
     static let tickStreamPerfProbeDefault: Bool = true
     static let tickStreamAutoScrollDefault: Bool = true
+
+    /// The viewfinder obscure-cost probe (`ObscureCostProbe`) — DEFAULT FALSE, a deliberate deviation
+    /// from the ticks convention above (Carl's ruling, 2026-08-15). The other ticks default ON because
+    /// ON is the shipped behaviour they disarm; this one is a permanent measuring instrument that,
+    /// armed, appends a diag line for every ~5 s of open camera — on TestFlight phones that is a
+    /// resident file-write cost nobody asked for. So it stays OFF until deliberately armed for a
+    /// measurement. A FALSE default also means the absent-key seed matches `UserDefaults.bool`'s
+    /// missing-key false, unlike its TRUE-defaulting siblings.
+    static let tickObscureCostProbeDefault: Bool = false
 
     /// The shell render probe (AF99c) defaults OFF — it is an instrument armed for one measurement, not a
     /// resident. Off it subscribes to nothing and counts nothing; see `ShellRenderProbe`.
@@ -324,6 +334,14 @@ final class AppSettings: ObservableObject {
     /// never scheduled (the sweep then simply does not auto-scroll); live by construction.
     @Published var tickStreamAutoScroll: Bool {
         didSet { setDiagnosticSwitch(tickStreamAutoScroll, forKey: Self.tickStreamAutoScrollKey) }
+    }
+
+    /// The live viewfinder's obscure-cost probe (`ObscureCostProbe`) — per-frame timing of the camera
+    /// queue's obscure work, one summary line per ~5 s window to its own diag file. Re-read at every
+    /// frame begin, so a flip lands on the next frame; DEFAULT OFF (see `tickObscureCostProbeDefault`
+    /// for the ruling) — off, the probe reads no clock, accumulates nothing and writes nothing.
+    @Published var tickObscureCostProbe: Bool {
+        didSet { setDiagnosticSwitch(tickObscureCostProbe, forKey: Self.tickObscureCostProbeKey) }
     }
 
     /// AF99c — the DEBUG-only shell render probe (`ShellRenderProbe`). ON makes `RingNavShell`'s body report
@@ -693,6 +711,7 @@ final class AppSettings: ObservableObject {
         self.tickLightTableModalLink = Self.storedTickLightTableModalLink(defaults: defaults)
         self.tickStreamPerfProbe = Self.storedTickStreamPerfProbe(defaults: defaults)
         self.tickStreamAutoScroll = Self.storedTickStreamAutoScroll(defaults: defaults)
+        self.tickObscureCostProbe = Self.storedTickObscureCostProbe(defaults: defaults) // absent key -> OFF (the ruled deviation)
         self.shellRenderProbe = Self.storedShellRenderProbe(defaults: defaults)   // absent key -> OFF
         self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         self.streamAutoplay = Self.storedStreamAutoplay(defaults: defaults) // absent key -> true (default ON)
@@ -896,6 +915,14 @@ final class AppSettings: ObservableObject {
     static func storedTickStreamAutoScroll(defaults: UserDefaults = .standard) -> Bool {
         if defaults.object(forKey: tickStreamAutoScrollKey) == nil { return tickStreamAutoScrollDefault }
         return defaults.bool(forKey: tickStreamAutoScrollKey)
+    }
+
+    /// Whether the viewfinder obscure-cost probe may measure and append. Absent key -> OFF (the one
+    /// tick that deliberately defaults false — see `tickObscureCostProbeDefault`). Consulted by
+    /// `ObscureCostProbe.beginFrame` on every camera frame, so a flip is live without a relaunch.
+    static func storedTickObscureCostProbe(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: tickObscureCostProbeKey) == nil { return tickObscureCostProbeDefault }
+        return defaults.bool(forKey: tickObscureCostProbeKey)
     }
 
     /// Whether the DEBUG shell render probe is armed. Absent key -> OFF. Construction-free because

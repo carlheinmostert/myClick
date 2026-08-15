@@ -1222,6 +1222,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.noteMicApplyRoute(route)
         pausePreviewPublishing()
         camera.stop()
+        // Obscure-cost probe: final flush of any partial measurement window now that the camera is no
+        // longer producing frames (every path that stops the camera routes through here). A no-op when
+        // the probe never armed; formatting/IO happens off this thread inside the probe.
+        #if DEBUG || MYCLICK_DEVELOPER
+        ObscureCostProbe.shared.noteCameraStopped()
+        #endif
         // Stop sampling GPS the instant the camera is no longer the active recognition surface (spec
         // §5.2). Without this, foreground location kept sampling after the camera screen disappeared.
         // Idempotent: a no-op if updates were never started (the all-unrestricted user).
@@ -3147,6 +3153,18 @@ extension ViewfinderModel: CameraSessionDelegate {
         // On the camera background (serial) queue — the ONE place `liveCadence` / `cachedLiveBlurBoxes` /
         // `hasCachedLiveDetection` are touched, so they need no lock.
         //
+        // Obscure-cost probe (permanent instrument; see `ObscureCostProbe`): the whole delegate body is
+        // the `frame` bucket, defer-scoped here at the top so every early return is covered. Disarmed
+        // (the default) this is one switch read per frame and nothing else. The cached box set at frame
+        // entry is what the two obscureOnly arms will composite with, so its count / widest box ride
+        // along; the style closure is evaluated at most once per flush window, and only while armed.
+        #if DEBUG || MYCLICK_DEVELOPER
+        ObscureCostProbe.shared.beginFrame(width: frame.width, height: frame.height,
+                                           boxes: cachedLiveBlurBoxes,
+                                           style: { self.currentProcessor().liveStyle.token })
+        defer { ObscureCostProbe.shared.endFrame() }
+        #endif
+        //
         // LIVE-DETECTION THROTTLE (build-417 cpu_resource fix). The per-frame detect -> embed -> match is
         // the dominant continuous GPU / Neural-Engine cost, and it does NOT need to run every ~18fps
         // preview frame. We run it only at `liveDetectionInterval` (~4fps (250ms)); preview frames in between are
@@ -3210,7 +3228,13 @@ extension ViewfinderModel: CameraSessionDelegate {
                     self.stabilized = []
                 }
             }
+            #if DEBUG || MYCLICK_DEVELOPER
+            let probeStart = ObscureCostProbe.shared.stageStartIfArmed()   // suspend-arm obscureOnly
+            #endif
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
+            #if DEBUG || MYCLICK_DEVELOPER
+            ObscureCostProbe.shared.recordObscureOnly(startedAt: probeStart)
+            #endif
             DispatchQueue.main.async { @MainActor in
                 self.publishPreviewFrame(obscured, camState: camState)
             }
@@ -3234,7 +3258,13 @@ extension ViewfinderModel: CameraSessionDelegate {
         if detectThisFrame {
             // FULL live pass: detect -> embed -> match -> obscure. Fail-closed: a nil result publishes nil
             // (no clear frame). On success, cache the blur boxes so the next preview-only frames reuse them.
+            #if DEBUG || MYCLICK_DEVELOPER
+            let probeStart = ObscureCostProbe.shared.stageStartIfArmed()   // 4 Hz detection arm
+            #endif
             let result = processor.process(frame, roster: currentRoster())
+            #if DEBUG || MYCLICK_DEVELOPER
+            ObscureCostProbe.shared.recordFull(startedAt: probeStart)
+            #endif
             if let result {
                 cachedLiveBlurBoxes = result.blurBoxes
                 hasCachedLiveDetection = true
@@ -3285,7 +3315,13 @@ extension ViewfinderModel: CameraSessionDelegate {
             // touch the stabilizer, `recognisedFaces`, or `lastFrameClock` here — the markers are KEPT from
             // the last detection so they don't flicker, and the One-Euro `dt` stays measured between real
             // detections only.
+            #if DEBUG || MYCLICK_DEVELOPER
+            let probeStart = ObscureCostProbe.shared.stageStartIfArmed()   // preview-only obscureOnly
+            #endif
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
+            #if DEBUG || MYCLICK_DEVELOPER
+            ObscureCostProbe.shared.recordObscureOnly(startedAt: probeStart)
+            #endif
             DispatchQueue.main.async { @MainActor in
                 self.publishPreviewFrame(obscured, camState: camState)
             }

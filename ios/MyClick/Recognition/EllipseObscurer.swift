@@ -7,6 +7,14 @@ import CoreGraphics
 enum MaskCanvas {
     /// An opaque black CIImage at the given extent, or nil if the bitmap context can't be created.
     static func black(extent: CGRect) -> CIImage? {
+        // Obscure-cost probe TIMING BRACKET ONLY (the live viewfinder's `canvas` bucket). Thread-identity
+        // armed: a call from the capture / render / Mode B paths records nothing (see `ObscureCostProbe`).
+        // Pixel production below is byte-identical — deliberately NO caching or extent memoisation here;
+        // that is the separate, undecided G7, and this probe exists to decide it with clean numbers.
+        #if DEBUG || MYCLICK_DEVELOPER
+        let probeStart = ObscureCostProbe.shared.stageStartIfArmed()
+        defer { ObscureCostProbe.shared.recordCanvas(startedAt: probeStart) }
+        #endif
         let w = Int(extent.width.rounded()), h = Int(extent.height.rounded())
         guard let ctx = makeBitmapContext(width: w, height: h, space: CGColorSpaceCreateDeviceRGB())
         else { return nil }

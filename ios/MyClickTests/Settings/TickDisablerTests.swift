@@ -24,6 +24,7 @@ final class TickDisablerTests: XCTestCase {
         "ticks.lightTableModalLink",
         "ticks.streamPerfProbe",
         "ticks.streamAutoScroll",
+        "ticks.obscureCostProbe",
         "dev.shellRenderProbe",
     ]
 
@@ -50,6 +51,10 @@ final class TickDisablerTests: XCTestCase {
         XCTAssertTrue(AppSettings.storedTickLightTableModalLink())
         XCTAssertTrue(AppSettings.storedTickStreamPerfProbe())
         XCTAssertTrue(AppSettings.storedTickStreamAutoScroll())
+        // The RULED deviation (Carl, 2026-08-15): the viewfinder obscure-cost probe is a permanent
+        // instrument you arm, not shipped behaviour a switch disarms, so a fresh install reads it OFF.
+        XCTAssertFalse(AppSettings.storedTickObscureCostProbe(),
+                       "the obscure-cost probe must default OFF — armed, it writes a diag line per ~5 s of open camera")
     }
 
     /// The menu's displayed default and the scheduling gate's absent-key fallback must be the SAME constant, or
@@ -62,6 +67,9 @@ final class TickDisablerTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedTickLightTableModalLink(), AppSettings.tickLightTableModalLinkDefault)
         XCTAssertEqual(AppSettings.storedTickStreamPerfProbe(), AppSettings.tickStreamPerfProbeDefault)
         XCTAssertEqual(AppSettings.storedTickStreamAutoScroll(), AppSettings.tickStreamAutoScrollDefault)
+        XCTAssertEqual(AppSettings.storedTickObscureCostProbe(), AppSettings.tickObscureCostProbeDefault)
+        XCTAssertFalse(AppSettings.tickObscureCostProbeDefault,
+                       "the displayed default must be the ruled OFF — a flipped constant would silently arm a resident file-writer")
     }
 
     // MARK: The ViewTime sampler — the prime suspect, and the only one with a long-lived timer

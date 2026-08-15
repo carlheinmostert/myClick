@@ -159,6 +159,13 @@ func renderObscured(_ ci: CIImage, from rect: CGRect) -> CGImage? {
 /// space when it has one (no colour shift on the saved render) and falls back to device RGB. Returns the input
 /// unchanged only if a context cannot be built — never silently drops coverage.
 func cpuBackedCopy(_ image: CGImage) -> CGImage {
+    // Obscure-cost probe TIMING BRACKET ONLY (the live viewfinder's `heapCopy` bucket — the second
+    // full-frame CPU bitmap on the same frame). Thread-identity armed: calls from the capture / render /
+    // Mode B paths on other queues record nothing (see `ObscureCostProbe`). Output bytes unchanged.
+    #if DEBUG || MYCLICK_DEVELOPER
+    let probeStart = ObscureCostProbe.shared.stageStartIfArmed()
+    defer { ObscureCostProbe.shared.recordHeapCopy(startedAt: probeStart) }
+    #endif
     let w = image.width, h = image.height
     let space = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
     guard let ctx = makeBitmapContext(width: w, height: h, space: space)

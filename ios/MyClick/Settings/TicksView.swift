@@ -92,7 +92,7 @@ struct TicksView: View {
     /// The recipe, on the screen it belongs to — so the rig can be run without the brief that produced it.
     private var howSection: some View {
         Section {
-            caption("Open a ring surface and drag a bean handle until you can feel the beat. Come back here, turn ONE switch off, and drag again. If the beat goes, that ticker is the culprit; if it does not, turn it back on before trying the next one. Everything is on by default, which is exactly how the app ships — an off switch is a deliberate deviation, and each row says so.")
+            caption("Open a ring surface and drag a bean handle until you can feel the beat. Come back here, turn ONE switch off, and drag again. If the beat goes, that ticker is the culprit; if it does not, turn it back on before trying the next one. The four tickers are on by default, which is exactly how the app ships — an off switch is a deliberate deviation, and each row says so. (The viewfinder obscure probe at the bottom is the one exception: it is a measuring tool you arm, so it ships off.)")
             caption("Off genuinely stops the timer, not just its readout, and every switch applies immediately — you do not need to relaunch between tries.")
         } header: {
             Text("How to use this")
@@ -129,11 +129,19 @@ struct TicksView: View {
                        defaultValue: AppSettings.tickStreamAutoScrollDefault,
                        identifier: "tick-stream-autoscroll")
             caption("While you sweep a finger to select photos and hold it near the top or bottom edge, a repeating timer creeps the feed along so the sweep can reach past one screenful. It only exists during that sweep. Off means the sweep stays put instead of creeping.")
+
+            // Unlike the four disablers above, this is a permanent measuring instrument you ARM, so it
+            // deliberately defaults OFF (Carl's ruling 2026-08-15 — armed, it writes a line per ~5 s of
+            // open camera, which is not an acceptable resident cost on TestFlight phones).
+            FeelToggle(title: "Viewfinder obscure cost probe", isOn: $settings.tickObscureCostProbe,
+                       defaultValue: AppSettings.tickObscureCostProbeDefault,
+                       identifier: "tick-obscure-cost-probe")
+            caption("A measuring tool for the live camera: while the camera is open it times what each frame pays to blur strangers — the whole frame, the blur composite, the full recognition pass, and the two full-frame bitmaps underneath — and writes a summary line to a file every five seconds. The one switch here that ships OFF: turn it on for a measurement, read the file, turn it off again.")
         } header: {
             Text("Periodic tickers")
                 .onFrostedBackdrop(.header)
         } footer: {
-            Text("Each switch turns off one repeating timer — the work itself, not just what it shows. All four are on by default, which is how the app ships.")
+            Text("Each switch turns off one repeating timer — the work itself, not just what it shows. The four tickers are on by default, which is how the app ships; the viewfinder probe is the deliberate exception and ships off.")
                 .onFrostedBackdrop(.body)
         }
         .cardSurface()
