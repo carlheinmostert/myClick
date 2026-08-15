@@ -3149,7 +3149,8 @@
             {
               "id": "A-T51",
               "text": "Develop the clip from A-T49 to Photos. PASS: the exported video shows the person you revealed. Then publish the same clip to a Click: PASS: that person is BLURRED again on the other phone. Both halves matter - this is the consent rule working: a reveal on video does not say who someone is, so it cannot travel. [A31]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "build 2591. The reveal travelled through the develop - revealed person visible in the Photos export."
             },
             {
               "id": "A-T52",
@@ -4380,7 +4381,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9385be23",
+      "tip": "3d90bda8",
       "deviceBuild": null
     }
   ],
