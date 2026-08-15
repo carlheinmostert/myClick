@@ -4473,6 +4473,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A40"
+            },
+            {
+              "branch": "integ/org-licences-and-invites",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A34"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4492,7 +4499,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "29da1ff1",
+      "tip": "552ce7b4",
       "deviceBuild": null
     }
   ],
