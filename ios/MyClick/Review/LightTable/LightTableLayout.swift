@@ -1208,11 +1208,21 @@ enum PhotoTapRouter {
 /// entry in `editFaces` — which is what lets `.identify` hand the still surface a genuine working-copy entry to
 /// teach against, rather than a rect that was only ever true for one frame.
 ///
-/// THE ONE HONEST GAP is a track FIRST OBSERVED MID-CLIP: someone who walks in AFTER the shutter fired. They
-/// exist in the movie and have no `editFaces` entry at all, because the kept photo never saw them. Naming them
-/// would mean teaching an identity against a movie frame — a different concept with its own machinery — so
-/// `.select` highlights them and opens nothing. The highlight is load-bearing: without it the tap is
-/// indistinguishable from a broken one.
+/// THE MID-CLIP ARRIVAL IS NO LONGER A GAP (G1/A96). A track FIRST OBSERVED MID-CLIP — someone who walks in
+/// AFTER the shutter fired — exists in the movie and has no `editFaces` entry at all, because the kept photo
+/// never saw them. This router used to route them to `.select` on the grounds that the menu "teaches against a
+/// still entry"; that premise expired with A31/A64, exactly as `editable` did: a CLIP's menu acts on the
+/// TIMELINE, whole-track, by track id (`setVideoTrackHidden` resolves by id alone and fails loud), and needs
+/// no still entry whatsoever. So a hit that is a live timeline track id routes to `.identify` too — the
+/// `trackIDs` term — and the menu it opens is worded from the track's whole-clip state (the shared
+/// `StripFaceMenuState` seam). Device symptom this closes: on a two-person clip, the person who walks in
+/// mid-clip had a marker that tapped to NOTHING (the highlight is invisible on a detected face).
+///
+/// A LEGACY SIDECAR IS INVERTED BY THE SAME TERM, deliberately. An old frame's `editFaces` ids are freshly
+/// minted (nil persisted ids), so its still set can never match — but its TRACK ids are real, so the
+/// `trackIDs` term now opens a WORKING whole-track menu where the old routing left a dead highlight. There was
+/// never a discriminator at this router between "legacy sidecar" and "mid-clip arrival" anyway; gaining a
+/// working menu on both is the better outcome, not a regression.
 ///
 /// WHAT THE PREDICATE ASKS CHANGED IN A64, AND THE OLD ANSWER WAS THE DEFECT. This router used to take
 /// `canIdentify` — "is a still editing source in hand, so a face can be cropped and taught?" — and the caller
@@ -1232,20 +1242,24 @@ enum TrackMarkerTapRouter {
     /// The action a track-marker tap resolves to. Note what is ABSENT: there is no "add a mask" case, and no
     /// fall-through — every tap on this surface ends inside this enum.
     enum Action: Equatable {
-        /// The tapped track HAS a live still-set entry. The caller PAUSES the surface first, then opens
-        /// "Who is this?" on that entry — what you see must be what you act on, so the picture cannot move on
-        /// underneath you between the tap and the choice.
+        /// The tapped track HAS something the menu can act on — a live still-set entry, OR a live timeline
+        /// track (G1/A96). The caller PAUSES the surface first (parking a Live Photo's scrub surface so the
+        /// picture holds), then opens "Who is this?" — what you see must be what you act on, so the picture
+        /// cannot move on underneath you between the tap and the choice.
         case identify(UUID)
-        /// Highlight the tapped face; open nothing. Reached when the tapped track has NO still-set entry (the
-        /// mid-clip arrival above, or a legacy sidecar whose ids cannot match), or when the media has no menu
-        /// worth opening at all.
+        /// Highlight the tapped face; open nothing. Reached when the media has no menu worth opening at all
+        /// (`canOpenFaceMenu == false` — the legacy `.clipWithoutTracks` case), or when the hit id is in
+        /// NEITHER the still set nor the timeline (an erased still entry during the `editFaces`-fallback
+        /// ticks, or a stale id — nothing a menu could act on).
         ///
         /// "AN EMBEDDED VIDEO IS ALWAYS SELECT-ONLY, BECAUSE ITS ORIGINAL NEVER DECRYPTS TO A STILL" USED TO BE
         /// WRITTEN HERE, AND IT WAS THE BUG (A64). A clip's menu does not want a still: it offers a whole-track
-        /// reveal against the timeline. A plain video with tracks now routes to `.identify` and gets the menu.
-        /// What is left here is the genuinely empty case — and it is worth remembering that this highlight is
-        /// nearly invisible on a DETECTED face (`MarkerShape` draws it the same either way), so landing here
-        /// when a menu was possible reads to the user as a dead tap, not as a narrower offer.
+        /// reveal against the timeline. "A MID-CLIP ARRIVAL IS SELECT-ONLY" was written here after that, and it
+        /// was the SECOND half of the same bug (G1/A96): the whole-track reveal resolves by TRACK id and needs
+        /// no still entry, so withholding the menu from a track absent from the poster withheld a working
+        /// action. What is left here is the genuinely empty case — and it is worth remembering that this
+        /// highlight is nearly invisible on a DETECTED face (`MarkerShape` draws it the same either way), so
+        /// landing here when a menu was possible reads to the user as a dead tap, not as a narrower offer.
         case select(UUID)
         /// Clear the selection: a tap on empty picture, or a second tap on the already-selected face.
         case deselect
@@ -1257,16 +1271,28 @@ enum TrackMarkerTapRouter {
     ///   - hitTrackID: the id of the DRAWN face under the finger (`displayFaces`), or nil for empty picture.
     ///   - identifiableStillFaceIDs: ids of the still working copy's LIVE entries. Erased faces are excluded by
     ///     the caller — their rect still marks an inpainted hole, so a tap must not open an identity menu that
-    ///     `tapDetected` would then silently drop on its own `isRemoved` guard.
+    ///     `tapDetected` would then silently drop on its own `isRemoved` guard. That exclusion governs THIS set
+    ///     only: a hit the `trackIDs` term admits opens the whole-track menu regardless, because a video track
+    ///     has no `isRemoved` concept (person removal is stills-only) and the timeline is what the menu acts on.
     ///   - selectedID: what is selected right now (a track id, stable across frames).
     ///   - canOpenFaceMenu: whether this frame's media has a face menu with anything in it
     ///     (`StripFaceMenuOffer.offersAnyAction`). NOT "can we teach an identity" — see the type comment.
+    ///   - trackIDs: the ids of the frame's live timeline tracks (G1/A96) — the second way a hit can carry a
+    ///     menu. A mid-clip arrival (and a legacy sidecar's track) is in here and NOT in the still set; the
+    ///     whole-track reveal it opens resolves by this id alone. Defaulted empty so a caller (or pin) that is
+    ///     only exercising the still term reads exactly as before.
     static func route(hitTrackID: UUID?,
                       identifiableStillFaceIDs: Set<UUID>,
                       selectedID: UUID?,
-                      canOpenFaceMenu: Bool) -> Action {
+                      canOpenFaceMenu: Bool,
+                      trackIDs: Set<UUID> = []) -> Action {
         guard let hit = hitTrackID else { return selectedID != nil ? .deselect : .none }
-        if canOpenFaceMenu, identifiableStillFaceIDs.contains(hit) { return .identify(hit) }
+        // TWO GATES IN SERIES, and both must open (the G1 device symptom was the second staying shut): the
+        // media must have a menu at all, and the hit must be something that menu can act on — a still entry
+        // OR a timeline track. Either term suffices; the track term is what gives a mid-clip arrival a menu.
+        if canOpenFaceMenu, identifiableStillFaceIDs.contains(hit) || trackIDs.contains(hit) {
+            return .identify(hit)
+        }
         // Select-only. Tapping the selected face again clears it, matching the still router's manual-select.
         return hit == selectedID ? .deselect : .select(hit)
     }
@@ -1286,22 +1312,45 @@ enum TrackMarkerTapRouter {
 /// lived inline in a SwiftUI computed property, where a revert to `editFaces.first` compiles, runs, and only
 /// shows up as a wrong word on a device.
 ///
-/// THE ORDER MIRRORS THE PICTURE-SOURCE LADDER the rest of the loupe reads, which is why `drawn` is OPTIONAL
-/// rather than just empty when unused. `displayFaces` falls back to `editFaces` on its own, so a caller that
-/// passed it unconditionally would hand back the STALE copy and never reach the live set below it — the exact
-/// trap this signature is shaped to prevent. Pass `drawn` only while a render movie genuinely drives the
-/// picture, and `live` only for media whose faces the session edits behind the loupe's back.
+/// THE ORDER IS live -> drawn -> working (G1/A96 reordered it; drawn used to outrank live). The menu is a
+/// WHOLE-PERSON question and the strip already answers it from the poster entry — the session's live set,
+/// restated by `refreshedPosterFaces` on every reveal — so the loupe reads the SAME answer first. The drawn
+/// per-frame track box is where the finger POINTED, not what the menu is ABOUT: its `isHidden` carries the
+/// per-frame `associationAmbiguous` term, so on an unsure frame an already-revealed person reads hidden and
+/// the verb inverts — exactly the defect `StripFaceMenuState` records for the strip. When the drawn rung IS
+/// consulted (the id has no live entry — a mid-clip arrival), it does not answer either: it DELEGATES to the
+/// shared seam's whole-track mint (`StripFaceMenuState.wholeTrackTarget`), so both surfaces word a no-poster
+/// track from the one law in the one place, and only falls back to the drawn record itself when the timeline
+/// cannot resolve the id.
+///
+/// `drawn` stays OPTIONAL, and the guidance stands: `displayFaces` falls back to `editFaces` on its own, so a
+/// caller that passed it unconditionally would hand the working copy in on the wrong rung. Pass `drawn` only
+/// while a render movie genuinely drives the picture, and `live` only for media whose faces the session edits
+/// behind the loupe's back. For a STILL both are nil, so only the working rung applies — the loupe owns a
+/// still's edits and `toggleDetected` mutates that copy in memory, and nothing here may outrank it.
 enum LoupeFaceMenuTarget {
     /// - Parameters:
     ///   - id: the face the menu is open over, or nil when it is closed.
     ///   - drawn: the DRAWN track boxes, or nil when no render movie is driving the picture.
     ///   - live: the session's own current face set for this frame, or nil when nothing edits it externally.
     ///   - working: the loupe's seeded working copy — the right answer for a still, the last resort otherwise.
+    ///   - timeline: the frame's sealed track timeline, for the no-poster whole-track mint. Nil for a still
+    ///     (or a legacy clip), which leaves the drawn rung answering for itself as before.
     static func resolve(id: UUID?, drawn: [ReviewFace]?, live: [ReviewFace]?,
-                        working: [ReviewFace]) -> ReviewFace? {
+                        working: [ReviewFace], timeline: VideoTrackTimeline? = nil) -> ReviewFace? {
         guard let id else { return nil }
-        if let drawn, let hit = drawn.first(where: { $0.id == id }) { return hit }
         if let live, let hit = live.first(where: { $0.id == id }) { return hit }
+        if let drawn, let hit = drawn.first(where: { $0.id == id }) {
+            // The no-poster case (a track first observed mid-clip): the live set missed, so the whole-person
+            // answer is minted from the track's whole-clip state — by the SHARED seam, never by a private
+            // lookalike of its predicate. The drawn rect travels (it is where the finger pointed; the video
+            // action path resolves by id alone and never reads it).
+            if let minted = StripFaceMenuState.wholeTrackTarget(trackID: id, rect: hit.rect,
+                                                                timeline: timeline) {
+                return FaceBridge.face(from: minted)
+            }
+            return hit
+        }
         return working.first(where: { $0.id == id })
     }
 }
@@ -1573,24 +1622,71 @@ enum StripPlateTapTarget {
 /// THE RECT TRAVELS WITH THE STATE, deliberately. `LightTableSession.setDetectedFaceHidden` routes a VIDEO by
 /// `faceID` alone and a STILL by rect equality; on a still the drawn set IS the poster set (a nil surface makes
 /// `StripTrackMarkers.faces` return `posterFaces` verbatim), so the resolved rect is the poster rect either way.
+///
+/// THE NO-POSTER TRACK IS ANSWERED HERE TOO (G1/A96), and by BOTH surfaces. A track first observed MID-CLIP has
+/// no poster entry at all, so "fall back to the hit" used to word its menu from the DRAWN per-frame box — the
+/// thing this whole seam exists to not word a menu from. Now, when the poster misses but the TIMELINE contains
+/// the track, the menu target is MINTED from the track's whole-clip state (`wholeTrackTarget` below). The strip
+/// reaches it through this `resolve`; the loupe delegates its no-poster rung to the same mint — ONE law in ONE
+/// seam, because the panel-refuted alternative (a private lookalike of this predicate inside
+/// `LoupeFaceMenuTarget`) is a second source of truth that drifts.
 enum StripFaceMenuState {
     /// - Parameters:
     ///   - hit: the DRAWN face the finger landed on.
     ///   - posterFaces: `frame.faces`, the session's live whole-track answer.
-    /// - Returns: the poster entry sharing the hit's id, else the hit itself.
+    ///   - timeline: the frame's sealed track timeline, for the no-poster whole-track mint. Defaulted nil,
+    ///     which keeps a poster-only caller (and the existing pins) reading exactly as before.
+    /// - Returns: the poster entry sharing the hit's id; else the whole-track mint when the timeline resolves
+    ///   the id; else the hit itself.
     ///
-    /// FALLS BACK TO THE HIT, NEVER TO A GUESS, in the three honest gaps: a legacy nil-id face (an id of nil
-    /// must never match another nil id — they are unrelated faces, not the same one), a track first observed
-    /// MID-CLIP (never on the poster at all; its menu still acts on the timeline by track id), and a poster
-    /// entry that has been ERASED. That last one is unreachable today — person removal is stills-only, and on a
-    /// still the two sets are the same values — but a menu described by an inpainted hole is the one outcome
-    /// worth refusing outright rather than discovering later.
-    static func resolve(hit: FaceRecord, posterFaces: [FaceRecord]) -> FaceRecord {
-        guard let id = hit.id,
-              let poster = posterFaces.first(where: { $0.id == id }),
-              poster.isRemoved != true
-        else { return hit }
-        return poster
+    /// FALLS BACK TO THE HIT, NEVER TO A GUESS, in the honest gaps that remain: a legacy nil-id face (an id of
+    /// nil must never match another nil id — they are unrelated faces, not the same one), a track id the
+    /// timeline cannot resolve, and a poster entry that has been ERASED. That last one is unreachable today —
+    /// person removal is stills-only, and on a still the two sets are the same values — but a menu described by
+    /// an inpainted hole is the one outcome worth refusing outright rather than discovering later.
+    ///
+    /// HONEST RESIDUAL, poster-present arm: the poster entry is `faces(onFrame: firstObserved)`, so a KEPT
+    /// track whose poster-frame observation is floor-demoted or association-ambiguous reads `isHidden == true`
+    /// there and the verb inverts — the menu offers to show someone already showing. Shared verbatim with the
+    /// strip, pre-existing, and out of scope here; the mint below does not (and must not) paper over it,
+    /// because "fixing" it privately would fork the two surfaces' wording again.
+    static func resolve(hit: FaceRecord, posterFaces: [FaceRecord],
+                        timeline: VideoTrackTimeline? = nil) -> FaceRecord {
+        guard let id = hit.id else { return hit }
+        if let poster = posterFaces.first(where: { $0.id == id }) {
+            return poster.isRemoved != true ? poster : hit
+        }
+        return wholeTrackTarget(trackID: id, rect: hit.rect, timeline: timeline) ?? hit
+    }
+
+    /// THE ONE LAW for a no-poster track's menu target: the track's WHOLE-CLIP state, restated as a
+    /// `FaceRecord` the menu can word itself from. The state mirrors `VideoTrackTimeline.faces(onFrame:)`
+    /// with the per-frame terms removed — which is the point: a whole-track menu must not carry one frame's
+    /// `shouldObscure` ambiguity — so `kept` is `verdict == .keep || editorialReveal`, and identity travels
+    /// only for a genuine keep verdict (an editorial reveal asserts no identity, same as everywhere else).
+    ///
+    /// The RECT is the caller's (the drawn box the finger landed on): a whole track has no single rect, the
+    /// video action path resolves by id alone and never reads it, and the rect's only remaining job is the
+    /// still path's equality match — which a no-poster track can never take. `similarity` stays nil: the score
+    /// is a per-observation number and this record is deliberately about no frame in particular.
+    ///
+    /// Returns nil when the timeline is absent or does not contain the track — the callers' honest fallback
+    /// (the hit itself) is theirs to apply, not this mint's to guess at.
+    static func wholeTrackTarget(trackID: UUID, rect: CGRect,
+                                 timeline: VideoTrackTimeline?) -> FaceRecord? {
+        guard let track = timeline?.tracks.first(where: { $0.id == trackID }) else { return nil }
+        let editorial = track.editorialReveal == true
+        let kept = track.verdict == .keep || editorial
+        let identified = track.verdict == .keep && !editorial
+        return FaceRecord(id: track.id,
+                          rect: rect,
+                          isMatch: identified,
+                          isHidden: !kept,
+                          source: "detected",
+                          shape: "rect",
+                          name: identified ? track.personName : nil,
+                          personID: identified ? track.personID : nil,
+                          editorialReveal: editorial ? true : nil)
     }
 }
 

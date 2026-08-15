@@ -41,27 +41,35 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         XCTAssertEqual(action, .identify(id))
     }
 
-    func test_hitWithNoStillEntry_selectsAndOpensNothing() {
-        // A track FIRST OBSERVED MID-CLIP — someone who walks in after the shutter fired. They are in the movie
-        // and absent from the kept photo, so there is no still entry to name them against. Highlight, no menu.
-        // Not `.none`: a tap that did nothing visible is indistinguishable from a broken one.
+    func test_hitWithNoStillEntry_butOnTheTimeline_identifies() {
+        // INVERTED (G1/A96). This was `test_hitWithNoStillEntry_selectsAndOpensNothing`, and its rationale —
+        // "there is no still entry to name them against" — was the expired A64 premise wearing new clothes: a
+        // clip's menu does not name, it REVEALS, whole-track, by track id, and a track first observed mid-clip
+        // (someone who walks in after the shutter fired) has exactly that id. The old `.select` answer was the
+        // second of the two dead gates in the device symptom: an invisible highlight on a marker the user could
+        // see, on a menu that would have worked.
         let walkedIn = UUID()
         let onPoster = UUID()
         let action = TrackMarkerTapRouter.route(hitTrackID: walkedIn,
                                                 identifiableStillFaceIDs: [onPoster],
                                                 selectedID: nil,
-                                                canOpenFaceMenu: true)
-        XCTAssertEqual(action, .select(walkedIn))
+                                                canOpenFaceMenu: true,
+                                                trackIDs: [walkedIn, onPoster])
+        XCTAssertEqual(action, .identify(walkedIn))
     }
 
-    func test_hitWithNoStillEntry_tappedAgain_deselects() {
-        // Select-only keeps toggle semantics, so the highlight can be dismissed the way it was raised.
+    func test_hitOnTheTimeline_tappedAgain_stillIdentifies() {
+        // INVERTED (G1/A96). This was `test_hitWithNoStillEntry_tappedAgain_deselects` — the toggle semantics
+        // belonged to the select-only highlight, and the highlight is gone for a timeline track. Identify is
+        // NOT a toggle (the pin above this section already says so for the still term): a second tap re-opens
+        // the menu, exactly as the paused still path re-opens it on every tap on a detected face.
         let walkedIn = UUID()
         let action = TrackMarkerTapRouter.route(hitTrackID: walkedIn,
                                                 identifiableStillFaceIDs: [],
                                                 selectedID: walkedIn,
-                                                canOpenFaceMenu: true)
-        XCTAssertEqual(action, .deselect)
+                                                canOpenFaceMenu: true,
+                                                trackIDs: [walkedIn])
+        XCTAssertEqual(action, .identify(walkedIn))
     }
 
     func test_clipWithAMenuBehindIt_opensIt_eventhoughNoStillEverDecrypts() {
@@ -94,24 +102,35 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         // would show a title, a message and Cancel over a face the user just tapped expecting an action.
         //
         // This is what stops the fix from being "always identify". The distinction it guards is the one the old
-        // test got wrong: NOT "can we crop a still?" but "is there anything behind the menu?".
+        // test got wrong: NOT "can we crop a still?" but "is there anything behind the menu?". The hit rides in
+        // BOTH admitting sets (still and track) on purpose: with the G1 `trackIDs` term in the router, a pin
+        // that left `trackIDs` empty would no longer prove the OFFER gate withholds — it would pass even if the
+        // gate were deleted, because the track term alone... would admit. Both terms open; the gate still says no.
         let id = UUID()
         let action = TrackMarkerTapRouter.route(hitTrackID: id,
                                                 identifiableStillFaceIDs: [id],
                                                 selectedID: nil,
-                                                canOpenFaceMenu: false)
+                                                canOpenFaceMenu: false,
+                                                trackIDs: [id])
         XCTAssertEqual(action, .select(id))
     }
 
-    func test_erasedFaceExcludedByCaller_fallsToSelectNotADeadMenu() {
-        // The caller filters `isRemoved` entries out of the still set: their rect marks an inpainted hole, and
-        // `tapDetected` would drop the menu on its own guard — a silently dead tap. Excluded, it highlights.
+    func test_erasedStillEntry_onTheTimeline_stillOpensTheWholeTrackMenu() {
+        // INVERTED (G1/A96). This was `test_erasedFaceExcludedByCaller_fallsToSelectNotADeadMenu`. The caller's
+        // `isRemoved` filter still stands — but it governs the STILLS term only, and that is now a decision
+        // recorded at the filter itself: a video track has no `isRemoved` concept on this path (person removal
+        // is stills-only), so a hit the timeline resolves opens the whole-track menu regardless. The menu that
+        // opens acts on the TIMELINE, not on the inpainted hole, and its wording comes from the whole-track
+        // mint — never from the erased poster entry, which the shared seam refuses on its own `isRemoved`
+        // check. The still-set collision is theoretical today (no video frame carries an erased face); the pin
+        // records which term wins if it ever stops being theoretical.
         let erased = UUID()
         let action = TrackMarkerTapRouter.route(hitTrackID: erased,
                                                 identifiableStillFaceIDs: [],   // erased id filtered out
                                                 selectedID: nil,
-                                                canOpenFaceMenu: true)
-        XCTAssertEqual(action, .select(erased))
+                                                canOpenFaceMenu: true,
+                                                trackIDs: [erased])
+        XCTAssertEqual(action, .identify(erased))
     }
 
     func test_emptyPicture_withSelection_deselects() {
@@ -133,29 +152,35 @@ final class TrackMarkerTapRouterTests: XCTestCase {
     func test_everyCombination_staysInsideTheRouter_andNeverPlacesAMask() {
         // THE REGRESSION THIS FIX IS ABOUT. No input may resolve to "add a mask" — the enum has no such case,
         // and no path returns to the caller undecided. Walk the whole matrix and prove every tap ends here.
+        // The matrix gained the `trackIDs` axis with the G1/A96 term, and the identify invariant widened with
+        // it: under the finger, offer open, and in EITHER admitting set — still entry or timeline track.
         let onPoster = UUID(), walkedIn = UUID()
         for hit in [Optional(onPoster), Optional(walkedIn), nil] {
             for still in [Set<UUID>(), Set([onPoster])] {
-                for selected in [Optional(onPoster), Optional(walkedIn), nil] {
-                    for canOpenFaceMenu in [true, false] {
-                        let action = TrackMarkerTapRouter.route(hitTrackID: hit,
-                                                                identifiableStillFaceIDs: still,
-                                                                selectedID: selected,
-                                                                canOpenFaceMenu: canOpenFaceMenu)
-                        switch action {
-                        case .identify(let id):
-                            // Only ever for a face that is BOTH under the finger and in the still set.
-                            XCTAssertTrue(canOpenFaceMenu)
-                            XCTAssertEqual(id, hit)
-                            XCTAssertTrue(still.contains(id))
-                        case .select(let id):
-                            XCTAssertEqual(id, hit)
-                            XCTAssertNotEqual(id, selected)   // a re-tap deselects instead
-                        case .deselect:
-                            XCTAssertTrue(hit == nil ? selected != nil : hit == selected)
-                        case .none:
-                            XCTAssertNil(hit)
-                            XCTAssertNil(selected)
+                for trackIDs in [Set<UUID>(), Set([walkedIn]), Set([onPoster, walkedIn])] {
+                    for selected in [Optional(onPoster), Optional(walkedIn), nil] {
+                        for canOpenFaceMenu in [true, false] {
+                            let action = TrackMarkerTapRouter.route(hitTrackID: hit,
+                                                                    identifiableStillFaceIDs: still,
+                                                                    selectedID: selected,
+                                                                    canOpenFaceMenu: canOpenFaceMenu,
+                                                                    trackIDs: trackIDs)
+                            switch action {
+                            case .identify(let id):
+                                // Only ever for a face that is under the finger AND in an admitting set,
+                                // with the offer gate open — two gates in series, both proven open here.
+                                XCTAssertTrue(canOpenFaceMenu)
+                                XCTAssertEqual(id, hit)
+                                XCTAssertTrue(still.contains(id) || trackIDs.contains(id))
+                            case .select(let id):
+                                XCTAssertEqual(id, hit)
+                                XCTAssertNotEqual(id, selected)   // a re-tap deselects instead
+                            case .deselect:
+                                XCTAssertTrue(hit == nil ? selected != nil : hit == selected)
+                            case .none:
+                                XCTAssertNil(hit)
+                                XCTAssertNil(selected)
+                            }
                         }
                     }
                 }
@@ -184,15 +209,21 @@ final class TrackMarkerTapRouterTests: XCTestCase {
                        "Blur them again", "the wording the user must see on the second tap")
     }
 
-    /// The DRAWN track boxes outrank even the session's poster set while a render movie is driving the picture —
-    /// what you see is what you act on, which is the same rule the identity branch pauses the surface for.
-    func test_drawnTrackBoxesOutrankEverything_whileAMovieDrivesThePicture() {
+    /// INVERTED (G1/A96). This pinned "drawn outranks everything", borrowing what-you-see-is-what-you-act-on
+    /// from the identity branch — but the menu is a WHOLE-PERSON question, and the drawn box is a per-frame
+    /// projection whose `isHidden` carries the frame's `associationAmbiguous` term: on an unsure frame it
+    /// reads hidden about someone already revealed and the verb inverts. The LIVE poster set is the
+    /// whole-person answer the STRIP words this same menu from (restated by `refreshedPosterFaces` on every
+    /// reveal), so it wins, and the two surfaces read one law. The drawn rung survives BELOW it, for the
+    /// track with no poster entry — where it delegates to the shared whole-track mint (pinned in
+    /// `StripFaceMenuOnClipsTests`) rather than answering from the frame box.
+    func test_theLivePosterSet_outranksTheDrawnBox_whileAMovieDrivesThePicture() {
         let id = UUID()
         let resolved = LoupeFaceMenuTarget.resolve(id: id,
                                                    drawn: [face(id, hidden: false)],
                                                    live: [face(id, hidden: true)],
-                                                   working: [face(id, hidden: true)])
-        XCTAssertEqual(resolved?.isHidden, false)
+                                                   working: [face(id, hidden: false)])
+        XCTAssertEqual(resolved?.isHidden, true)
     }
 
     /// A STILL passes nil for both live sources — nothing edits its faces behind the loupe's back — so the
@@ -257,9 +288,14 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         XCTAssertNotEqual(poster[0].rect, midClip[0].rect)
     }
 
-    func test_trackFirstObservedMidClip_hasNoPosterEntry() {
-        // The honest gap the `.select` branch serves: someone who walks in after the shutter. The poster frame
-        // is the earliest observation ACROSS ALL TRACKS, so a later arrival is simply absent from it.
+    func test_trackFirstObservedMidClip_hasNoPosterEntry_andIdentifiesByItsTrackID() {
+        // ROUTING HALF INVERTED (G1/A96). The premise stands untouched — the poster frame is the earliest
+        // observation ACROSS ALL TRACKS, so a later arrival is simply absent from it, and that is exactly the
+        // device symptom's shape: a two-person clip where the second person walks in mid-clip. What flipped is
+        // what the absence COSTS. It used to cost the menu (`.select`, the invisible highlight). Now the
+        // arrival's own track id — which `faces(onFrame:)` mints straight onto the drawn box — rides the
+        // router's `trackIDs` term to the SAME `.identify` the poster track gets, because the whole-track
+        // reveal resolves by that id and never needed a poster entry.
         let early = UUID(), late = UUID()
         let timeline = VideoTrackTimeline(tracks: [
             VideoTrack(id: early,
@@ -277,34 +313,43 @@ final class TrackMarkerTapRouterTests: XCTestCase {
         XCTAssertEqual(posterIDs, [early])
         XCTAssertFalse(posterIDs.contains(late))
 
-        // Tapping the late arrival mid-clip therefore highlights rather than opening a menu it cannot serve.
+        // The caller's second term is the timeline's own track ids — both tracks, poster entry or not.
+        let trackIDs = Set(timeline.tracks.map(\.id))
+
+        // Tapping the late arrival mid-clip now opens the whole-track menu on its bare track id.
         let midClipIDs = Set(timeline.faces(onFrame: 45, nativeSize: size, transform: .identity).compactMap(\.id))
         XCTAssertEqual(midClipIDs, [late])
         XCTAssertEqual(TrackMarkerTapRouter.route(hitTrackID: late,
                                                   identifiableStillFaceIDs: posterIDs,
                                                   selectedID: nil,
-                                                  canOpenFaceMenu: true),
-                       .select(late))
-        // While the track that WAS on the poster resolves to the identity menu from the very same frame.
+                                                  canOpenFaceMenu: true,
+                                                  trackIDs: trackIDs),
+                       .identify(late))
+        // And the track that WAS on the poster resolves to the identity menu from the very same frame.
         XCTAssertEqual(TrackMarkerTapRouter.route(hitTrackID: early,
                                                   identifiableStillFaceIDs: posterIDs,
                                                   selectedID: nil,
-                                                  canOpenFaceMenu: true),
+                                                  canOpenFaceMenu: true,
+                                                  trackIDs: trackIDs),
                        .identify(early))
     }
 
-    func test_legacySidecarWithNoPersistedIDs_degradesToSelect_neverToAStrayMask() {
-        // `FaceRecord.id` is optional so sidecars written before the field decode cleanly, and `FaceBridge.face`
-        // mints a FRESH UUID for a nil one. A legacy frame's `editFaces` ids are therefore unrelated to its
-        // track ids, and nothing can match. The point of this test is WHAT THAT DEGRADES TO: select-only, the
-        // same as a mid-clip arrival — never a fall-through to the still router, which is where the stray mask
-        // came from. Losing the menu on an ancient clip is acceptable; silently painting on the photo is not.
+    func test_legacySidecarWithNoPersistedIDs_gainsTheWorkingMenu_neverAStrayMask() {
+        // INVERTED (G1/A96). `FaceRecord.id` is optional so sidecars written before the field decode cleanly,
+        // and `FaceBridge.face` mints a FRESH UUID for a nil one — a legacy frame's `editFaces` ids are
+        // unrelated to its track ids, so the STILLS term can never match. The old pin accepted select-only as
+        // the safe degradation; the track term makes that a false economy: the hit IS a live track id, the
+        // whole-track menu resolves by it, and there was never a discriminator at the router between "legacy
+        // sidecar" and "mid-clip arrival" anyway. So a clip that old now gains a WORKING menu instead of a
+        // dead highlight. The half that must never move stays: no input falls through to the still router,
+        // where the stray mask came from — the matrix above proves it for every combination.
         let trackID = UUID()
         let freshlyMintedLegacyID = UUID()   // what `FaceBridge` substitutes for a nil persisted id
         let action = TrackMarkerTapRouter.route(hitTrackID: trackID,
                                                 identifiableStillFaceIDs: [freshlyMintedLegacyID],
                                                 selectedID: nil,
-                                                canOpenFaceMenu: true)
-        XCTAssertEqual(action, .select(trackID))
+                                                canOpenFaceMenu: true,
+                                                trackIDs: [trackID])
+        XCTAssertEqual(action, .identify(trackID))
     }
 }

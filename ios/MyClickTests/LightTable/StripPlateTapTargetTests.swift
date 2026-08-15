@@ -250,7 +250,9 @@ final class StripPlateTapTargetTests: XCTestCase {
     }
 
     /// A track first observed MID-CLIP was never on the poster. It still opens its menu — the clip's reveal acts
-    /// on the timeline by track id — described by the only record there is.
+    /// on the timeline by track id. WITHOUT a timeline in hand (this call omits it) the hit is the only record
+    /// there is, so it falls back to the hit exactly as before; WITH one, the seam mints the whole-track answer
+    /// instead — that half is pinned in `StripFaceMenuOnClipsTests` (G1/A96), fixtures and all.
     func test_menuState_fallsBackToTheHit_whenTheTrackIsNotOnThePoster() {
         let hit = face(id: UUID(), rect: CGRect(x: 100, y: 60, width: 40, height: 40))
         XCTAssertEqual(StripFaceMenuState.resolve(hit: hit, posterFaces: []).id, hit.id)

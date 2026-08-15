@@ -354,6 +354,14 @@ struct LightTableInspectEditor: View {
     /// is the founder's explicit ruling, and it is why this outlives `keyPhotoOffer`. The displayed frame and the
     /// stored key photo are allowed to diverge; only a commit, a Reset, or paging to another frame reconciles
     /// them.
+    ///
+    /// A SECOND CAUSE PARKS IT TOO (G1/A96): an identity tap on a track marker while THIS surface drives the
+    /// picture (`handlePhotoTap`'s `.identify` branch). The pause there must not let `liveScrubActive` collapse —
+    /// with the surface down, `trackingSurface` goes nil, the aperture snaps to the poster, and `whoIsThisFace`'s
+    /// drawn rung loses the very track the menu is about (a mid-clip arrival has no poster entry, so its toggle
+    /// label would fall to the `?? true` default and mislabel a kept track). The park holds the tapped frame under
+    /// the open menu. It is NOT cleared on menu dismiss — same ruling as the key-photo prompt above: dismissing a
+    /// prompt must not move the picture — and the same reconcilers (page-away, key-photo commit/Reset) clear it.
     @State private var liveScrubParked = false
 
     // MARK: marker-drag state (item 14 — the container drag OWNS the handles, so they stop being starved)
@@ -2469,20 +2477,26 @@ struct LightTableInspectEditor: View {
     /// person, tap the same face again, and a label read off `editFaces` still said "Show them in this clip"
     /// about someone already showing.
     ///
-    /// The order is the same picture-source ladder the rest of the loupe reads. The DRAWN track boxes first, but
-    /// only while a render movie is actually driving the picture — `displayFaces` falls back to `editFaces` on
-    /// its own, so consulting it blind would return the stale copy and never reach the live poster set below it.
-    /// Then the session's own `frame.faces`, which the reveal rewrote. Then the working copy, which is the right
-    /// answer for a still (where nothing edits behind the loupe's back).
+    /// The order is live -> drawn -> working (G1/A96 — `LoupeFaceMenuTarget` records why). The session's own
+    /// `frame.faces` first: the poster entry is the whole-person answer the STRIP words this same menu from,
+    /// restated by `refreshedPosterFaces` on every reveal, so the two surfaces read one answer. The DRAWN track
+    /// boxes next — only while a render movie is actually driving the picture (`displayFaces` falls back to
+    /// `editFaces` on its own, so consulting it blind would hand the working copy in on the wrong rung) — and
+    /// that rung delegates a no-poster track (a mid-clip arrival) to the shared seam's whole-track mint rather
+    /// than answering from the per-frame box. Then the working copy, which is the right answer for a still
+    /// (where nothing edits behind the loupe's back, and where drawn and live are both nil).
     private var whoIsThisFace: ReviewFace? {
         LoupeFaceMenuTarget.resolve(
             id: whoIsThisFaceId,
             // Only while a render movie genuinely drives the picture: `displayFaces` falls back to `editFaces`
-            // on its own, so passing it unconditionally would hand back the stale copy and shadow `live` below.
+            // on its own, so passing it unconditionally would hand back the stale copy on this rung. The G1
+            // park is what keeps this non-nil under the open menu on a Live Photo — see `liveScrubParked`.
             drawn: trackingSurface != nil ? displayFaces : nil,
             // A clip's faces are rewritten by the SESSION (`showAnywayTrack`); a still's are not.
             live: frame.isVideo ? frame.faces.map(FaceBridge.face) : nil,
-            working: editFaces)
+            working: editFaces,
+            // For the no-poster whole-track mint; nil on a still and on a legacy clip alike.
+            timeline: frame.videoTracks)
     }
     private var whoIsThisCurrentName: String? {
         guard let f = whoIsThisFace, f.isMatch, !f.name.isEmpty else { return nil }
@@ -3637,7 +3651,9 @@ struct LightTableInspectEditor: View {
         // `FaceRecord(id: track.id)`, so a track box tapped mid-clip resolves to the SAME `editFaces` entry the
         // paused surface would have hit — and that entry, in poster space against the decrypted still, is what
         // "Who is this?" teaches from. A track first observed MID-CLIP has no such entry (the kept photo never
-        // saw them); it highlights and opens nothing.
+        // saw them) — and since G1/A96 that no longer costs it the menu: the router's `trackIDs` term routes
+        // it to `.identify` on its bare track id, and the menu words itself from the track's whole-clip state
+        // (the shared `StripFaceMenuState` seam) and acts on the timeline by that id alone.
         //
         // Because the ids are track ids, the selection is stable across frames: a track that vanishes behind an
         // occlusion and reappears comes back STILL SELECTED. A brush owns the surface when armed, so this
@@ -3659,15 +3675,27 @@ struct LightTableInspectEditor: View {
                 ? onScreenHit(at: location, among: displayFaces,
                               imageSize: displayedImageSize, fit: fit, anchorPt: anchorPt)?.id
                 : nil
-            // Erased faces are excluded: their rect marks an inpainted hole, and `tapDetected` would drop the
-            // menu on its own `isRemoved` guard — a silent dead end. They route to `.select` instead.
+            // Erased faces are excluded FROM THE STILLS SET: their rect marks an inpainted hole, and the
+            // still-worded menu must not be described by one. The filter deliberately governs only this term —
+            // a hit the router's `trackIDs` term admits opens the whole-track menu regardless, because a video
+            // track has no `isRemoved` concept on this path (person removal is stills-only) and the timeline,
+            // not the hole, is what that menu acts on. The two terms answering differently for one id is
+            // theoretical today (no video frame carries an erased face), but the filter stays: the stills
+            // guarantee for a Live Photo rests on it and on `onScreenHit`'s own erased-face skip, not on
+            // `tapDetected`'s `.photo` arm alone.
             //
-            // A LEGACY SIDECAR DEGRADES SAFELY, not silently-wrongly. `FaceRecord.id` is optional (it postdates
-            // the earliest sidecars) and `FaceBridge.face` mints a FRESH id for a nil one, so an old frame's
-            // `editFaces` ids are unrelated to its track ids and nothing matches. That yields select-only —
-            // the menu is lost on a clip that old, but the tap still never reaches the still router. Losing the
-            // menu is acceptable; painting a stray mask on the photo is not.
+            // A LEGACY SIDECAR NOW GAINS A WORKING MENU (G1/A96), where it used to degrade to select-only.
+            // `FaceRecord.id` is optional (it postdates the earliest sidecars) and `FaceBridge.face` mints a
+            // FRESH id for a nil one, so an old frame's `editFaces` ids are unrelated to its track ids and the
+            // stills term never matches — but the hit IS a track id, so the `trackIDs` term routes it to the
+            // whole-track menu, which resolves by that id alone. The inversion is the better outcome: there
+            // was never a discriminator here between "legacy sidecar" and "mid-clip arrival", and under the
+            // track term both get the menu that actually works instead of a dead highlight. Either way the tap
+            // still never reaches the still router — painting a stray mask on the photo remains impossible.
             let stillIDs = Set(editFaces.filter { !$0.isRemoved }.map(\.id))
+            // The router's second term (G1/A96): every live timeline track can carry the whole-track menu,
+            // poster entry or not. Non-nil by the branch guard above (`frame.videoTracks != nil`).
+            let trackIDs = Set(frame.videoTracks?.tracks.map(\.id) ?? [])
             // A64 — THE PREDICATE IS ABOUT THE MEDIA, NOT ABOUT THE DECRYPT. This used to pass `editable`, which
             // asks "did the still original decrypt, so a face could be cropped and taught?". On an embedded video
             // that is false by construction (`seed()` returns early and leaves `original` nil), so EVERY tap on a
@@ -3679,17 +3707,30 @@ struct LightTableInspectEditor: View {
             let action = TrackMarkerTapRouter.route(hitTrackID: hitID,
                                                     identifiableStillFaceIDs: stillIDs,
                                                     selectedID: selectedFaceId,
-                                                    canOpenFaceMenu: menuOffer.offersAnyAction)
+                                                    canOpenFaceMenu: menuOffer.offersAnyAction,
+                                                    trackIDs: trackIDs)
             switch action {
             case .identify(let id):
                 // PAUSE BEFORE THE MENU, always. What you see must be what you act on: with the surface still
                 // running, the picture would keep moving between the tap and the choice, and the face you were
-                // looking at would no longer be where you tapped by the time you named it. Stopping BOTH drivers
-                // (`isPlaying` and `isScrubbing`) drops `liveScrubActive`, so `trackingSurface` goes nil, the
-                // aperture reverts to the static re-obscured poster, and `displayFaces` reverts to `editFaces` —
-                // i.e. the surface lands in exactly the PAUSED state, where this menu already behaves correctly.
+                // looking at would no longer be where you tapped by the time you named it. Both drivers stop
+                // (`isPlaying` and `isScrubbing`) — and then, for a Live Photo, the scrub surface is PARKED so
+                // `trackingSurface` deliberately STAYS non-nil and the aperture HOLDS the tapped frame under
+                // the open menu. The park is LOAD-BEARING, not polish (G1/A96): without it `liveScrubActive`
+                // collapses, the aperture snaps to the poster, and `whoIsThisFace`'s drawn rung loses its
+                // target — for a mid-clip arrival (no poster entry) the toggle label then falls to its
+                // `?? true` default and mislabels a kept track. A plain video needs no park: `videoSurface`
+                // stays `isReady` through a pause, so its ladder never collapses.
+                //
+                // The park is NOT cleared when the menu dismisses — dismissing a prompt must not move the
+                // picture (Carl's standing ruling; `dismissKeyPhotoPrompt` keeps its park for the same
+                // reason). Page-away and a key-photo commit/Reset already clear it. One accepted wrinkle: a
+                // menu toggle re-renders the clip, and the reload restores at `keyPhotoTime ?? 0`
+                // (`loadLiveScrubSurface`), so the still-true park re-pins THERE rather than on the tapped
+                // frame — pre-existing behaviour, visually near-identical, accepted at review.
                 surface.pause()
                 surface.setScrubbing(false)
+                if surface === liveScrubSurface { liveScrubParked = true }
                 // Deliberately does NOT touch `selectedFaceId`: the paused still path opens the menu without
                 // selecting, and this branch exists to reproduce that outcome, not a variant of it.
                 tapDetected(id: id)
@@ -4064,17 +4105,26 @@ struct LightTableInspectEditor: View {
     /// A LEGACY CLIP OPENS THE MENU TOO, with only Cancel under a message explaining why nothing can be done.
     /// That is the STRIP's behaviour for the same frame, and matching it is the point of sharing the offer: the
     /// alternative here would be `toggleDetected`'s refusal banner, which words the same situation differently.
+    ///
+    /// THE WORKING-COPY GUARD IS THE PHOTO ARM'S, NOT THE GATE'S (G1/A96 — this was the second of the two
+    /// gates in series that left a mid-clip arrival's tap dead: the router finally routed it here, and the
+    /// old whole-function `editFaces` guard dropped it, silently, because a track first observed mid-clip has
+    /// no working-copy entry at all). A CLIP's menu needs no working-copy entry: it is worded from the
+    /// session's live poster set or the whole-track mint (`whoIsThisFace`), and it acts on the TIMELINE by
+    /// track id (`applyFaceMenuToggle` -> `setDetectedFaceHidden` -> `setVideoTrackHidden`), which fails LOUD
+    /// with a loupe banner on both failure shapes (no timeline / unresolvable id). So the branch on the offer
+    /// comes FIRST, and only the `.photo` arm keeps the guard — byte-for-byte, so stills are identical.
     private func tapDetected(id: UUID) {
-        guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
-        let opensMenu: Bool
         switch StripFaceMenuOffer.of(frame) {
-        case .photo:                     opensMenu = editable
-        case .clip, .clipWithoutTracks:  opensMenu = true
-        }
-        if opensMenu {
+        case .photo:
+            guard let face = editFaces.first(where: { $0.id == id }), !face.isRemoved else { return }
+            if editable {
+                whoIsThisFaceId = id
+            } else {
+                toggleDetected(id: id)
+            }
+        case .clip, .clipWithoutTracks:
             whoIsThisFaceId = id
-        } else {
-            toggleDetected(id: id)
         }
     }
 

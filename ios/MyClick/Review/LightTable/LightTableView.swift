@@ -2314,7 +2314,10 @@ var body: some View {
                     // POINTED, not what the menu is ABOUT. Mid-clip a track face's `isHidden` carries a per-frame
                     // `associationAmbiguous` term, so an already-revealed person can report hidden on one frame
                     // and the dialog would offer to show someone who is already showing. See `StripFaceMenuState`.
-                    let target = StripFaceMenuState.resolve(hit: hit, posterFaces: frame.faces)
+                    // The timeline rides along for the track with NO poster entry (first observed mid-clip,
+                    // G1/A96): the seam words that one from the track's whole-clip state, same as the loupe.
+                    let target = StripFaceMenuState.resolve(hit: hit, posterFaces: frame.faces,
+                                                            timeline: frame.videoTracks)
                     let currentName = (target.isMatch && !(target.name ?? "").isEmpty) ? target.name : nil
                     // A36 — PAUSE BEFORE THE MENU, exactly as the loupe's `.identify` branch does. What you see
                     // must be what you act on: with the clip still running the picture keeps moving between the

@@ -344,6 +344,145 @@ final class StripFaceMenuOnClipsTests: XCTestCase {
                        "the still path must not have written a poster-only blur change")
     }
 
+    // MARK: - G1/A96: the NO-POSTER track is worded from its whole-clip state, on BOTH surfaces
+
+    /// A two-track timeline shaped like the device symptom: one person on the poster frame, one who walks in
+    /// mid-clip and is absent from it. Every test below words a menu for the LATE track.
+    private func walkInTimeline(earlyID: UUID, lateID: UUID,
+                                lateVerdict: VideoTrackVerdict = .obscure) -> VideoTrackTimeline {
+        VideoTrackTimeline(tracks: [
+            VideoTrack(id: earlyID,
+                       observations: [VideoTrackObservation(frameIndex: 0,
+                                                            rect: CGRect(x: 1, y: 1, width: 4, height: 4),
+                                                            isMatch: false, similarity: 0, personID: nil,
+                                                            personName: nil, associationAmbiguous: false)],
+                       personID: nil, personName: nil, verdict: .obscure),
+            VideoTrack(id: lateID,
+                       observations: [VideoTrackObservation(frameIndex: 45,
+                                                            rect: CGRect(x: 8, y: 6, width: 4, height: 4),
+                                                            isMatch: false, similarity: 0, personID: nil,
+                                                            personName: nil, associationAmbiguous: false)],
+                       personID: nil, personName: nil, verdict: lateVerdict)
+        ])
+    }
+    private static let movieSize = CGSize(width: 16, height: 16)
+
+    /// The distinguishing fixture: a KEPT no-poster track whose only observation is association-ambiguous, so
+    /// the per-frame drawn hit reads HIDDEN while the whole-clip answer is SHOWING. Any resolver that answers
+    /// from the frame box instead of the mint fails against this.
+    private func ambiguousKeepWalkIn(earlyID: UUID, lateID: UUID) -> VideoTrackTimeline {
+        var timeline = walkInTimeline(earlyID: earlyID, lateID: lateID, lateVerdict: .keep)
+        timeline.tracks = timeline.tracks.map { track in
+            guard track.id == lateID else { return track }
+            var late = track
+            late.observations = [VideoTrackObservation(frameIndex: 45,
+                                                       rect: CGRect(x: 8, y: 6, width: 4, height: 4),
+                                                       isMatch: true, similarity: 0.8, personID: nil,
+                                                       personName: nil, associationAmbiguous: true)]
+            return late
+        }
+        return timeline
+    }
+
+    /// THE STRIP'S HALF. A mid-clip arrival's drawn hit used to fall back to ITSELF — the per-frame box — and
+    /// the menu was worded from one frame's state. With the timeline handed to the seam, the no-poster case is
+    /// MINTED from the track's whole-clip state instead: an obscured track reads hidden whatever single frame
+    /// the finger happened to land on, and after a whole-track reveal the same tap reads showing — the verb the
+    /// timeline (the thing the toggle actually rewrites) agrees with.
+    func test_stripSeam_wordsANoPosterTrackFromItsWholeClipState() throws {
+        let early = UUID(), late = UUID()
+        let timeline = walkInTimeline(earlyID: early, lateID: late)
+        let poster = timeline.posterFaces(nativeSize: Self.movieSize, transform: .identity)
+        XCTAssertFalse(poster.contains { $0.id == late }, "the fixture's late track must miss the poster")
+        let hit = try XCTUnwrap(timeline.faces(onFrame: 45, nativeSize: Self.movieSize,
+                                               transform: .identity).first { $0.id == late })
+
+        let resolved = StripFaceMenuState.resolve(hit: hit, posterFaces: poster, timeline: timeline)
+        XCTAssertEqual(resolved.id, late)
+        XCTAssertEqual(resolved.isHidden, true)
+        XCTAssertEqual(StripFaceMenuOffer.clip.toggleLabel(isHidden: resolved.isHidden),
+                       "Show them in this clip")
+
+        // Reveal the whole track (the real session op) and the SAME tap words the other verb.
+        let revealed = timeline.applyingEditorialReveal(trackID: late)
+        let afterHit = try XCTUnwrap(revealed.faces(onFrame: 45, nativeSize: Self.movieSize,
+                                                    transform: .identity).first { $0.id == late })
+        let after = StripFaceMenuState.resolve(
+            hit: afterHit,
+            posterFaces: revealed.posterFaces(nativeSize: Self.movieSize, transform: .identity),
+            timeline: revealed)
+        XCTAssertEqual(after.isHidden, false)
+        XCTAssertEqual(StripFaceMenuOffer.clip.toggleLabel(isHidden: after.isHidden), "Blur them again")
+        XCTAssertNil(after.name, "an editorial reveal asserts no identity — the mint must not invent one")
+        XCTAssertNil(after.personID)
+    }
+
+    /// THE LOUPE'S HALF, through its own ladder — live misses (no poster entry), the drawn rung DELEGATES to
+    /// the same seam, and both surfaces speak one answer. The ambiguous-keep fixture is what makes this a real
+    /// pin: the drawn hit itself reads HIDDEN, so a ladder that returned the drawn record (the pre-G1 shape)
+    /// fails here, and only the whole-track mint answers SHOWING.
+    func test_loupeLadder_delegatesTheNoPosterTrackToTheSameSeam() throws {
+        let early = UUID(), late = UUID()
+        let timeline = ambiguousKeepWalkIn(earlyID: early, lateID: late)
+        let live = timeline.posterFaces(nativeSize: Self.movieSize, transform: .identity).map(FaceBridge.face)
+        let drawn = timeline.faces(onFrame: 45, nativeSize: Self.movieSize,
+                                   transform: .identity).map(FaceBridge.face)
+        XCTAssertEqual(drawn.first { $0.id == late }?.isHidden, true,
+                       "the drawn hit must read hidden, or this cannot tell the mint from the hit")
+        XCTAssertFalse(live.contains { $0.id == late }, "the fixture's late track must miss the poster")
+
+        let resolved = LoupeFaceMenuTarget.resolve(id: late, drawn: drawn, live: live,
+                                                   working: live, timeline: timeline)
+        XCTAssertEqual(resolved?.id, late)
+        XCTAssertEqual(resolved?.isHidden, false,
+                       "the loupe must word the menu from the whole-clip state, not the frame under the finger")
+        XCTAssertEqual(StripFaceMenuOffer.clip.toggleLabel(isHidden: resolved?.isHidden ?? true),
+                       "Blur them again")
+
+        // And the strip, given the same timeline, says the same thing — one law, one seam.
+        let stripHit = try XCTUnwrap(timeline.faces(onFrame: 45, nativeSize: Self.movieSize,
+                                                    transform: .identity).first { $0.id == late })
+        let strip = StripFaceMenuState.resolve(
+            hit: stripHit,
+            posterFaces: timeline.posterFaces(nativeSize: Self.movieSize, transform: .identity),
+            timeline: timeline)
+        XCTAssertEqual(strip.isHidden, resolved?.isHidden)
+    }
+
+    /// THE MINT IS WHOLE-CLIP, NOT PER-FRAME — the reason it exists. A KEPT track that walks in mid-clip can
+    /// read HIDDEN on the very frame under the finger (`shouldObscure`'s per-frame `associationAmbiguous`
+    /// term). The drawn hit says hidden; the whole-track answer says showing; the menu must say showing, or it
+    /// offers to show someone already shown — the exact strip defect (`StripFaceMenuState`'s type note) arriving
+    /// on the no-poster path. NOTE the honest residual stays where it was: a POSTER-PRESENT kept track whose
+    /// poster-frame observation is ambiguous still reads hidden from its poster entry, on both surfaces —
+    /// pre-existing, shared, and deliberately not papered over here.
+    func test_mint_readsTheWholeClip_notTheAmbiguousFrameUnderTheFinger() throws {
+        let early = UUID(), late = UUID()
+        let timeline = ambiguousKeepWalkIn(earlyID: early, lateID: late)
+
+        let hit = try XCTUnwrap(timeline.faces(onFrame: 45, nativeSize: Self.movieSize,
+                                               transform: .identity).first { $0.id == late })
+        XCTAssertEqual(hit.isHidden, true, "the fixture frame must be ambiguous or this proves nothing")
+
+        let resolved = StripFaceMenuState.resolve(
+            hit: hit,
+            posterFaces: timeline.posterFaces(nativeSize: Self.movieSize, transform: .identity),
+            timeline: timeline)
+        XCTAssertEqual(resolved.isHidden, false, "kept whole-clip; one unsure frame must not invert the verb")
+    }
+
+    /// THE HONEST FALLBACKS SURVIVE THE EXTENSION. A timeline that cannot resolve the id (a legacy clip has
+    /// none at all) leaves both surfaces exactly where they were: the strip falls back to the hit, the loupe's
+    /// drawn rung answers for itself.
+    func test_seamWithoutAResolvableTrack_fallsBackAsBefore() {
+        let orphan = FaceRecord(id: UUID(), rect: CGRect(x: 8, y: 6, width: 4, height: 4),
+                                isMatch: false, isHidden: true, source: "detected", shape: "rect")
+        let resolved = StripFaceMenuState.resolve(hit: orphan, posterFaces: [],
+                                                  timeline: VideoTrackTimeline(tracks: []))
+        XCTAssertEqual(resolved.id, orphan.id)
+        XCTAssertEqual(resolved.rect, orphan.rect)
+    }
+
     /// THE TWO HALVES AGREE. What the menu offers and what the session allows are decided independently — that
     /// is the point of the defence in depth — so this pins them to the same answer for the case where they most
     /// recently disagreed.
