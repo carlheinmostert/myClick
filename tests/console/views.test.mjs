@@ -847,22 +847,65 @@ test("the comment stripper actually strips, so these guards are measuring the pa
   // pass for the wrong reason.
   assert.ok(readFileSync(consoleDir("views.js"), "utf8").includes("// Pure rendering."));
   assert.ok(!views.includes("// Pure rendering."));
-  assert.ok(views.includes("Request these changes"), "the stripper ate the code as well");
+  assert.ok(views.includes("Update licences"), "the stripper ate the code as well");
 });
 
-test("nothing on this console offers to buy, pay for or purchase anything", () => {
-  // There is no payment rail for an Organisation and no invoice behind any button.
-  // The commit control records a REQUEST, and a word that implies otherwise would
-  // be the console lying about what the press does.
+test("nothing on this console reads as a card checkout, because it is not one", () => {
+  // THIS GUARD USED TO SAY SOMETHING ELSE, and the change is the change. It read
+  // "nothing offers to buy, pay for or purchase anything", because the commit control
+  // recorded a REQUEST over a function that minted nothing, and a word implying
+  // otherwise would have been the console lying about what the press does.
+  //
+  // The control now places an ORDER: the seats go live, and an invoice follows on
+  // terms. So the rule is no longer "never imply a purchase" -- it is "never imply the
+  // WRONG KIND of purchase". Buy, Purchase and Checkout all describe a card at a till:
+  // money first, goods after, and a receipt in between. What actually happens here is
+  // the opposite and is what schools recognise -- seats first, invoice after, payable
+  // in thirty days through a finance office. A button reading Checkout would send an
+  // administrator looking for a card field that does not exist, and would misdescribe
+  // the one thing about this page that is commercially unusual.
   for (const [name, source] of [["index.html", html], ["views.js", views]]) {
     for (const word of [/\bbuy\b/i, /\bpurchase/i, /\bcheckout\b/i, /\bpay now\b/i]) {
-      assert.ok(!word.test(source), `${name} uses ${word} on a surface that charges nobody`);
+      assert.ok(!word.test(source), `${name} uses ${word} on a surface that is invoiced, not charged`);
     }
   }
 });
 
-test("the commit control is labelled as a request", () => {
-  assert.ok(views.includes("Request these changes"));
+test("the commit control is labelled as an order, and the terms are beside it", () => {
+  // "Request these changes" is gone with the framing it described. The words the
+  // button may now use are only true because place_organisation_seat_order
+  // provisions -- the copy change and the provisioning change shipped together,
+  // because either alone would be a lie.
+  assert.ok(views.includes("Update licences"));
+  assert.ok(!views.includes("Request these changes"), "the rejected framing is still on the page");
+  assert.ok(views.includes("Seats go live at once."));
+  assert.ok(views.includes("We invoice afterwards, payable in 30 days."));
+  assert.ok(
+    !views.includes("Nothing is charged until we settle with you"),
+    "the page still says nothing is charged, over a control that now provisions",
+  );
+});
+
+test("THE MONEY IS RENDERED AND NEVER COMPUTED", () => {
+  // Every rand on the Licences page arrives from get_organisation_billing,
+  // quote_organisation_seat_order or list_organisation_flow_topups, already rounded by
+  // a server that rounds in a CHAIN. A renderer that multiplied a seat count by a unit
+  // price would get each line individually right and the total out by a cent at some
+  // discounts -- and the page would then quote one figure while the order recorded
+  // another, on the one screen in the product built for somebody spending money.
+  //
+  // The guard is deliberately about the SHAPE rather than about any one expression:
+  // no price literal may appear in this file at all, in any form.
+  for (const literal of [/\b99\.00\b/, /\b49\.00\b/, /\b0\.50\b/, /\bvat_rate\b/i]) {
+    assert.ok(!literal.test(views), `views.js carries a price literal (${literal})`);
+  }
+  // And nothing multiplies a seat count by anything. The one arithmetic operator this
+  // file is allowed near money is the percentage width of the Flow bar, which is a
+  // drawing rather than a figure.
+  assert.ok(
+    !/_unit_ex_vat\s*\*/.test(views),
+    "views.js multiplies a unit price, which is the server's job",
+  );
 });
 
 test("no rule anywhere carries a dashed or dotted underline", () => {

@@ -10,6 +10,7 @@ const WRITES = [
   "getOrganisationInvitationEmailStates",
   "requestOrganisationSeatChange",
   "withdrawOrganisationSeatChangeRequest",
+  "placeOrganisationSeatOrder",
   "createOrganisationInvitation",
   "revokeOrganisationInvitation",
   "acceptOrganisationInvitation",
@@ -1039,4 +1040,127 @@ test("every confirmation carries a button label that says what will happen", asy
     assert.ok(spec.confirmLabel && spec.confirmLabel.length > 0);
     assert.ok(!/^ok$/i.test(spec.confirmLabel), "a bare OK does not name the consequence");
   }
+});
+
+// ---------------------------------------------------------------------------
+// THE ORDER
+//
+// The opposite of the request above, in every sentence. Placing an order provisions
+// the seats and records what is owed for them; the confirmation has to say so, and
+// every word of it is only true because place_organisation_seat_order provisions.
+// ---------------------------------------------------------------------------
+
+const OWNED = { photographer: 8, streaming: 40 };
+
+test("placing an order ALWAYS stops, and says the seats go live at once", async () => {
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].body, /seats go live at once/);
+  assert.match(h.confirms[0].body, /We invoice afterwards, payable in 30 days/);
+  assert.equal(h.confirms[0].confirmLabel, "Place the order");
+  // And it does NOT say the thing the request framing said, which would now be false.
+  assert.ok(!/Nothing is charged/.test(h.confirms[0].body));
+  assert.ok(!/do not change today/.test(h.confirms[0].body));
+});
+
+test("THE CONFIRMATION NAMES THE GROSS, AND IT IS THE FIGURE ALREADY ON SCREEN", async () => {
+  // A person deciding whether to place an order is deciding whether to spend the
+  // VAT-inclusive figure -- that is what a finance office pays. And the number in the
+  // dialog is the same server quote the pending line was rendered from, so the
+  // sentence somebody agrees to and the sentence they were reading cannot differ.
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.match(h.confirms[0].body, /R3 155\.72 a month including VAT, from today/);
+  assert.match(h.confirms[0].body, /The Flow comes to R143\.75, once/);
+  assert.match(h.confirms[0].body, /11 photographer seats and 40 streaming seats/);
+  assert.match(h.confirms[0].body, /plus 200 GB of Flow/);
+});
+
+test("with no Flow on the order the confirmation does not mention any", async () => {
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: { ...TARGETS, topupGb: 0 },
+    owned: OWNED,
+    quotedTotal: "R3 011.97",
+    quotedOnce: null,
+  });
+  assert.ok(!/GB of Flow/.test(h.confirms[0].body));
+  assert.ok(!/comes to/.test(h.confirms[0].body));
+});
+
+test("THE ORDER CARRIES THE SEAT COUNTS THE PAGE WAS SHOWING", async () => {
+  // The concurrency guard, end to end. These are what the screen was showing when the
+  // administrator decided -- not a fresh read, which would make the guard agree with
+  // itself and defeat it entirely.
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.deepEqual(h.calls, [
+    {
+      name: "placeOrganisationSeatOrder",
+      args: [
+        {
+          organisationId: "org-1",
+          photographerSeats: 11,
+          streamingSeats: 40,
+          expectedPhotographerSeatsOwned: 8,
+          expectedStreamingSeatsOwned: 40,
+          packTopupGb: 200,
+          note: null,
+        },
+      ],
+    },
+  ]);
+});
+
+test("a refused confirmation places nothing", async () => {
+  const h = harness({ answer: false, returns: { placeOrganisationSeatOrder: "ord-1" } });
+  const result = await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: null,
+  });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(result, { ok: false, cancelled: true });
+});
+
+test("A STALE PAGE IS REPORTED AS A REFUSAL AND THE REGIONS ARE RE-READ", async () => {
+  // The server raises 40001 when the inventory moved under the page. The failure path
+  // re-reads DASHBOARD and HEADER, so the second look an administrator takes is at
+  // what is actually there rather than at the numbers that were just refused.
+  const error = new Error(
+    "place_organisation_seat_order: this Organisation now holds 11 photographer and 40 streaming seats, not the 8 and 40 this page was showing.",
+  );
+  error.code = "40001";
+  const h = harness({ fail: { name: "placeOrganisationSeatOrder", error } });
+  const result = await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: null,
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(h.reloads, [[REGION.DASHBOARD, REGION.HEADER]]);
 });

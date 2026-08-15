@@ -414,3 +414,123 @@ test("a scripted client proves the fake itself advances, so the sequencing tests
   await api.revokeOrganisationInvitation("tok-1");
   await assert.rejects(() => api.revokeOrganisationInvitation("tok-1"), /second/);
 });
+
+// ---------------------------------------------------------------------------
+// THE LICENCES PAGE'S READS AND THE ORDER
+//
+// Every parameter name below is a contract with a `create or replace function` in
+// the same commit. PostgREST resolves by NAME, so a renamed argument is a call that
+// fails at runtime with a message about no matching function -- which is exactly the
+// class of break these tests exist to catch before it ships.
+// ---------------------------------------------------------------------------
+
+test("getOrganisationBilling names p_organisation_id and demands exactly one row", async () => {
+  const client = fakeClient({ data: [{ organisation_id: "org-1" }], error: null });
+  const row = await makeApi(client).getOrganisationBilling("org-1");
+  assert.deepEqual(client.calls, [
+    { name: "get_organisation_billing", args: { p_organisation_id: "org-1" } },
+  ]);
+  assert.equal(row.organisation_id, "org-1");
+});
+
+test("ZERO BILLING ROWS IS A FAULT, NOT AN ORGANISATION THAT OWNS NOTHING", async () => {
+  // get_organisation_billing returns exactly one row for an admin of an active
+  // Organisation INCLUDING one that has bought nothing. An empty result therefore
+  // means the gate refused or the read broke, and rendering it as zeros would be a
+  // screen of honest-looking figures over a failure.
+  const client = fakeClient({ data: [], error: null });
+  await assert.rejects(
+    () => makeApi(client).getOrganisationBilling("org-1"),
+    /must return exactly one row, got 0/,
+  );
+});
+
+test("quoteOrganisationSeatOrder names all four parameters and demands one row", async () => {
+  const client = fakeClient({ data: [{ monthly_total_incl_vat: 3155.72 }], error: null });
+  const row = await makeApi(client).quoteOrganisationSeatOrder({
+    organisationId: "org-1",
+    photographerSeats: 11,
+    streamingSeats: 40,
+    packGb: 250,
+  });
+  assert.deepEqual(client.calls, [
+    {
+      name: "quote_organisation_seat_order",
+      args: {
+        p_organisation_id: "org-1",
+        p_photographer_seats: 11,
+        p_streaming_seats: 40,
+        p_flow_pack_gb: 250,
+      },
+    },
+  ]);
+  assert.equal(row.monthly_total_incl_vat, 3155.72);
+});
+
+test("listOrganisationSeatOrders and listOrganisationFlowTopups name p_organisation_id", async () => {
+  const orders = fakeClient({ data: [], error: null });
+  await makeApi(orders).listOrganisationSeatOrders("org-1");
+  assert.deepEqual(orders.calls, [
+    { name: "list_organisation_seat_orders", args: { p_organisation_id: "org-1" } },
+  ]);
+
+  const topups = fakeClient({ data: [], error: null });
+  await makeApi(topups).listOrganisationFlowTopups("org-1");
+  assert.deepEqual(topups.calls, [
+    { name: "list_organisation_flow_topups", args: { p_organisation_id: "org-1" } },
+  ]);
+});
+
+test("placeOrganisationSeatOrder CARRIES THE COUNTS THE PAGE WAS SHOWING", async () => {
+  // The concurrency guard. The seat figures are absolute targets, and since an order
+  // provisions immediately and cannot be withdrawn, a stale page would silently
+  // retire seats a colleague had just bought. The server refuses with 40001 if these
+  // two no longer match, and they have NO default server-side, so no caller can
+  // provision blind.
+  const client = fakeClient({ data: "ord-1", error: null });
+  const id = await makeApi(client).placeOrganisationSeatOrder({
+    organisationId: "org-1",
+    photographerSeats: 11,
+    streamingSeats: 40,
+    expectedPhotographerSeatsOwned: 8,
+    expectedStreamingSeatsOwned: 40,
+    packTopupGb: 250,
+    note: null,
+  });
+  assert.deepEqual(client.calls, [
+    {
+      name: "place_organisation_seat_order",
+      args: {
+        p_organisation_id: "org-1",
+        p_photographer_seats: 11,
+        p_streaming_seats: 40,
+        p_expected_photographer_seats_owned: 8,
+        p_expected_streaming_seats_owned: 40,
+        p_flow_pack_topup_gb: 250,
+        p_note: null,
+      },
+    },
+  ]);
+  assert.equal(id, "ord-1");
+});
+
+test("NO PRICE IS EVER SENT TO THE SERVER", async () => {
+  // The rate card, the discount and the VAT rate are read server-side, and the order
+  // records what the SERVER decided. A client that could supply an amount is a client
+  // that could decide what an Organisation is charged, and no amount of tampering with
+  // this console may change that.
+  const client = fakeClient({ data: "ord-1", error: null });
+  await makeApi(client).placeOrganisationSeatOrder({
+    organisationId: "org-1",
+    photographerSeats: 11,
+    streamingSeats: 40,
+    expectedPhotographerSeatsOwned: 8,
+    expectedStreamingSeatsOwned: 40,
+    packTopupGb: 0,
+    note: null,
+  });
+  const sent = Object.keys(client.calls[0].args).join(" ");
+  for (const word of ["price", "amount", "total", "vat", "discount", "currency"]) {
+    assert.ok(!sent.includes(word), `the console posted a ${word} to the order RPC`);
+  }
+});

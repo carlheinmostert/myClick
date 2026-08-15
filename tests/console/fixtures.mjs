@@ -191,6 +191,169 @@ export const DASH = {
   request_requested_at: null,
 };
 
+// ---------------------------------------------------------------------------
+// The Licences page's money
+// ---------------------------------------------------------------------------
+//
+// get_organisation_billing's `returns table (...)` block, spelled out in full and
+// with the SAME seat counts as DASH above, because the two functions read the same
+// three predicates off public.licence and the SQL test asserts they agree. A fixture
+// where they disagreed would let a renderer pass while showing an administrator two
+// different answers to "how many seats do we have".
+//
+// THE ARITHMETIC IS THE SERVER'S AND IT IS WORKED HERE SO A READER CAN CHECK IT.
+// Eight photographer seats at R99 is R792.00 and forty streaming at R49 is R1 960.00,
+// so the subtotal is R2 752.00. Ten per cent off is R275.20, leaving R2 476.80. VAT at
+// 15% of the DISCOUNTED figure -- tax falls on the consideration actually payable --
+// is R371.52, and the total a bursar budgets is R2 848.32.
+//
+// Every figure is a NUMBER and none is recomputed by the console. The renderer's one
+// job with money is to format it.
+export const BILLING = {
+  organisation_id: "org-1",
+  name: "Greenfield Preparatory",
+  state: "active",
+  currency: "ZAR",
+  vat_treatment: "exclusive",
+  vat_rate_percent: 15,
+
+  photographer_unit_ex_vat: 99,
+  photographer_seats_owned: 8,
+  photographer_seats_assigned: 3,
+  photographer_seats_held: 0,
+  photographer_seats_available: 5,
+  photographer_monthly_ex_vat: 792,
+
+  streaming_unit_ex_vat: 49,
+  streaming_seats_owned: 40,
+  streaming_seats_assigned: 12,
+  streaming_seats_held: 0,
+  streaming_seats_available: 28,
+  streaming_monthly_ex_vat: 1960,
+
+  monthly_subtotal_ex_vat: 2752,
+  discount_percent: 10,
+  discount_applies: true,
+  monthly_discount_ex_vat: 275.2,
+  monthly_net_ex_vat: 2476.8,
+  monthly_vat_amount: 371.52,
+  monthly_total_incl_vat: 2848.32,
+};
+
+// A school with no negotiated discount and nothing handed out. discount_applies is
+// FALSE, which is the whole point of the fixture: the page must render NO discount
+// line at all rather than a row reading "Discount R0.00", which invites "how do I get
+// one?" -- a sales conversation, not a console.
+export const BILLING_NO_DISCOUNT = {
+  ...BILLING,
+  discount_percent: 0,
+  discount_applies: false,
+  monthly_discount_ex_vat: 0,
+  monthly_net_ex_vat: 2752,
+  monthly_vat_amount: 412.8,
+  monthly_total_incl_vat: 3164.8,
+};
+
+// quote_organisation_seat_order for three more photographer seats and a 250 GB pack.
+// Eleven at R99 and forty at R49 is R3 049.00; less 10% is R2 744.10; plus 15% is
+// R3 155.72. The pack is R125.00 net and R143.75 gross -- UNDISCOUNTED, because the
+// negotiated discount is seats only.
+export const QUOTE = {
+  organisation_id: "org-1",
+  currency: "ZAR",
+  vat_treatment: "exclusive",
+  vat_rate_percent: 15,
+  discount_percent: 10,
+  discount_applies: true,
+
+  photographer_unit_ex_vat: 99,
+  streaming_unit_ex_vat: 49,
+  flow_gb_unit_ex_vat: 0.5,
+
+  photographer_seats: 11,
+  streaming_seats: 40,
+  photographer_monthly_ex_vat: 1089,
+  streaming_monthly_ex_vat: 1960,
+
+  monthly_subtotal_ex_vat: 3049,
+  monthly_discount_ex_vat: 304.9,
+  monthly_net_ex_vat: 2744.1,
+  monthly_vat_amount: 411.62,
+  monthly_total_incl_vat: 3155.72,
+
+  pack_gb: 250,
+  pack_subtotal_ex_vat: 125,
+  pack_vat_amount: 18.75,
+  pack_total_incl_vat: 143.75,
+
+  soft_cap_amount_incl_vat: 5000,
+  exceeds_soft_cap: false,
+};
+
+// list_organisation_seat_orders, newest first. Three more photographer seats, placed,
+// not yet invoiced -- the state the design's placed-order block is written for.
+export const ORDER = {
+  id: "ord-1",
+  placed_by: "acc-1",
+  placed_at: "2026-08-14T10:04:00Z",
+
+  photographer_seats_before: 8,
+  streaming_seats_before: 40,
+  photographer_seats_after: 11,
+  streaming_seats_after: 40,
+  photographer_seats_delta: 3,
+  streaming_seats_delta: 0,
+  flow_pack_topup_gb: 250,
+
+  currency: "ZAR",
+  vat_treatment: "exclusive",
+  vat_rate_percent: 15,
+  discount_percent: 10,
+  photographer_unit_ex_vat: 99,
+  streaming_unit_ex_vat: 49,
+  flow_gb_unit_ex_vat: 0.5,
+
+  monthly_subtotal_ex_vat: 3049,
+  monthly_discount_ex_vat: 304.9,
+  monthly_net_ex_vat: 2744.1,
+  monthly_vat_amount: 411.62,
+  monthly_total_incl_vat: 3155.72,
+
+  pack_subtotal_ex_vat: 125,
+  pack_vat_amount: 18.75,
+  pack_total_incl_vat: 143.75,
+
+  exceeds_soft_cap: false,
+
+  state: "placed",
+  payment_terms_days: 30,
+  invoice_number: null,
+  invoiced_at: null,
+  due_at: null,
+  paid_at: null,
+  // DERIVED BY THE SERVER FROM THE INVOICE DATE, never stored and never worked out
+  // from the browser's clock.
+  is_overdue: false,
+  days_overdue: 0,
+  note: null,
+};
+
+// list_organisation_flow_topups. "Paid" is gb x the flat R0.50 with VAT on top,
+// computed server-side; nothing stores an amount.
+export const TOPUP = {
+  credited_at: "2026-08-02T08:00:00Z",
+  gb: 100,
+  balance_after_gb: 500,
+  expires_at: "2027-08-02T08:00:00Z",
+  currency: "ZAR",
+  vat_treatment: "exclusive",
+  vat_rate_percent: 15,
+  unit_ex_vat: 0.5,
+  amount_ex_vat: 50,
+  vat_amount: 7.5,
+  amount_incl_vat: 57.5,
+};
+
 // Markup that escapes an attribute if anything is interpolated raw.
 export const HOSTILE = `x" onclick="alert(1)`;
 

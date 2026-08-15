@@ -17,7 +17,7 @@ import {
   renderOrganisationList,
   renderOverviewCards,
   renderOrgCrumb,
-  renderDashboard,
+  renderLicences,
   renderMemberRows,
   renderInviteOutcomes,
   inviteLicenceOptions,
@@ -26,6 +26,7 @@ import {
   renderConfirm,
   renderNotice,
   pendingTargets,
+  rands as formatRands,
   recordedAddress,
   roleLabel,
 } from "./views.js";
@@ -121,7 +122,25 @@ function setViewer(session) {
 // `pending` is the basket: local, unsent, and deliberately NOT re-seeded on every
 // dashboard re-read, or a stepper press followed by a repaint would throw away what
 // the administrator just chose.
-let current = { row: null, dashboard: null, rows: null, auditRows: null, pending: null };
+let current = {
+  row: null,
+  dashboard: null,
+  // The Licences page's money, its orders and its Flow history. Separate reads
+  // from the dashboard on purpose: get_organisation_billing is a NEW function
+  // rather than a widened get_organisation_dashboard, because widening a granted
+  // function's RETURNS TABLE is a drop-and-recreate and 0018 is the scar that
+  // says what a recreate does to an ACL.
+  billing: null,
+  orders: null,
+  topups: null,
+  rows: null,
+  auditRows: null,
+  pending: null,
+  // The pending order's money, and whether it belongs to what is on screen NOW.
+  // "ready" only once a quote for the CURRENT targets has come back; see quoteNow.
+  quote: null,
+  quoteState: "ready",
+};
 // A23: which admin room is showing. Overview is the three cards.
 let adminRoom = "overview";
 
@@ -212,7 +231,14 @@ function paintOverview() {
 }
 
 function paintLicenses() {
-  el("licenses-region").innerHTML = renderDashboard(current.dashboard, current.pending, {
+  el("licenses-region").innerHTML = renderLicences({
+    dash: current.dashboard,
+    billing: current.billing,
+    orders: current.orders,
+    topups: current.topups,
+    pending: current.pending,
+    quote: current.quote,
+    quoteState: current.quoteState,
     nowMs: Date.now(),
   });
 }
@@ -281,9 +307,9 @@ async function reload(regions) {
   if (regions.includes(REGION.DASHBOARD)) {
     try {
       current.dashboard = fresh.dashboard = await api.getOrganisationDashboard(organisationId);
-      // Seed the basket the first time only, and from any request already open, so
-      // an administrator sees what they last asked for and can adjust it rather
-      // than starting from the current inventory.
+      // Seed the basket the first time only, and from what the Organisation owns, so
+      // a stepper press followed by a repaint does not throw away what the
+      // administrator just chose.
       if (current.pending === null) current.pending = seedPending(current.dashboard);
       clearNotice("dashboard-notice");
       paintOverview();
@@ -296,6 +322,39 @@ async function reload(regions) {
       });
       el("overview-region").innerHTML = notice;
       el("licenses-region").innerHTML = notice;
+    }
+
+    // THE MONEY, THE ORDERS AND THE FLOW HISTORY, IN THEIR OWN TRY. A failure here
+    // must not blank the overview cards, which the dashboard read above has already
+    // painted successfully -- and a billing read that failed must leave `billing`
+    // null rather than an object of zeros, because get_organisation_billing returns
+    // exactly one row even for an Organisation that has bought nothing. An absent row
+    // is a fault; zeros are a legitimate state; a page that could not tell them apart
+    // would report a broken read as a school that owns nothing.
+    try {
+      const [billing, orders, topups] = await Promise.all([
+        api.getOrganisationBilling(organisationId),
+        api.listOrganisationSeatOrders(organisationId),
+        api.listOrganisationFlowTopups(organisationId),
+      ]);
+      current.billing = fresh.billing = billing;
+      current.orders = fresh.orders = orders;
+      current.topups = fresh.topups = topups;
+      // A re-read moves the standing figures, so whatever quote is on screen is now
+      // about counts that may no longer exist. Re-ask rather than leave a stale
+      // total under a fresh table.
+      paintLicenses();
+      await quoteNow();
+    } catch (e) {
+      current.billing = null;
+      current.orders = null;
+      current.topups = null;
+      noticeInto(
+        "dashboard-notice",
+        "We could not read what this Organisation is paying.",
+        `The seat counts above are still right. Nothing about the money is shown rather than a figure that might be wrong, and nothing can be ordered until this read works. ${e.message}`,
+      );
+      paintLicenses();
     }
   }
 
@@ -342,21 +401,89 @@ async function reload(regions) {
   return fresh;
 }
 
-// The basket's starting position: whatever is already on an open request, else
-// what the Organisation owns today with no top-up.
+// The basket's starting position: what the Organisation owns today, with no top-up.
+//
+// IT NO LONGER SEEDS FROM AN OPEN REQUEST. While the button recorded a request, the
+// basket was seeded from the newest open one so an administrator could adjust what
+// they had last asked for. The button now PLACES AN ORDER that provisions
+// immediately, and seeding a basket from a request nobody has fulfilled would arm
+// that order with seat counts nothing has agreed to -- one press away from buying
+// what somebody typed weeks ago. The starting position is what is true.
 function seedPending(dash) {
-  if (dash?.request_id) {
-    return {
-      photographer: Number(dash.request_photographer_seats),
-      streaming: Number(dash.request_streaming_seats),
-      topupGb: Number(dash.request_pack_topup_gb),
-    };
-  }
   return {
     photographer: Number(dash?.photographer_seats_owned ?? 0),
     streaming: Number(dash?.streaming_seats_owned ?? 0),
     topupGb: 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// The pending order's money
+// ---------------------------------------------------------------------------
+//
+// THE CONSOLE RENDERS AND DOES NOT COMPUTE, so the new total is a round trip. The
+// server's rounding is CHAINED -- each line derived from the rounded line above it --
+// and the same sum done in parallel in JavaScript is individually right on every line
+// and out by a cent on the total at some discounts. The page would then quote one
+// figure while the order recorded another.
+//
+// OUT-OF-ORDER ANSWERS ARE DROPPED BY TOKEN, NOT BY ARRIVAL. Pressing plus three
+// times fires three quotes and they can come back in any order; the last one to
+// ARRIVE is not necessarily the one for what is on screen. Every request takes a
+// sequence number and only the newest may paint, so a slow answer for a basket
+// nobody is looking at is discarded rather than printed.
+//
+// THE BUTTON WAITS FOR IT. quoteState is "ready" only when the figure on screen
+// belongs to the counts on screen; "working" and "failed" both leave the button shut.
+// The page's third job is to show the new commitment BEFORE committing, and a button
+// that could be pressed ahead of its own figure defeats it.
+let quoteToken = 0;
+async function quoteNow() {
+  const organisationId = current.row?.organisation_id;
+  const targets = pendingTargets(current.pending, current.billing ?? current.dashboard);
+  const owned = {
+    photographer: Number(current.billing?.photographer_seats_owned ?? NaN),
+    streaming: Number(current.billing?.streaming_seats_owned ?? NaN),
+  };
+
+  // Nothing has changed, so there is nothing to price and nothing to say. The page
+  // renders "Nothing added yet" and the button is shut on that ground alone.
+  const unchanged =
+    targets.photographer === owned.photographer &&
+    targets.streaming === owned.streaming &&
+    targets.topupGb === 0;
+  if (!organisationId || !current.billing || unchanged) {
+    quoteToken += 1;
+    current.quote = null;
+    current.quoteState = "ready";
+    paintLicenses();
+    return;
+  }
+
+  const mine = (quoteToken += 1);
+  current.quoteState = "working";
+  paintLicenses();
+  try {
+    const quote = await api.quoteOrganisationSeatOrder({
+      organisationId,
+      photographerSeats: targets.photographer,
+      streamingSeats: targets.streaming,
+      packGb: targets.topupGb,
+    });
+    if (mine !== quoteToken) return;
+    current.quote = quote;
+    current.quoteState = "ready";
+  } catch (e) {
+    if (mine !== quoteToken) return;
+    current.quote = null;
+    current.quoteState = "failed";
+    noticeInto(
+      "dashboard-notice",
+      "We could not work out what that would cost.",
+      `Nothing has been ordered. The figures on the page are still what you are paying now. ${e.message}`,
+    );
+  }
+  paintLicenses();
 }
 
 const actions = makeActions({ api, confirm: confirmWrite, reload });
@@ -376,7 +503,18 @@ const INACTIVE_STATE = (name, state) => [
 ];
 
 async function openOrganisation(row) {
-  current = { row, dashboard: null, rows: null, auditRows: null, pending: null };
+  current = {
+    row,
+    dashboard: null,
+    billing: null,
+    orders: null,
+    topups: null,
+    rows: null,
+    auditRows: null,
+    pending: null,
+    quote: null,
+    quoteState: "ready",
+  };
   paintHeader(row);
   clearNotice("org-state");
   clearNotice("dashboard-notice");
@@ -510,11 +648,13 @@ el("admin-region").addEventListener("click", async (event) => {
     goOverview();
     return;
   }
-  // The steppers and the basket reset are LOCAL. They touch no database, so they
-  // must not go through runAction, which disables the control while it awaits an
-  // RPC that would never be issued.
-  if (act === "step" || act === "clear-basket") {
-    adjustBasket(act, button);
+  // The steppers, the pack buttons and the basket reset change what is being ASKED
+  // for. They write nothing, so they must not go through runAction, which disables
+  // the control while it awaits an RPC. They do reach the server for a quote --
+  // adjustBasket paints first and asks second, so the seat figure moves under the
+  // finger and only the money waits.
+  if (act === "step" || act === "pack" || act === "clear-basket") {
+    await adjustBasket(act, button);
     return;
   }
   // Copying a link touches no database either, so it does not go through runAction
@@ -650,15 +790,34 @@ function licenceToggles() {
 // Said only when it is needed, and then it goes away. It is positioned out of the
 // table's flow, so a row that says something is not a row that changes height.
 //
-// EVERY MESSAGE IS TIMED NOW. The one sticky message this ever carried said "Nothing
-// is written yet. Press Enter or Space to choose this." -- the sentence an arrowed-to
-// radio needed, for a state that no longer exists. The slot is found by walking the
-// painted buttons and comparing group names, for licenceToggles' reason.
-let transientTimer = null;
+// EVERY MESSAGE IS TIMED. The one sticky message this ever carried said "Nothing is
+// written yet. Press Enter or Space to choose this." -- the sentence an arrowed-to
+// radio needed, for a state that no longer exists.
+//
+// TWO KINDS OF SLOT, AND THE LOOKUP IS DIFFERENT FOR EACH BECAUSE THE NAMES ARE.
+// A licence toggle's group name is derived from an id the DATABASE returned, so it is
+// found by WALKING the painted buttons and comparing in JavaScript -- interpolating a
+// database value into querySelector would be the same class of injection escapeHtml
+// exists to prevent, one language over. The Licences page's stepper slots are named
+// "photographer" and "streaming", literals from this repository, so they are found by
+// a static selector and compared the same way.
+//
+// ONE TIMER PER SLOT, AND THE SINGLE MODULE-LEVEL ONE WAS A BUG WAITING FOR THIS
+// PAGE. There was one `transientTimer` for the whole console, which was harmless
+// while the only transients were on member rows an administrator presses one at a
+// time. The Licences page puts TWO floor messages within a few centimetres of each
+// other: press the photographer floor, then the streaming floor inside four seconds,
+// and the second press cleared the FIRST message's timer -- so the first sentence
+// stayed on screen for good, with nothing left to remove it. A Map keyed by slot is
+// the fix, and each slot's message clears its own.
+const transientTimers = new Map();
 function transientSlot(group) {
   for (const button of licenceToggles()) {
     if (button.dataset.licence !== group) continue;
     return button.closest?.(".lic-cell")?.querySelector?.(".transient") ?? null;
+  }
+  for (const slot of el("admin-region").querySelectorAll?.(".transient[data-transient]") ?? []) {
+    if (slot.dataset.transient === group) return slot;
   }
   return null;
 }
@@ -668,14 +827,21 @@ function sayTransient(group, message) {
   if (!slot) return;
   slot.textContent = message ?? "";
   slot.classList?.add("show");
-  clearTimeout(transientTimer);
-  transientTimer = setTimeout(() => slot.classList?.remove("show"), 4000);
+  clearTimeout(transientTimers.get(group));
+  transientTimers.set(
+    group,
+    setTimeout(() => {
+      slot.classList?.remove("show");
+      transientTimers.delete(group);
+    }, 4000),
+  );
 }
 
 function clearTransient(group) {
   const slot = transientSlot(group);
   if (!slot) return;
-  clearTimeout(transientTimer);
+  clearTimeout(transientTimers.get(group));
+  transientTimers.delete(group);
   slot.classList?.remove("show");
   slot.textContent = "";
 }
@@ -723,32 +889,58 @@ el("invite-button").addEventListener("click", async (event) => {
   await runAction(event.currentTarget, "invite");
 });
 
-function adjustBasket(act, button) {
-  if (!current.dashboard) return;
+// THE FLOOR ANSWERS ON CONTACT RATHER THAN SITTING DISABLED. A minus at the floor is
+// a live button whose press produces the sentence views.js put on it, and the sentence
+// names both halves of what is out of the pool -- seats handed out AND seats held for
+// somebody invited -- because sending an administrator to the Members page to find an
+// assignee who does not exist is worse than saying nothing.
+async function adjustBasket(act, button) {
+  const standing = current.billing ?? current.dashboard;
+  if (!standing) return;
   if (act === "clear-basket") {
-    current.pending = seedPending({ ...current.dashboard, request_id: null });
+    current.pending = seedPending(standing);
+  } else if (act === "pack") {
+    const gbValue = Number(button.dataset.gb);
+    if (!Number.isFinite(gbValue)) return;
+    current.pending = { ...pendingTargets(current.pending, standing), topupGb: Math.max(0, gbValue) };
   } else {
     const field = button.dataset.field;
     const delta = Number(button.dataset.delta);
-    const next = { ...pendingTargets(current.pending, current.dashboard) };
+    const next = { ...pendingTargets(current.pending, standing) };
     if (!(field in next) || !Number.isFinite(delta)) return;
+    // AT THE FLOOR THE PRESS SAYS WHY AND MOVES NOTHING. views.js decides the words
+    // and whether there are any; this only moves them into the slot beside the
+    // stepper, which is the same transient the licence toggles use.
+    const floor = button.dataset.floor;
+    if (delta < 0 && floor) {
+      sayTransient(field, floor);
+      return;
+    }
     next[field] = next[field] + delta;
     current.pending = next;
   }
-  // pendingTargets floors every figure again on the way out, so a press that would
-  // go below the seats already handed out simply does not move.
+  // Paint first, ask second. pendingTargets floors every figure again on the way out,
+  // so a press that would go below the seats already out of the pool cannot move the
+  // number even if the floor sentence were ever missing.
   paintLicenses();
+  await quoteNow();
 }
 
 // Back to what the Organisation owns, with nothing pending. Only repaints when
 // there IS a dashboard: a failed dashboard read left a notice in that region, and
 // replacing it with a screen of zeros would hide the failure.
 function resetBasket() {
-  if (!current.dashboard) {
+  const standing = current.billing ?? current.dashboard;
+  if (!standing) {
     current.pending = null;
     return;
   }
-  current.pending = seedPending(current.dashboard);
+  current.pending = seedPending(standing);
+  // Nothing is pending any more, so the quote on screen is about a basket that no
+  // longer exists. quoteNow clears it rather than leaving a stale total under an
+  // empty list.
+  current.quote = null;
+  current.quoteState = "ready";
   paintLicenses();
 }
 
@@ -928,7 +1120,7 @@ function invitationLicenceChange(select, to) {
 // nothing at all.
 const NOTICE_BY_ACT = {
   invite: "invite-outcome",
-  "request-seats": "dashboard-notice",
+  "place-order": "dashboard-notice",
   "withdraw-request": "dashboard-notice",
 };
 const noticeFor = (act) => NOTICE_BY_ACT[act] ?? "members-notice";
@@ -1000,15 +1192,31 @@ async function dispatch(button, act) {
     });
   }
 
-  if (act === "request-seats") {
-    const result = await actions.requestSeatChange({
+  if (act === "place-order") {
+    // THE GUARD IS THE PAINTED PAGE, NOT A FRESH READ. These two figures are what
+    // the screen was showing when the administrator decided; re-reading them here
+    // would make the guard agree with itself and defeat it entirely. The server
+    // refuses with 40001 if the Organisation's inventory moved in between, and the
+    // failure path below re-reads and repaints so the second look is honest.
+    const result = await actions.placeSeatOrder({
       organisationId: row.organisation_id,
       organisationName: row.name,
-      targets: pendingTargets(current.pending, current.dashboard),
+      targets: pendingTargets(current.pending, current.billing ?? current.dashboard),
+      owned: {
+        photographer: Number(current.billing?.photographer_seats_owned),
+        streaming: Number(current.billing?.streaming_seats_owned),
+      },
+      // The words on the button and the words in the dialog come from the same
+      // server quote, so nobody agrees to a figure they were not shown.
+      quotedTotal: current.quote ? formatRands(current.quote.monthly_total_incl_vat) : "the amount shown",
+      quotedOnce:
+        current.quote && Number(current.quote.pack_total_incl_vat) > 0
+          ? formatRands(current.quote.pack_total_incl_vat)
+          : null,
     });
-    // A sent request becomes the new starting point, so the basket stops showing a
-    // change that has already been asked for. A FAILED one keeps the basket exactly
-    // as it was, because that is what the administrator would have to retype.
+    // A placed order IS the new standing position, so the basket goes back to what is
+    // now true. A FAILED one keeps it exactly as it was, because that is what the
+    // administrator would otherwise have to re-choose.
     if (result?.ok) resetBasket();
     return result;
   }

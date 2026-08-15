@@ -450,10 +450,64 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
 
     // ---- Seat change requests --------------------------------------------
 
-    // ALWAYS STOPS, and the sentence it stops on is the whole point: there is no
-    // payment rail for an Organisation, so an administrator pressing a button that
-    // changes seat counts must be told in words that nothing is bought and nothing
-    // is charged before they press it.
+    // THE ORDER. It provisions and it invoices afterwards, so the sentence it stops
+    // on is the opposite of the one requestSeatChange stops on, and every word of it
+    // has to be true before this can ship.
+    //
+    // IT ALWAYS STOPS, and it names the gross. A person deciding whether to place an
+    // order is deciding whether to spend the VAT-inclusive figure -- that is what the
+    // school's finance office pays -- so that is the number in the dialog. The net and
+    // the tax are on the page immediately above, for the reader who needs to split
+    // them.
+    //
+    // THE MONEY IN THE DIALOG IS THE SERVER'S QUOTE, PASSED THROUGH. Nothing here
+    // formats a figure it worked out: the caller hands in the same quote row the
+    // pending line was rendered from, so the sentence somebody agrees to and the
+    // sentence they were reading are the same arithmetic.
+    //
+    // AND IT SAYS THE SEATS GO LIVE AT ONCE, which is the fact an administrator needs
+    // in order to go and assign them. The invoice is a separate, later, slower thing
+    // and the dialog says so plainly, because that is what stops somebody waiting for
+    // a payment step that is not coming.
+    async placeSeatOrder({
+      organisationId,
+      organisationName,
+      targets,
+      owned,
+      quotedTotal,
+      quotedOnce,
+      note,
+    }) {
+      const seats = `${targets.photographer} photographer seats and ${targets.streaming} streaming seats`;
+      const pack = targets.topupGb > 0 ? `, plus ${targets.topupGb} GB of Flow` : "";
+      const once = quotedOnce ? ` The Flow comes to ${quotedOnce}, once.` : "";
+      return perform({
+        confirmWith: {
+          title: `Place this order for ${organisationName}?`,
+          body: `${organisationName} will hold ${seats}${pack}. That is ${quotedTotal} a month including VAT, from today.${once} The seats go live at once — you can assign them as soon as this closes. We invoice afterwards, payable in 30 days.`,
+          confirmLabel: "Place the order",
+        },
+        call: () =>
+          api.placeOrganisationSeatOrder({
+            organisationId,
+            photographerSeats: targets.photographer,
+            streamingSeats: targets.streaming,
+            // THE CONCURRENCY GUARD, CARRIED FROM THE PAINTED PAGE. These are what
+            // the screen was showing when the administrator decided, not a fresh
+            // read: a fresh read here would defeat the whole guard by agreeing with
+            // itself. The server refuses if the inventory moved in between.
+            expectedPhotographerSeatsOwned: owned.photographer,
+            expectedStreamingSeatsOwned: owned.streaming,
+            packTopupGb: targets.topupGb,
+            note: note ?? null,
+          }),
+        regions: [REGION.DASHBOARD, REGION.HEADER],
+        action: "place that order",
+      });
+    },
+
+    // KEPT AND NO LONGER REACHED BY ANY CONTROL. Nothing on the console records a new
+    // request; see the note at the top of web/console/api.js.
     async requestSeatChange({ organisationId, organisationName, targets, note }) {
       return perform({
         confirmWith: {

@@ -98,6 +98,40 @@ function num(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+// MONEY, RENDERED AND NEVER WORKED OUT. Every figure this formats arrived from
+// get_organisation_billing, quote_organisation_seat_order or
+// list_organisation_seat_orders already rounded to two decimals by a server that
+// rounds in a CHAIN -- each line derived from the rounded line above it, so the
+// printed column adds up when a bursar adds it with a pen. Nothing in this file
+// multiplies a unit price by a seat count, and that is the rule the whole money
+// half of this page is built on: a browser doing the same arithmetic in parallel
+// gets each line individually right and the total out by a cent at some discounts,
+// and the page would then quote one figure while the order recorded another.
+//
+// A figure that is not a number renders as an em dash rather than as "RNaN". A
+// missing number is a read that failed, and the notice above the region is what
+// says so; a fabricated zero on a money line would be a lie with a currency symbol
+// in front of it.
+const MONEY_UNKNOWN = "—";
+export function rands(value) {
+  // null, undefined and "" are ABSENCE and must not become zero. Number(null) is 0,
+  // so a bare Number() here would print "R0.00" for a column the server did not send
+  // -- a confident figure over a read that failed, which is the one failure mode this
+  // page cannot afford.
+  if (value === null || value === undefined || value === "") return MONEY_UNKNOWN;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return MONEY_UNKNOWN;
+  const sign = n < 0 ? "-" : "";
+  const [whole, cents] = Math.abs(n).toFixed(2).split(".");
+  // A PLAIN SPACE between thousands, which is the South African convention and the
+  // one the school's own invoices use -- a comma would read as a decimal point to
+  // half the country. It is an ASCII space and not U+2009: a typographically nicer
+  // thin space is an invisible non-ASCII character in every grep, every test and
+  // every copy-paste into a spreadsheet, which is a poor trade for a hairline.
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  return `${sign}R${grouped}.${cents}`;
+}
+
 function clampPercent(value) {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(100, value));
@@ -1567,26 +1601,50 @@ export function packStatement(dash, nowMs) {
   };
 }
 
-// A stepper's DOWN button has three states, and the difference matters.
+// THE MINUS BUTTON STAYS LIVE AT THE FLOOR AND SAYS WHY (founder decision,
+// 2026-08-14). It used to be `disabled` there, and that is the dead end this page
+// replaces.
 //
-//   present and live      -- the target is above the seats already handed out
-//   present and disabled  -- it is AT that floor, and the button says so by being
-//                            unpressable rather than by refusing after the press
-//   absent entirely       -- the prepaid pack, which cannot go down at all. A
-//                            permanently disabled control on a thing that can
-//                            never be reduced is furniture, not information; the
-//                            card says in words that a pack only goes up.
+// A greyed-out control tells an administrator that something is wrong and refuses to
+// say what, so they press it again, then look for a setting, then write to us. A live
+// control that answers on contact turns the same constraint into an instruction and
+// names the place to go and fix it: "7 are in use: 5 handed out, 2 held for
+// invitations. Take a seat back on the Members page to go lower." The message appears
+// on the press and fades, because it is an answer to an action rather than a standing
+// condition -- the standing fact ("7 in use") is always visible under the figure.
+//
+// This is the same reasoning that made the licence toggles aria-disabled rather than
+// disabled: a `disabled` button is not focusable, so its reason is unreachable by
+// keyboard entirely. Here the button is not even aria-disabled -- at the floor it is
+// an ordinary live button whose press produces a sentence instead of a decrement.
+//
+// data-floor CARRIES THE SENTENCE and data-transient-group NAMES THE SLOT IT GOES IN.
+// main.js decides nothing about the words; it only moves them.
+//
+// THE PACK HAS NO MINUS AT ALL, and that is a different case rather than the same one
+// softened. A prepaid pack rolls over and cannot be reduced, so there is no lower
+// number to explain -- a control that could never do anything is furniture, not
+// information, and the row says in words that a pack only goes up.
 function stepper(field, value, options) {
-  const { canDecrease, showDecrease = true, decreaseLabel, increaseLabel, step = 1 } = options;
+  const {
+    caption = "",
+    floor = null,
+    showDecrease = true,
+    decreaseLabel,
+    increaseLabel,
+    step = 1,
+  } = options;
   const name = escapeHtml(field);
+  const floorAttr = floor ? ` data-floor="${escapeHtml(floor)}"` : "";
   const down = showDecrease
-    ? `<button type="button" class="btn quiet small" data-act="step" data-field="${name}" data-delta="${-step}" aria-label="${escapeHtml(
+    ? `<button type="button" class="btn quiet small" data-act="step" data-field="${name}" data-delta="${-step}"${floorAttr} aria-label="${escapeHtml(
         decreaseLabel,
-      )}"${canDecrease ? "" : " disabled"}>&minus;</button>`
+      )}">&minus;</button>`
     : "";
+  const under = caption ? `<small>${escapeHtml(caption)}</small>` : "";
   return `<div class="stepper">${down}<span class="figure">${escapeHtml(
     value,
-  )}</span><button type="button" class="btn quiet small" data-act="step" data-field="${name}" data-delta="${step}" aria-label="${escapeHtml(
+  )}${under}</span><button type="button" class="btn quiet small" data-act="step" data-field="${name}" data-delta="${step}" aria-label="${escapeHtml(
     increaseLabel,
   )}">+</button></div>`;
 }
@@ -1706,13 +1764,523 @@ export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
   return `<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
 }
 
-// A23 LICENSES ROOM. Was the page-opening dashboard: seat steppers, pack, basket,
-// outstanding request, and the org-delivered meter. Member count lives on the
-// Members card, not here.
-export function renderDashboard(dash, pending, options = {}) {
-  const { nowMs = null } = options;
-  const targets = pendingTargets(pending, dash);
+// ---------------------------------------------------------------------------
+// THE LICENCES PAGE
+// ---------------------------------------------------------------------------
+//
+// Three jobs, in this order, and nothing else
+// (docs/organisation-licences-page-design.md §1):
+//
+//   1. show clearly what licensing the Organisation owns;
+//   2. show what their current financial commitment is -- one number, arrived at
+//      honestly, that a bursar can put in a budget;
+//   3. give an easy way to add to it, and immediately see what the NEW commitment
+//      would be, before committing rather than after.
+//
+// WHAT THIS REPLACES. The room used to be two stat tiles, three stepper cards and a
+// basket ending in "Request these changes", under the line "Nothing is charged and
+// nothing changes yet. There is no payment rail for an Organisation, so this records
+// what you want and we come back to you." That was an accurate description of what
+// the code did, and it is the wrong thing to show a person spending money: nobody
+// buying anything anywhere else recognises the gesture. A school administrator adding
+// three teacher seats expects to add three teacher seats. So the page is an ORDER --
+// you add to what you own, you see the new monthly figure, you place it, and it is
+// invoiced.
+//
+// The copy and the provisioning shipped together, deliberately and necessarily: the
+// old RPC's own header instructed the console never to imply a purchase over a
+// function that records an intention, which was correct, and made "Seats go live at
+// once" unshippable until place_organisation_seat_order existed to make it true.
+//
+// THE CONSOLE RENDERS, AND IT DOES NOT COMPUTE. Every rand on this page arrives from
+// the server already worked out -- the standing lines from get_organisation_billing,
+// the pending line from quote_organisation_seat_order, the top-up prices from
+// list_organisation_flow_topups. Nothing here multiplies a seat count by a price. The
+// server rounds in a CHAIN, each line from the rounded line above it, so a browser
+// doing the same sum in parallel gets every line individually right and the total out
+// by a cent at some discounts -- and the page would then quote one figure while the
+// order recorded another, on the one screen in the product built for somebody
+// spending money.
+//
+// A CART ON THE SURFACE, ABSOLUTE TARGETS UNDERNEATH. The stepper's value IS the
+// total the server will receive; the pending line renders the DIFFERENCE, with the
+// target in brackets so nothing is hidden -- "+3 Photographer seats (8 to 11)". An
+// administrator adding three seats is thinking "three more teachers", not "eleven",
+// and the bracket is what makes the two readings visibly the same fact rather than
+// two facts they have to trust are consistent.
+//
+// EXPLANATIONS LIVE IN TIPS, NOT PARAGRAPHS. Carl's instruction: avoid masses of text
+// explaining things on the page directly. Every explanation here sits behind the
+// shared tip() mark, which answers to tap as well as hover -- a school administrator
+// on an iPad is not an edge case.
+
+// A money line at the foot of the owned table. The discount and the tax rows are
+// each RENDERED ONLY WHEN THEY APPLY, and that is the same rule for the same reason:
+// a row reading "Discount R0.00" invites "how do I get one?", which is a sales
+// conversation rather than a console, and a row reading "VAT R0.00" is a question
+// about our tax registration that no screen should be asking on our behalf.
+function footRow(label, amount, options = {}) {
+  const { first = false, total = false, tipLines = null, tipLabel = "" } = options;
+  const classes = ["foot", first ? "first" : "", total ? "total" : ""].filter(Boolean).join(" ");
+  const mark = tipLines ? tip(tipLines, tipLabel) : "";
+  return `<tr class="${classes}"><td colspan="5">${escapeHtml(label)}${mark}</td><td class="num">${escapeHtml(
+    amount,
+  )}</td></tr>`;
+}
+
+// WHAT YOU OWN. A table rather than the stat-tile cards the console uses elsewhere,
+// because this is the one place in the product where somebody is comparing
+// quantities against money, and a table is what comparison wants.
+//
+// "USED" IS ASSIGNED PLUS HELD, AND AVAILABLE IS WHAT IS LEFT AFTER BOTH (0117). A
+// seat reserved for somebody who has been invited is out of the pool exactly as an
+// assigned one is, so an Available that counted only assignees would offer a seat
+// that cannot be handed to anybody -- the administrator would press assign and find
+// it already spoken for. The Used cell's tip names BOTH halves, because sending
+// somebody to the Members page to find an assignee who does not exist is worse than
+// saying nothing.
+//
+// THE MONTHLY FIGURE IS COMPUTED FROM WHAT IS OWNED, NOT FROM WHAT IS HANDED OUT. An
+// Organisation pays for the seat it bought whether or not a person is sitting in it,
+// which is exactly what makes "Available: 2" a number worth showing rather than a
+// curiosity.
+export function renderOwnedTable(billing) {
+  const b = billing ?? {};
+  const rows = [
+    {
+      key: "photographer",
+      label: "Photographer",
+      tip: [
+        "Shoot and publish. Includes Streaming, and 200 GB of Flow per calendar month.",
+        // THE 200 GB BELONGS TO THE SEAT, and the sentence must not reach for the
+        // word "allowance" to say so -- the blunt guard in the test file cannot tell
+        // a per-seat allowance from an Organisation-wide one, and an
+        // Organisation-wide one is the pooled reading ADR-0055 §2.3's amendment
+        // reverses. This console's vocabulary is Flow, seats and pack.
+        "The 200 GB belongs to the seat, not to whoever is holding it, so moving a seat mid-month does not fund it twice.",
+      ],
+      owned: num(b.photographer_seats_owned),
+      assigned: num(b.photographer_seats_assigned),
+      held: num(b.photographer_seats_held),
+      available: num(b.photographer_seats_available),
+      unit: b.photographer_unit_ex_vat,
+      line: b.photographer_monthly_ex_vat,
+    },
+    {
+      key: "streaming",
+      label: "Streaming",
+      tip: ["Receive photos. Never metered for Flow."],
+      owned: num(b.streaming_seats_owned),
+      assigned: num(b.streaming_seats_assigned),
+      held: num(b.streaming_seats_held),
+      available: num(b.streaming_seats_available),
+      unit: b.streaming_unit_ex_vat,
+      line: b.streaming_monthly_ex_vat,
+    },
+  ];
+
+  const body = rows
+    .map((r) => {
+      const used = r.assigned + r.held;
+      const usedTip = tip([seatsOutLine(r.assigned, r.held, r.owned)], `What ${r.label} seats are in use`);
+      return `<tr>
+        <td class="name">${escapeHtml(r.label)}${tip(r.tip, `About the ${r.label} licence`)}</td>
+        <td class="num">${escapeHtml(r.owned)}</td>
+        <td class="num">${escapeHtml(used)}${usedTip}</td>
+        <td class="num">${escapeHtml(r.available)}</td>
+        <td class="num">${escapeHtml(rands(r.unit))}</td>
+        <td class="num">${escapeHtml(rands(r.line))}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const feet = [footRow("Subtotal", rands(b.monthly_subtotal_ex_vat), { first: true })];
+  if (b.discount_applies) {
+    feet.push(
+      footRow(`Discount, ${gb(b.discount_percent)}%`, rands(-num(b.monthly_discount_ex_vat)), {
+        tipLines: [
+          "Agreed with myClick. It cannot be changed from this console — ask your contact if it needs to.",
+        ],
+        tipLabel: "About this discount",
+      }),
+    );
+  }
+  // The rate is the server's, never typed here. When it is zero the line is not
+  // rendered at all and the total equals the discounted subtotal -- the same rule
+  // the discount line follows, for the same reason.
+  if (num(b.vat_rate_percent) > 0) {
+    feet.push(
+      footRow(`VAT, ${gb(b.vat_rate_percent)}%`, rands(b.monthly_vat_amount), {
+        tipLines: [
+          "Charged on the discounted amount, not on the list price.",
+          // "school" is deliberately not the word: an Organisation is the noun, and a
+          // school is one kind of one. The guard in views.test.mjs is what keeps that
+          // true in copy rather than only in the documents.
+          "It is on its own line because you reclaim it, and a finance office needs to see it separately.",
+        ],
+        tipLabel: "About this tax",
+      }),
+    );
+  }
+  feet.push(footRow("Total a month", rands(b.monthly_total_incl_vat), { total: true }));
+
+  return `<h2>What you own${tip(
+    [
+      "A licence is the right to a role, never the grant of it.",
+      "Assigning one does not make somebody a photographer of anyone's children — they still ask, and the Click's admin still approves.",
+    ],
+    "About licences",
+  )}</h2>
+    <div class="lic-table">
+      <table>
+        <thead>
+          <tr>
+            <th>Licence</th>
+            <th class="num">Owned</th>
+            <th class="num">Used</th>
+            <th class="num">Available</th>
+            <th class="num">Each</th>
+            <th class="num">A month</th>
+          </tr>
+        </thead>
+        <tbody>${body}${feet.join("")}</tbody>
+      </table>
+    </div>`;
+}
+
+// FLOW. The bar, the balance, the runway, and the top-up history underneath.
+//
+// ONE BALANCE AND ONE DATE, because that is what the data model holds and pretending
+// otherwise would be a screen inventing a ledger. organisation_flow_pack is one row
+// per Organisation; every credit accumulates the balance and REPLACES the expiry,
+// because a balance has one runway and the newest purchase sets it. The history is
+// the label beside the accumulator -- what was bought and when -- and nothing here
+// computes an entitlement from it.
+export function renderFlowRegion(dash, topups, nowMs) {
   const pack = packStatement(dash, nowMs);
+  const balance = num(dash?.pack_settled_balance_gb);
+  const available = num(dash?.pack_available_gb);
+  const percent = balance > 0 ? clampPercent((available / balance) * 100) : 0;
+  const expires = dash?.pack_expires_at ?? null;
+
+  // THE ROLLOVER SENTENCE IS TRUE OF A LIVE PACK AND FALSE BESIDE A LAPSED ONE, so
+  // it is not printed beside a lapsed one. Top-ups really do merge into one balance
+  // and the newest really does carry the whole balance with it -- but only while you
+  // keep topping up. A balance allowed to run past its date is gone, and telling a
+  // school that nothing it has bought expires, on the very screen saying its pack ran
+  // out, would be the console contradicting itself.
+  //
+  // Expiry is decided from the clock the CALLER supplied, exactly as packStatement
+  // decides it, so the headline and the runway line cannot disagree. With no clock
+  // neither of them guesses.
+  const expired =
+    expires && nowMs !== undefined && nowMs !== null && Date.parse(expires) < nowMs;
+  let runway;
+  if (!expires) {
+    runway = `of ${gb(balance)} GB`;
+  } else if (expired) {
+    runway = `of ${gb(balance)} GB · runway ended ${asDate(expires)}${tip(
+      [
+        "A balance allowed to run past its date is gone. The next top-up starts from what was still live at the time, not from everything ever bought.",
+      ],
+      "About the runway",
+    )}`;
+  } else {
+    runway = `of ${gb(balance)} GB · runway ends ${asDate(expires)}${tip(
+      [
+        "Top-ups merge into one balance, and the newest carries the whole balance with it — so nothing you have bought expires while you keep topping up.",
+        "That holds while you keep topping up. A balance allowed to run past its date is gone, and the next top-up starts from what was still live at the time.",
+      ],
+      "About the runway",
+    )}`;
+  }
+
+  const list = Array.isArray(topups) ? topups : [];
+  const history = list.length
+    ? `<div class="topups">
+        <table>
+          <thead><tr><th>Top-up</th><th class="num">Size</th><th class="num">Paid</th><th>Runway ran to</th></tr></thead>
+          <tbody>${list
+            .map(
+              (t) => `<tr>
+                <td>${escapeHtml(asDate(t.credited_at))}</td>
+                <td class="num">${escapeHtml(gb(t.gb))} GB</td>
+                <td class="num">${escapeHtml(rands(t.amount_incl_vat))}</td>
+                <td>${escapeHtml(asDate(t.expires_at))}</td>
+              </tr>`,
+            )
+            .join("")}</tbody>
+        </table>
+      </div>`
+    : "";
+
+  return `<h2>Flow${tip(
+    [
+      "Each Photographer licence carries 200 GB a month, private to its holder.",
+      "A pack is bought once, shared across the Organisation, and drawn on only after a photographer has spent their own 200 GB.",
+    ],
+    "About Flow",
+  )}</h2>
+    <div class="packbar"><i style="width:${percent}%"></i></div>
+    <div class="packline"><b>${escapeHtml(pack.headline)}</b> <span class="runway">${runway}</span></div>
+    ${history}`;
+}
+
+// ADD TO IT. Two steppers and a row of pack buttons, then the pending order and the
+// button that places it.
+//
+// PACK BUTTONS RATHER THAN A STEPPER, because a pack is a purchase rather than a
+// level, and ADR-0042 §2.6 already sells them as round packs at exactly these sizes.
+//
+// THE PENDING MONEY COMES FROM THE SERVER AND THE BUTTON WAITS FOR IT. quoteState is
+// "ready" only when a quote for the counts CURRENTLY on screen has come back. While
+// it is "working" the line says so and the button cannot be pressed -- because the
+// page's third job is to show the new commitment BEFORE committing, and a button that
+// could be pressed ahead of its own figure defeats it. When the quote failed the line
+// says that too, in words, and the button stays shut: a page that offered to spend
+// money it could not price would be worse than one that offered nothing.
+export function renderAdder(billing, targets, quote, quoteState) {
+  const b = billing ?? {};
+  const pOwned = num(b.photographer_seats_owned);
+  const sOwned = num(b.streaming_seats_owned);
+  const pUsed = num(b.photographer_seats_assigned) + num(b.photographer_seats_held);
+  const sUsed = num(b.streaming_seats_assigned) + num(b.streaming_seats_held);
+
+  // THE FLOOR NAMES BOTH HALVES OF WHAT IS OUT OF THE POOL. A seat handed out
+  // belongs to somebody who is here; a seat held belongs to an invitation for
+  // somebody who is not. Both are equally gone, but a message that said only
+  // "handed out" would send an administrator to the Members page hunting an
+  // assignee who does not exist -- and the remedy for the second half is a
+  // different act, so the sentence names it.
+  const floorSentence = (assigned, held) => {
+    const used = assigned + held;
+    if (held <= 0) {
+      return `${used} ${used === 1 ? "seat is" : "seats are"} in use, all handed out. Take one back on the Members page to go lower.`;
+    }
+    return `${used} in use: ${assigned} handed out, ${held} held for ${
+      held === 1 ? "an invitation" : "invitations"
+    }. Take a seat back or cancel an invitation on the Members page to go lower.`;
+  };
+
+  const packs = [0, 100, 250, 500, 1000]
+    .map((size) => {
+      const label = size === 0 ? "None" : size === 1000 ? "1 TB" : `${size} GB`;
+      const pressed = num(targets.topupGb) === size;
+      return `<button type="button" class="btn quiet small" data-act="pack" data-gb="${size}" aria-pressed="${pressed}">${escapeHtml(
+        label,
+      )}</button>`;
+    })
+    .join("");
+
+  const lines = [];
+  const seatLine = (label, from, to) => {
+    const d = to - from;
+    if (d === 0) return;
+    const n = Math.abs(d);
+    lines.push(
+      `${d > 0 ? "+" : "−"}${n} ${label} seat${n === 1 ? "" : "s"}  (${from} to ${to})`,
+    );
+  };
+  seatLine("Photographer", pOwned, targets.photographer);
+  seatLine("Streaming", sOwned, targets.streaming);
+  if (num(targets.topupGb) > 0) {
+    // The pack's own price rides on the quote, so this line names the size and the
+    // money comes from the same server figure as everything else.
+    lines.push(
+      `${gb(targets.topupGb)} GB Flow top-up  ·  ${rands(quote?.pack_total_incl_vat)} once`,
+    );
+  }
+
+  const changed = lines.length > 0;
+  let pendingBody;
+  if (!changed) {
+    pendingBody = `<div class="newtotal muted">Nothing added yet.</div>`;
+  } else if (quoteState === "working") {
+    pendingBody = `<div class="newtotal muted">Working out the new total…</div>`;
+  } else if (quoteState === "failed") {
+    pendingBody = `<div class="newtotal muted">We could not work out what this would cost, so there is nothing to place yet. The figures above are still what you are paying now.</div>`;
+  } else {
+    const once =
+      num(targets.topupGb) > 0
+        ? `, plus <span>${escapeHtml(rands(quote?.pack_total_incl_vat))}</span> once`
+        : "";
+    pendingBody = `<div class="newtotal">New total <span>${escapeHtml(
+      rands(quote?.monthly_total_incl_vat),
+    )}</span> a month incl. VAT${once}</div>`;
+  }
+
+  const cap =
+    changed && quoteState === "ready" && quote?.exceeds_soft_cap
+      ? `<p class="capnote">This takes you past ${escapeHtml(
+          rands(quote?.soft_cap_amount_incl_vat),
+        )} a month. The order still goes through and your seats still go live — we are told about it, and somebody here will be in touch.</p>`
+      : "";
+
+  const canPlace = changed && quoteState === "ready";
+
+  return `<h2>Add to it</h2>
+    <div class="adder">
+      <div class="addrow">
+        <div class="what"><b>Photographer seats</b><div class="each">${escapeHtml(
+          rands(b.photographer_unit_ex_vat),
+        )} each, a month, before VAT</div></div>
+        ${stepper("photographer", targets.photographer, {
+          caption: `${pUsed} in use`,
+          floor:
+            targets.photographer <= pUsed
+              ? floorSentence(
+                  num(b.photographer_seats_assigned),
+                  num(b.photographer_seats_held),
+                )
+              : null,
+          decreaseLabel: "One fewer photographer seat",
+          increaseLabel: "One more photographer seat",
+        })}
+        <p class="floor transient" data-transient="photographer" aria-live="polite"></p>
+      </div>
+      <div class="addrow">
+        <div class="what"><b>Streaming seats</b><div class="each">${escapeHtml(
+          rands(b.streaming_unit_ex_vat),
+        )} each, a month, before VAT</div></div>
+        ${stepper("streaming", targets.streaming, {
+          caption: `${sUsed} in use`,
+          floor:
+            targets.streaming <= sUsed
+              ? floorSentence(
+                  num(b.streaming_seats_assigned),
+                  num(b.streaming_seats_held),
+                )
+              : null,
+          decreaseLabel: "One fewer streaming seat",
+          increaseLabel: "One more streaming seat",
+        })}
+        <p class="floor transient" data-transient="streaming" aria-live="polite"></p>
+      </div>
+      <div class="addrow">
+        <div class="what"><b>Flow top-up</b><div class="each">R0.50 a GB, flat, before VAT</div></div>
+        <div class="packs">${packs}</div>
+      </div>
+
+      <div class="pending">
+        <ul class="lines">${lines
+          .map((l) => `<li>${escapeHtml(l)}</li>`)
+          .join("")}</ul>
+        ${pendingBody}
+        ${cap}
+        <div class="actions">
+          <button type="button" class="btn" data-act="place-order"${
+            canPlace ? "" : " disabled"
+          }>Update licences</button>
+          ${
+            changed
+              ? `<button type="button" class="btn quiet small" data-act="clear-basket">Start again</button>`
+              : ""
+          }
+          <p class="terms">Seats go live at once. We invoice afterwards, payable in 30 days.</p>
+        </div>
+      </div>
+    </div>`;
+}
+
+// THE ORDERS. The newest is the placed-order block the design describes; the rest is
+// history. Two facts, deliberately separated: the seats are live NOW -- that is what
+// the administrator needs in order to go and assign them -- and the invoice is a
+// separate, later, slower thing. Saying so plainly is what stops somebody waiting for
+// a payment step that is not coming.
+//
+// OVERDUE IS THE SERVER'S WORD, NOT A DATE THIS FILE COMPARES. is_overdue and
+// days_overdue are derived in list_organisation_seat_orders from the invoice date; a
+// browser that decided it from its own clock would disagree with the invoice on any
+// machine whose time is off.
+//
+// AND OVERDUE IS ALL IT SAYS. Non-payment does not suspend an Organisation here or
+// anywhere: is_organisation_admin requires an active Organisation, so suspending a
+// school would blank the very console showing the invoice being chased.
+export function renderOrders(orders) {
+  const list = Array.isArray(orders) ? orders : [];
+  if (list.length === 0) return "";
+
+  const stateLine = (o) => {
+    if (o.state === "paid") return `Paid${o.invoice_number ? ` · ${o.invoice_number}` : ""}.`;
+    if (o.state === "invoiced") {
+      const ref = o.invoice_number ? ` ${o.invoice_number}` : "";
+      return o.is_overdue
+        ? `Invoice${ref} is ${num(o.days_overdue)} ${num(o.days_overdue) === 1 ? "day" : "days"} past its date.`
+        : `Invoice${ref} sent — awaiting payment.`;
+    }
+    return "Invoice to follow — nothing to pay yet.";
+  };
+
+  const what = (o) => {
+    const parts = [];
+    const seat = (label, delta, after) => {
+      if (delta === 0) return;
+      const n = Math.abs(delta);
+      parts.push(
+        `${delta > 0 ? "+" : "−"}${n} ${label} seat${n === 1 ? "" : "s"} (now ${after})`,
+      );
+    };
+    seat("Photographer", num(o.photographer_seats_delta), num(o.photographer_seats_after));
+    seat("Streaming", num(o.streaming_seats_delta), num(o.streaming_seats_after));
+    if (num(o.flow_pack_topup_gb) > 0) parts.push(`${gb(o.flow_pack_topup_gb)} GB of Flow`);
+    return parts.length ? parts.join(" · ") : "No change to what you hold";
+  };
+
+  const [newest, ...rest] = list;
+  const head = `<div class="placed">
+      <strong>Updated ${escapeHtml(asDate(newest.placed_at))}. Your new seats are live.</strong>
+      <p>${escapeHtml(what(newest))} · ${escapeHtml(
+        rands(newest.monthly_total_incl_vat),
+      )} a month incl. VAT${
+        num(newest.pack_total_incl_vat) > 0
+          ? ` · ${escapeHtml(rands(newest.pack_total_incl_vat))} once`
+          : ""
+      }</p>
+      <div class="state">${escapeHtml(stateLine(newest))}</div>
+    </div>`;
+
+  const earlier = rest.length
+    ? `<div class="orders">
+        <table>
+          <thead><tr><th>Order</th><th>What changed</th><th class="num">A month</th><th>State</th></tr></thead>
+          <tbody>${rest
+            .map(
+              (o) => `<tr>
+                <td>${escapeHtml(asDate(o.placed_at))}</td>
+                <td>${escapeHtml(what(o))}</td>
+                <td class="num">${escapeHtml(rands(o.monthly_total_incl_vat))}</td>
+                <td>${escapeHtml(stateLine(o))}</td>
+              </tr>`,
+            )
+            .join("")}</tbody>
+        </table>
+      </div>`
+    : "";
+
+  return `${head}${earlier}`;
+}
+
+// THE PAGE. Regions in the order a reader meets them: what you own and what it costs,
+// then Flow, then how to add to it, then what you have ordered.
+//
+// A FAILED BILLING READ SHOWS NOTHING RATHER THAN ZEROS, and the notice above the
+// region is what says why. get_organisation_billing returns exactly one row for an
+// admin of an active Organisation INCLUDING one that has bought nothing, so an absent
+// row is a fault and never an empty state -- a screen of honest-looking zeros over a
+// read that failed is the worst answer available on a page about money.
+export function renderLicences(options = {}) {
+  const {
+    dash = null,
+    billing = null,
+    orders = null,
+    topups = null,
+    pending = null,
+    quote = null,
+    quoteState = "ready",
+    nowMs = null,
+  } = options;
+
+  const targets = pendingTargets(pending, billing ?? dash);
 
   const overBundle = num(dash?.photographers_over_bundle);
   const paused = num(dash?.photographers_paused);
@@ -1727,104 +2295,23 @@ export function renderDashboard(dash, pending, options = {}) {
             : "."
         }`;
 
-  const photographerOwned = num(dash?.photographer_seats_owned);
-  const photographerAssigned = num(dash?.photographer_seats_assigned);
-  const photographerHeld = num(dash?.photographer_seats_held);
-  const streamingOwned = num(dash?.streaming_seats_owned);
-  const streamingAssigned = num(dash?.streaming_seats_assigned);
-  const streamingHeld = num(dash?.streaming_seats_held);
-
-  // Quiet card metas — one short line on the control, not room essays.
-  const photoMeta =
-    photographerHeld > 0
-      ? `${photographerAssigned} of ${photographerOwned} handed out · ${photographerHeld} held · 200 GB each`
-      : `${photographerAssigned} of ${photographerOwned} handed out · 200 GB each`;
-  const streamMeta =
-    streamingHeld > 0
-      ? `${streamingAssigned} of ${streamingOwned} handed out · ${streamingHeld} held · receive only`
-      : `${streamingAssigned} of ${streamingOwned} handed out · receive only`;
-  const packMeta =
-    num(dash?.pack_available_gb) > 0
-      ? "Top-up only · unused rolls over"
-      : "Top-up only";
-
-  const cards = `<div class="cards">
-      <div class="card">
-        <strong>Photographer</strong>
-        <p class="meta">${escapeHtml(photoMeta)}</p>
-        ${stepper("photographer", targets.photographer, {
-          canDecrease: targets.photographer > photographerAssigned + photographerHeld,
-          decreaseLabel: "One fewer photographer seat",
-          increaseLabel: "One more photographer seat",
-        })}
-      </div>
-      <div class="card">
-        <strong>Streaming</strong>
-        <p class="meta">${escapeHtml(streamMeta)}</p>
-        ${stepper("streaming", targets.streaming, {
-          canDecrease: targets.streaming > streamingAssigned + streamingHeld,
-          decreaseLabel: "One fewer streaming seat",
-          increaseLabel: "One more streaming seat",
-        })}
-      </div>
-      <div class="card">
-        <strong>Flow pack</strong>
-        <p class="meta">${escapeHtml(packMeta)}</p>
-        ${stepper("topupGb", `+${gb(targets.topupGb)} GB`, {
-          canDecrease: false,
-          showDecrease: false,
-          increaseLabel: "Add 100 GB to the prepaid pack",
-          step: 100,
-        })}
-      </div>
-    </div>`;
-
-  const lines = [
-    seatDelta("photographer seat", photographerOwned, targets.photographer),
-    seatDelta("streaming seat", streamingOwned, targets.streaming),
-    // NO "X BECOMES Y" FOR THE PACK, and the seat lines keep theirs. A seat line is
-    // an ABSOLUTE TARGET, so "8 becomes 11" is exact. A pack line is a top-up asked
-    // for, settled by an operator at some later date -- and a credit does not add to
-    // the balance on screen, it adds to whatever is still live when it lands. The old
-    // sentence arithmetic'd the wrong operand and then presented the result as a
-    // fact. What is honest here is the amount being requested, and nothing else.
-    targets.topupGb > 0
-      ? `${gb(targets.topupGb)} GB added to the prepaid Flow pack`
-      : null,
-  ].filter(Boolean);
-
-  const basket =
-    lines.length === 0
-      ? `<div class="basket">
-          <strong>Nothing to request yet</strong>
-          <p class="note">Adjust the steppers, then send. Nothing is charged until we settle with you.</p>
-          <div class="actions">
-            <button type="button" class="btn" data-act="request-seats" disabled>Request these changes</button>
-          </div>
-        </div>`
-      : `<div class="basket">
-          <strong>You are asking for</strong>
-          <ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>
-          <p class="note">Nothing is charged until we settle with you.</p>
-          <div class="actions">
-            <button type="button" class="btn" data-act="request-seats">Request these changes</button>
-            <button type="button" class="btn quiet small" data-act="clear-basket">Start again</button>
-          </div>
-        </div>`;
-
+  // A REQUEST FROM BEFORE THE PAGE BECAME AN ORDER. Nothing on this console creates
+  // one any more, and placing an order supersedes any still open -- but a school
+  // that asked under the old framing and has not ordered since would otherwise be
+  // left looking at nothing, with a request open in the database that it cannot
+  // clear. So the block is rendered when there is one, it says plainly that it is
+  // not an order, and it offers the way out.
   const outstanding = dash?.request_id
     ? `<div class="minted">
-        <strong>You already asked us for this on ${escapeHtml(
-          asDate(dash.request_requested_at),
-        )}</strong>
+        <strong>You asked us for seats on ${escapeHtml(asDate(dash.request_requested_at))}, before this page could sell them.</strong>
         <p>${escapeHtml(
           `${num(dash.request_photographer_seats)} photographer seats, ${num(
             dash.request_streaming_seats,
           )} streaming seats${
             num(dash.request_pack_topup_gb) > 0
-              ? `, and ${gb(dash.request_pack_topup_gb)} GB added to the pack`
+              ? `, and ${gb(dash.request_pack_topup_gb)} GB of Flow`
               : ""
-          }. We have not come back to you yet.`,
+          }. Nothing was charged and nothing changed. Order it below instead, which does both — or withdraw it.`,
         )}</p>
         <button type="button" class="btn quiet small" data-act="withdraw-request" data-request="${escapeHtml(
           dash.request_id,
@@ -1832,21 +2319,17 @@ export function renderDashboard(dash, pending, options = {}) {
       </div>`
     : "";
 
-  return `<div class="dash pack-strip">
-      <div class="stat hero">
-        <div class="big">${escapeHtml(pack.headline)}</div>
-        <p>${escapeHtml(pack.body)}</p>
-      </div>
-      <div class="stat">
-        <div class="big">${escapeHtml(gb(dash?.org_consumed_gb))} GB delivered</div>
-        <!-- DELIVERED, NOT PUBLISHED (ADR-0042 §2.3). A23: Licenses room only. -->
-        <p>This period · one photo to ten people is ten deliveries</p>
-      </div>
-    </div>
+  if (!billing) {
+    return `<p class="status-line">${escapeHtml(photographerLine)}</p>
+      ${renderFlowRegion(dash, topups, nowMs)}`;
+  }
+
+  return `${renderOwnedTable(billing)}
     <p class="status-line">${escapeHtml(photographerLine)}</p>
-    ${cards}
+    ${renderFlowRegion(dash, topups, nowMs)}
     ${outstanding}
-    ${basket}`;
+    ${renderAdder(billing, targets, quote, quoteState)}
+    ${renderOrders(orders)}`;
 }
 
 // A24 AUDIT LOG ROOM. Monetary-impact rows only; invoice empty until billing.
@@ -1855,6 +2338,15 @@ const AUDIT_ACTION_LABELS = {
   "organisation.licence_set": "Changed a licence",
   "organisation.seat_reserved": "Held a seat for an invitation",
   "organisation.seat_reservation_released": "Released a held seat",
+  // The order actions. The three seat_change_* entries below them stay: requests
+  // recorded before the Licences page became an order are real rows, and
+  // auditActionLabel falls through to the raw action string for anything it does not
+  // know -- so deleting them would turn every historic row into
+  // "organisation.seat_change_requested" on screen.
+  "organisation.seat_order_placed": "Placed an order",
+  "organisation.seat_order_settled": "Order invoiced or paid",
+  "organisation.seat_order_over_soft_cap": "Order over the monthly cap",
+  "organisation.flow_pack_credited": "Topped up Flow",
   "organisation.seat_change_requested": "Basket request",
   "organisation.seat_change_withdrawn": "Withdrew a basket request",
   "organisation.seat_change_fulfilled": "Basket request settled",
