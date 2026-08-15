@@ -4093,6 +4093,11 @@
               "id": "G-T3",
               "text": "Loupe late-arrival tap. Record a clip where person A is in shot from the start and person B walks in later; develop it. Open the loupe, markers on, play until both have boxes. Tap B's box (today: nothing happens). PASS = the same Who-is-this panel appears as for A, AND the picture stops exactly on the frame you tapped - no jump to the start or cover picture. Check on a video AND a Live Photo. [G1]",
               "status": "Pending"
+            },
+            {
+              "id": "G-T4",
+              "text": "Loupe menu hold + wording. From G-T3: tap Cancel - the picture stays on the held frame, no spring-back. Tap Show-them-in-this-clip - after the re-develop B's face is clear for the rest of the clip. Then scrub elsewhere and tap B's box again: PASS = button reads Blur-them-again (whole-person wording), incl. on a frame where B is turned away, incl. on a Live Photo. [G1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4413,7 +4418,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b0944445",
+      "tip": "6ee6a0a3",
       "deviceBuild": null
     }
   ],
