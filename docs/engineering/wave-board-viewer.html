@@ -3519,7 +3519,7 @@
               "id": "A-T81",
               "text": "THE MIC CONTROL IS REACHABLE IN PHOTO MODE. Open the camera in PHOTO mode and go to Format > Audio. PASS: the microphone control is there. It never was before - if your music had stopped, the only way to stop it stopping was to switch to Video, mute, and switch back. NOTE WHAT THIS DOES NOT DO ANY MORE: with the mic ON, opening the camera still pauses your music, in Photo mode too. The change that prevented that (not claiming a record-capable audio session in Photo mode) WEDGED THE CAPTURE GRAPH and was reverted on build 2369 - see A75. Muting the mic gives your music back. [A40 Layer 1]",
               "status": "Fail",
-              "notes": "build 2368. REGRESSION on the third part. Switching to Video with the mic ON and recording immediately gives the alert 'Capture failed - That video couldn't be saved. Recording captured no video frames.' ZERO VIDEO FRAMES, not an audio fault - so this is worse than the A19 audio window the build flagged as its own main risk. Introduced by A40 LAYER 2, which defers the audio session claim until the capture mode actually needs it and re-applies on mode change; attaching the mic input reconfigures the AVCaptureSession, and the shutter appears to fire while that reconfiguration is still in flight, producing a recording with no video output. Layer 1 (the mic control visible in Photo mode) is independent and not implicated. REVERTING LAYER 2 IS A KNOWN-GOOD FALLBACK - 2361 did not have this - and Layer 1 alone still gives the user a way to stop the music. Under investigation, root cause before fix."
+              "notes": "build 2591, 09:24. Half 1 PASS - mic control reachable in Photo mode (A40 shipped). Half 2 FAIL, original signature: instant record after the Photo->Video switch dies with 'Recording captured no video frames'. Mechanism: the mode switch reconfigures the session (preset + audio input); a record started inside that window opens the writer before the video connection delivers - zero frames, honest error. Same reconfigure-lifecycle family as A97."
             },
             {
               "id": "A-T82",
@@ -4576,7 +4576,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d1fe1ef1",
+      "tip": "db61a338",
       "deviceBuild": null
     }
   ],
