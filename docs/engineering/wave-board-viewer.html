@@ -3518,8 +3518,8 @@
             {
               "id": "A-T81",
               "text": "THE MIC CONTROL IS REACHABLE IN PHOTO MODE. Open the camera in PHOTO mode and go to Format > Audio. PASS: the microphone control is there. It never was before - if your music had stopped, the only way to stop it stopping was to switch to Video, mute, and switch back. NOTE WHAT THIS DOES NOT DO ANY MORE: with the mic ON, opening the camera still pauses your music, in Photo mode too. The change that prevented that (not claiming a record-capable audio session in Photo mode) WEDGED THE CAPTURE GRAPH and was reverted on build 2369 - see A75. Muting the mic gives your music back. [A40 Layer 1]",
-              "status": "Pending",
-              "notes": "build 2593 - record gate + frameless watchdog landed (7f56e97e, integ 5d50f833, wall 4,340 green). Awaiting the re-run."
+              "status": "Pass",
+              "notes": "build 2593. The record gate holds: instant record after the Photo->Video switch captures frames. Was the wave's last red."
             },
             {
               "id": "A-T82",
@@ -4576,7 +4576,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a3f15cc4",
+      "tip": "e446a216",
       "deviceBuild": null
     }
   ],
