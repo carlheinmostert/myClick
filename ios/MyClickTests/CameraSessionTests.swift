@@ -873,4 +873,51 @@ final class CameraSessionTests: XCTestCase {
         XCTAssertNotEqual(ViewfinderModel.cameraRestartedTitle, ViewfinderModel.microphoneTitle)
     }
 
+    // MARK: - A-T81: the record gate + frameless watchdog
+
+    /// The gate's decision, pinned at its edges. Device truth behind the numbers (capture-audio-diag,
+    /// 2026-08-15): a real record started on a running session with `videoArrivals=0 previewFrames=0` — the
+    /// graph said capable while the pipeline delivered nothing, and the writer sealed a zero-frame error only
+    /// when the user gave up. Healthy delivery is ~33 ms spacing, so half a second of silence is a stopped
+    /// pipeline, not jitter.
+    func test_recordGate_firesOnSilence_andStaysOutOfHealthyTaps() {
+        // Never stamped since the session came up: silent, restart first.
+        XCTAssertTrue(CameraSession.recordNeedsDeliveryRestart(lastArrival: 0, ageSeconds: 999))
+        // Fresh delivery: a frame 33 ms ago is a healthy pipeline — the gate must not touch the tap.
+        XCTAssertFalse(CameraSession.recordNeedsDeliveryRestart(lastArrival: 100.0, ageSeconds: 0.033))
+        // At the threshold exactly: still healthy (strictly-greater fires, so boundary jitter cannot flap).
+        XCTAssertFalse(CameraSession.recordNeedsDeliveryRestart(
+            lastArrival: 100.0, ageSeconds: CameraSession.recordDeliveryStaleThreshold))
+        // Past it: silent.
+        XCTAssertTrue(CameraSession.recordNeedsDeliveryRestart(
+            lastArrival: 100.0, ageSeconds: CameraSession.recordDeliveryStaleThreshold + 0.001))
+    }
+
+    /// The gate's diag line, fixed-format like its siblings so two device runs diff field by field.
+    /// `staleMs=-1` is the "never stamped" arm, distinct from any measured staleness.
+    func test_recordGate_diagLineFormat() {
+        XCTAssertEqual(CameraSession.recordGateDiagLine(staleMs: 812.4, restarted: true),
+                       "record-gate: staleMs=812 restarted=1\n")
+        XCTAssertEqual(CameraSession.recordGateDiagLine(staleMs: -1, restarted: false),
+                       "record-gate: staleMs=-1 restarted=0\n")
+    }
+
+    /// The gate's sentence: same channel as A28's net, different fact — the session was running and silent,
+    /// and the user's recording goes AHEAD after the bounce (nothing of theirs ended early this time).
+    func test_recordGate_messageSaysTheRecordingContinues() {
+        let m = CameraSession.cameraRestartedSilentDeliveryMessage
+        XCTAssertTrue(m.contains("restarted"), "the user is told the app acted")
+        XCTAssertTrue(m.lowercased().contains("recording"), "and what it means for the clip they asked for")
+        XCTAssertNotEqual(m, CameraSession.cameraRestartedAfterFaultMessage,
+                          "a different fact must not wear the A28 sentence — that one says a clip ENDED")
+    }
+
+    /// The watchdog's deadline outlives the gate's restart by a wide margin — a bounce lands well under a
+    /// second, so a watchdog that fired inside it would stop the very recording the gate just rescued.
+    func test_framelessWatchdog_deadlineOutlivesTheGateRestart() {
+        XCTAssertGreaterThan(CameraSession.recordFramelessDeadline, 2.0)
+        XCTAssertLessThan(CameraSession.recordFramelessDeadline, 5.0,
+                          "past a few seconds the user is discovering the failure themselves again")
+    }
+
 }
