@@ -31,17 +31,38 @@
 //   list_organisation_seats, list_organisation_members -- superseded by
 //     get_organisation_dashboard and list_organisation_member_rows. Both are kept
 //     server-side, still granted, for operators and for the 0112 tests.
-//   sync_organisation_subscription -- it DELETES unassigned seats, there is no
-//     read that would show an administrator the state they are about to
-//     overwrite, and there is no invoice behind it.
+//   sync_organisation_subscription -- GRANTED TO NOBODY, and its absence here is now
+//     the more interesting one. It is the function that reconciles a subscription's
+//     seat counts, and its own header says in capitals that it VERIFIES NO RECEIPT:
+//     it takes an external reference and two seat counts on the caller's word and
+//     mints that many paid seats. The Licences page needed a minting path and the
+//     tempting shortcut was to expose this one; placeOrganisationSeatOrder exists so
+//     that shortcut was not taken. That function mints against a durable, priced,
+//     immutable ORDER, so seats and a record of what is owed for them arrive
+//     together or neither does.
 //   create_organisation -- minting an Organisation stays an out-of-band act.
-//   settle_organisation_seat_change_request -- granted to nobody. It is the
-//     operator's close-out of a request, and its gate is the ACL rather than a
-//     check in its body.
+//   settle_organisation_seat_change_request, settle_organisation_seat_order --
+//     granted to nobody. Both are the operator's close-out, and the gate is the ACL
+//     rather than a check in the body. An admin-gated version of the second would
+//     let a school mark its own invoice paid.
 //
-// THE CONSOLE STILL CANNOT BUY ANYTHING. request_organisation_seat_change records
-// what an administrator wants and charges nobody; there is no payment rail behind
-// it and no function here mints a seat.
+// request_organisation_seat_change IS STILL HERE AND IS NO LONGER THE BUTTON. It
+// records an intention and mints nothing, which was the whole product before the
+// Licences page became an order. It is kept exposed for one reason: an Organisation
+// can have a request recorded before this change, get_organisation_dashboard still
+// returns it, and a school that never places an order would otherwise be left with an
+// open request it can see and cannot clear. So the page renders that block when there
+// is one, with a Withdraw control, and nothing on this console creates a new one --
+// placing an order supersedes any still open, in the same transaction.
+//
+// THE CONSOLE CAN NOW PLACE AN ORDER, AND THAT IS A CHANGE OF TRUST MODEL RATHER
+// THAN OF COPY. placeOrganisationSeatOrder provisions seats immediately for a
+// signed-in administrator with no receipt anywhere, and the invoice follows on
+// terms. Schools pay through a finance office on a cycle we cannot speed up, and a
+// teacher shooting Monday's gala cannot wait for Thursday's payment batch. What we
+// accept is ordinary commercial credit risk; what we do not accept is a browser
+// deciding what anything costs -- every figure on that page is worked out server-
+// side and the order records what the server quoted, never what the client posted.
 
 // A failed call throws, and the Postgres error CODE rides along on the thrown
 // Error. The code is load-bearing rather than decoration: 40001 is a
@@ -116,11 +137,13 @@ export function makeApi(client) {
       return rows[0];
     },
 
-    // The Members table in one read: active members, removed members and addressed
-    // invitations as one ordered list, each carrying its licence and, for a
-    // photographer, their own Flow position. Filtering is the caller's job,
-    // deliberately -- the removed rows are what the reinstate control acts on and
-    // the invitation rows are what the cancel control acts on.
+    // The Members table in one read: active members and addressed invitations as one
+    // ordered list, each carrying its licence and, for a photographer, their own Flow
+    // position. Filtering is the caller's job, deliberately -- the invitation rows are
+    // what the cancel and re-send controls act on.
+    //
+    // A29: there are no removed rows to filter. Removal deletes the membership record,
+    // so a removed person leaves this list entirely.
     //
     // Admin-gated inside the function, so a plain member gets an empty list rather
     // than an error.
@@ -190,8 +213,18 @@ export function makeApi(client) {
       );
     },
 
-    // Terminal. Sweeps every seat the account holds and cascades the sponsorship
-    // release on each, which is what makes the confirmation copy name a count.
+    // A29: DELETES the membership row. Sweeps every seat the account holds and
+    // cascades the sponsorship release on each, which is what makes the confirmation
+    // copy name a count, and cancels any live invitation to the address on record so
+    // a departed member cannot readmit themselves on a link they still hold.
+    //
+    // NOT idempotent: a second press raises, because a mistyped account id and an
+    // already-removed member are the same state once the row is gone, and reporting
+    // success for either would be a removal that never happened.
+    //
+    // There is no reinstateOrganisationMember. reinstate_organisation_member is a
+    // retired always-raise stub server-side; re-admission is an ordinary invitation
+    // through inviteOrganisationMembersByEmail.
     async removeOrganisationMember(organisationId, accountId) {
       return unwrapVoid(
         await client.rpc("remove_organisation_member", {
@@ -199,18 +232,6 @@ export function makeApi(client) {
           p_account_id: accountId,
         }),
         "remove_organisation_member",
-      );
-    },
-
-    // Brings a removed member back as a plain member and WITHOUT their seats:
-    // the removal swept them and nothing here hands them back.
-    async reinstateOrganisationMember(organisationId, accountId) {
-      return unwrapVoid(
-        await client.rpc("reinstate_organisation_member", {
-          p_organisation_id: organisationId,
-          p_account_id: accountId,
-        }),
-        "reinstate_organisation_member",
       );
     },
 
@@ -234,13 +255,21 @@ export function makeApi(client) {
     //
     // A25: the console always passes role 'member'. Seat Admin is granted later
     // from the Members table, never on the invite path.
-    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry }) {
+    //
+    // A28: it also passes a PRODUCT, and never null. The seat is reserved inside the
+    // mint, in the same transaction, before the email is queued -- which is what lets
+    // the invitation email name the licence instead of hedging about whether one was
+    // held. An address the Organisation has no spare seat for is still minted, and its
+    // email is held back rather than sent licence-less; that comes back as the
+    // invited_awaiting_seat outcome on its row.
+    async inviteOrganisationMembersByEmail({ organisationId, addresses, role, expiry, product }) {
       return unwrap(
         await client.rpc("invite_organisation_members_by_email", {
           p_organisation_id: organisationId,
           p_addresses: addresses,
           p_role: role,
           p_expiry: expiry,
+          p_product: product,
         }),
         "invite_organisation_members_by_email",
       );
@@ -257,6 +286,30 @@ export function makeApi(client) {
       );
     },
 
+    // Re-queues the invitation email on an EXISTING live invitation and kicks the
+    // Resend drain. Never mints a second invitation.
+    async resendOrganisationInvitationEmail({ organisationId, invitationId }) {
+      return unwrapVoid(
+        await client.rpc("resend_organisation_invitation_email", {
+          p_organisation_id: organisationId,
+          p_invitation_id: invitationId,
+        }),
+        "resend_organisation_invitation_email",
+      );
+    },
+
+    // Poll email_state after mint / Re-send so the console can refuse to claim
+    // success when the invitation row exists but mail never left.
+    async getOrganisationInvitationEmailStates({ organisationId, invitationIds }) {
+      return unwrap(
+        await client.rpc("get_organisation_invitation_email_states", {
+          p_organisation_id: organisationId,
+          p_invitation_ids: invitationIds,
+        }),
+        "get_organisation_invitation_email_states",
+      );
+    },
+
     // Returns the Organisation id joined, so also not a void write. This is the
     // only write on the whole console that a non-admin issues.
     async acceptOrganisationInvitation(invitationToken) {
@@ -268,14 +321,13 @@ export function makeApi(client) {
       );
     },
 
-    // ---- Writes: seat change requests ------------------------------------
+    // ---- Writes: the seat-change request that predates the order ----------
 
-    // RECORDS A REQUEST. It charges nobody, mints no seat, and there is no invoice
-    // behind it. Returns the request id, so it is not a void write.
-    //
-    // The seat counts are ABSOLUTE TARGETS, not deltas, because a delta recorded
-    // against a moving inventory goes stale. The pack figure is a TOP-UP, because a
-    // pack cannot go down.
+    // KEPT, AND NOT CALLED BY ANY CONTROL ON THIS CONSOLE. Nothing creates a request
+    // any more; see the note at the top of this file. It stays exposed so the
+    // corresponding withdraw below has a symmetric pair in review, and because the
+    // RPC is still granted server-side and its absence here would read as an
+    // oversight rather than a decision.
     async requestOrganisationSeatChange({
       organisationId,
       photographerSeats,
@@ -295,12 +347,122 @@ export function makeApi(client) {
       );
     },
 
+    // THE ONE HALF THAT IS STILL PRESSED. A school with a request recorded before the
+    // Licences page became an order can clear it from the page.
     async withdrawOrganisationSeatChangeRequest(requestId) {
       return unwrapVoid(
         await client.rpc("withdraw_organisation_seat_change_request", {
           p_request_id: requestId,
         }),
         "withdraw_organisation_seat_change_request",
+      );
+    },
+
+    // ---- Reads: the Licences page's money --------------------------------
+
+    // WHAT THE ORGANISATION OWNS AND WHAT IT COSTS. ALWAYS exactly one row for an
+    // admin of an active Organisation, including one that has bought nothing -- so
+    // zero rows is a fault rather than an empty state, and must never render as a
+    // screen of honest-looking zeros over a read that failed.
+    async getOrganisationBilling(organisationId) {
+      const rows = unwrap(
+        await client.rpc("get_organisation_billing", { p_organisation_id: organisationId }),
+        "get_organisation_billing",
+      );
+      if (rows.length !== 1) {
+        throw new Error(`get_organisation_billing must return exactly one row, got ${rows.length}`);
+      }
+      return rows[0];
+    },
+
+    // WHAT AN ORDER WOULD COST, BEFORE IT IS PLACED. A read: it provisions nothing
+    // and records nothing.
+    //
+    // IT EXISTS BECAUSE THE CONSOLE RENDERS AND MUST NOT COMPUTE. The pending total
+    // is the only figure on the page that nothing in the schema had ever worked out,
+    // and multiplying the unit price by the stepper's number in JavaScript gets it
+    // right at most discounts and wrong at some -- the server rounds in a CHAIN, each
+    // line from the rounded line above it. The page would then quote one figure and
+    // the order record another. A round trip per stepper press is the price of the
+    // two agreeing.
+    async quoteOrganisationSeatOrder({
+      organisationId,
+      photographerSeats,
+      streamingSeats,
+      packGb,
+    }) {
+      const rows = unwrap(
+        await client.rpc("quote_organisation_seat_order", {
+          p_organisation_id: organisationId,
+          p_photographer_seats: photographerSeats,
+          p_streaming_seats: streamingSeats,
+          p_flow_pack_gb: packGb,
+        }),
+        "quote_organisation_seat_order",
+      );
+      if (rows.length !== 1) {
+        throw new Error(`quote_organisation_seat_order must return exactly one row, got ${rows.length}`);
+      }
+      return rows[0];
+    },
+
+    // Newest first. An Organisation that has never ordered returns an EMPTY LIST,
+    // which is a legitimate state rather than a fault -- unlike the billing read.
+    async listOrganisationSeatOrders(organisationId) {
+      return unwrap(
+        await client.rpc("list_organisation_seat_orders", { p_organisation_id: organisationId }),
+        "list_organisation_seat_orders",
+      );
+    },
+
+    // The Flow top-up history, read out of the Organisation audit log because it can
+    // be read nowhere else: the pack is one row per Organisation with one expiry that
+    // every credit overwrites. "Paid" is derived server-side at the flat rate; no
+    // amount is stored anywhere and none is computed here.
+    async listOrganisationFlowTopups(organisationId) {
+      return unwrap(
+        await client.rpc("list_organisation_flow_topups", { p_organisation_id: organisationId }),
+        "list_organisation_flow_topups",
+      );
+    },
+
+    // ---- Writes: the order -----------------------------------------------
+
+    // IT PROVISIONS AND IT INVOICES AFTERWARDS. Seats are live the moment this
+    // resolves; the invoice follows out of band. Returns the order id, so it is not
+    // a void write.
+    //
+    // THE SEAT COUNTS ARE ABSOLUTE TARGETS and the EXPECTED counts are the guard on
+    // them. The server refuses with 40001 if the Organisation's inventory moved after
+    // the page was painted -- which matters far more than it did while the button
+    // merely recorded a request, because the same target now provisions immediately
+    // and the order cannot be withdrawn, so a stale page would silently retire seats
+    // a colleague bought ten minutes ago. They are REQUIRED arguments server-side,
+    // with no default, so no caller can provision blind.
+    //
+    // NO PRICE IS SENT. The server reads the rate card and the discount and records
+    // what IT decided, so no amount of tampering with this console changes what a
+    // school is charged.
+    async placeOrganisationSeatOrder({
+      organisationId,
+      photographerSeats,
+      streamingSeats,
+      expectedPhotographerSeatsOwned,
+      expectedStreamingSeatsOwned,
+      packTopupGb,
+      note,
+    }) {
+      return unwrap(
+        await client.rpc("place_organisation_seat_order", {
+          p_organisation_id: organisationId,
+          p_photographer_seats: photographerSeats,
+          p_streaming_seats: streamingSeats,
+          p_expected_photographer_seats_owned: expectedPhotographerSeatsOwned,
+          p_expected_streaming_seats_owned: expectedStreamingSeatsOwned,
+          p_flow_pack_topup_gb: packTopupGb,
+          p_note: note,
+        }),
+        "place_organisation_seat_order",
       );
     },
   };

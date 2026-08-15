@@ -9,10 +9,13 @@
 -- Organisation header without a second read. Mirrors list_my_clicks() on the
 -- Click side, which solves exactly this problem for Clicks.
 --
--- ACTIVE ONLY, deliberately. list_organisation_members returns removed rows to
--- an admin on purpose and leaves filtering to the caller; here filtering is NOT
--- the caller's job, because enumerating an Organisation you were expelled from
--- is a disclosure rather than a display concern.
+-- ACTIVE ONLY, deliberately. list_organisation_members applies no state filter and
+-- leaves filtering to the caller; here filtering is NOT the caller's job, because
+-- enumerating an Organisation you were expelled from is a disclosure rather than a
+-- display concern. A29 makes the filter belt-and-braces rather than load-bearing --
+-- removal deletes the membership row, so an expelled account matches nothing here
+-- either way -- and it stays, because a guard that only matters for residue is
+-- exactly the guard that gets deleted and then needed.
 --
 -- No admin gate: an ordinary member may list the Organisations they belong to,
 -- and learns nothing beyond the name and three counts. The per-Organisation
@@ -71,7 +74,7 @@ as $$
 $$;
 
 comment on function public.list_my_organisations() is
-    'ADR-0055 — the Organisation console front door. Every Organisation the caller is an ACTIVE member of, with the name, the caller''s role, the Organisation state and four counts, so the picker and the Organisation header render from one read. held_seat_count (0117) is seats reserved for people who have been invited and have not arrived; it is separate from assigned_seat_count rather than folded into it, because "assigned" means assigned to an account, and a caller rendering seats-in-use must add the two. Active-only: a removed member enumerates nothing, because listing an Organisation you were expelled from is a disclosure.';
+    'ADR-0055 — the Organisation console front door. Every Organisation the caller is an ACTIVE member of, with the name, the caller''s role, the Organisation state and four counts, so the picker and the Organisation header render from one read. held_seat_count (0117) is seats reserved for people who have been invited and have not arrived; it is separate from assigned_seat_count rather than folded into it, because "assigned" means assigned to an account, and a caller rendering seats-in-use must add the two. Active-only: a removed member enumerates nothing, because listing an Organisation you were expelled from is a disclosure. Since A29 removal deletes the membership row, so that filter guards residue rather than a reachable state.';
 
 -- EXECUTE posture. Never widen these.
 -- ===========================================================================

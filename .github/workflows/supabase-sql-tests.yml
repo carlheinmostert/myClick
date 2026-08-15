@@ -49,9 +49,11 @@ name: SQL tests
 # every test file its own database created from the template.
 #
 # The from-zero guarantee is AMORTISED, NOT ABANDONED. The template is built by exactly the steps
-# below, in exactly the order below: stack up empty, the three deviations, every migration
-# applied explicitly in filename order, then the canonical function set on top (ADR-0050). The
-# snapshot is taken AFTER all of that. Every run of this job still builds a database from nothing.
+# below, in exactly the order below: stack up empty, the three pre-chain deviations, every
+# migration applied explicitly in filename order, the canonical function set on top (ADR-0050),
+# then deviation D — which has to come last, because it stubs a function the canonical apply would
+# otherwise overwrite. The snapshot is taken AFTER all of that. Every run of this job still builds
+# a database from nothing.
 #
 # That matters because the cold rebuild has caught real faults twice, and both were invisible to
 # staging: a migration calling a helper that exists only as a canonical function file applies
@@ -477,6 +479,78 @@ jobs:
           echo "Applied $count canonical function files (ADR-0050 apply-order)."
 
       # ---------------------------------------------------------------------------------------
+      # DEVIATION D — NEUTRALISE THE MINT-TIME INVITATION-EMAIL DRAIN
+      #
+      # #1168 made public.invite_organisation_members_by_email kick the drain at mint time:
+      #     perform private.dispatch_organisation_invitation_emails_from_cron();
+      # That dispatcher reads APP_NOTIFICATION_DISPATCH_SECRET from Vault and RAISES when it is
+      # absent. The raise is CORRECT and is deliberately left alone: a drain that cannot
+      # authenticate must not quietly behave as though mail left. The test rig is what is wrong.
+      #
+      # Measured cost of not doing this, on ee3f7f9d: 46 passed, 9 failed. Every failure was a
+      # test file that happens to mint an invitation on its way to asserting something else —
+      # licences, seats, audit, sponsored receive — and not one of them is about invitation email.
+      #
+      # WHY NOT JUST GIVE CI THE SECRET. Two reasons, either one sufficient. First, with the
+      # secret present the dispatcher resolves a REAL project URL and pg_net posts at a REAL edge
+      # function from a throwaway CI database. Second, seeding Vault BREAKS a test that currently
+      # passes: 0112_cron_dispatch_project_url case D asserts private.edge_function_url RAISES
+      # when APP_FUNCTIONS_BASE_URL is absent, so a template carrying that secret makes it resolve
+      # instead, and 0112 goes red. The stub is the only door that is actually open.
+      #
+      # WHY THIS STEP IS HERE, AND NOT ALONGSIDE DEVIATIONS A/B/C
+      #
+      # A and C are pre-migration bootstraps — they exist so the CHAIN CAN APPLY AT ALL. C is the
+      # near-twin of this step and its placement is the instructive difference: the function C
+      # stubs is an ORPHAN that git creates only at 0092, so a stub written before the chain
+      # survives right up to the point 0092 replaces it, which is the whole trick.
+      #
+      # private.dispatch_organisation_invitation_emails_from_cron() is not an orphan. NO migration
+      # creates it — checked, `grep -rn` across supabase/migrations/ returns exactly one line, and
+      # it is 0125 scheduling a pg_cron job whose command NAMES the function (cron.schedule stores
+      # a string, so the chain applies whether or not the function exists yet). The only thing
+      # that defines it is supabase/schema/functions/, applied by the ADR-0050 step directly above.
+      # So a stub placed anywhere earlier is overwritten by the canonical body, this step reports
+      # success, and the nine tests still fail. It has to land AFTER the canonical apply — and
+      # before the snapshot below, which is what every per-test clone is copied from.
+      # ---------------------------------------------------------------------------------------
+      - name: Stub the invitation-email drain (deviation D)
+        if: steps.detect.outputs.sql_changed == 'true'
+        run: |
+          set -euo pipefail
+          fn='private.dispatch_organisation_invitation_emails_from_cron'
+
+          # If the real function is absent, this step is not neutralising anything — `create or
+          # replace` would mint a stub nobody calls and report success. The likely cause is a
+          # rename, which means whatever replaced it is now UNSTUBBED and the suite is about to
+          # meet a live dispatcher. Never let that read as a pass.
+          present="$(psql "$DB_URL" -t -A -c "select to_regprocedure('${fn}()') is not null;")"
+          if [ "$present" != "t" ]; then
+            echo "$fn() does not exist after the chain and the canonical apply."
+            echo "Deviation D would be covering nothing. Re-evaluate this step."
+            exit 1
+          fi
+
+          # A test that asserts on this function's own definition or behaviour cannot be trusted
+          # against a stub: it would be reading `select 0::bigint` and passing while proving
+          # nothing, which is the exact "test that guards nothing" failure this workflow exists to
+          # end. 0112_cron_dispatch_project_url does precisely that to the four dispatchers it
+          # names, and this one is deliberately not among them. If a test starts naming it, either
+          # that test must build the real body on its own clone, or this deviation has to go.
+          if naming="$(grep -rlF "$fn" supabase/tests/ 2>/dev/null)" && [ -n "$naming" ]; then
+            echo "$naming"
+            echo "The file(s) above name $fn, which deviation D replaces with a stub, so any"
+            echo "assertion they make about it is an assertion about the stub."
+            exit 1
+          fi
+
+          # Same shape as deviation C: same name, no args, `returns bigint` (a CREATE OR REPLACE
+          # cannot change the return type). Kept to a single -c so it stays inside the YAML block
+          # scalar; $stub$ dollar-quoting is literal inside the single quotes.
+          psql "$DB_URL" -v ON_ERROR_STOP=1 -c 'create or replace function private.dispatch_organisation_invitation_emails_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
+          echo "deviation D applied: ${fn}() stubbed AFTER the canonical apply (no Vault in CI; #1168)"
+
+      # ---------------------------------------------------------------------------------------
       # SNAPSHOT THE BUILT DATABASE INTO A TEMPLATE
       #
       # This is the ONLY point in the sequence where the snapshot is correct: the chain has been
@@ -485,7 +559,7 @@ jobs:
       # way the from-zero run exists to catch — it would carry migration bodies for functions the
       # deploy overwrites, so a canonical-only gate fix (SB1 / AN16) would be invisible.
       #
-      # The three deviations are already inside the database at this point, so they are inside the
+      # All four deviations are already inside the database at this point, so they are inside the
       # template, and no test has to re-apply them.
       # ---------------------------------------------------------------------------------------
       - name: Snapshot the built database into a template
@@ -635,11 +709,14 @@ jobs:
             echo "| Granted \`postgres\` membership in \`supabase_auth_admin\` | 0072 indexes \`auth.users\`; hosted grants this, local does not | #826 |"
             echo "| Pre-created \`private.dispatch_stream_notifications_from_cron()\` stub | 0089 revokes it; 0092 creates it too late | #826 / 0092 |"
             echo "| Disabled \`[db.seed]\` for the CI \`supabase start\` | seeds the canonical function set onto an empty DB; \`%rowtype\` decl fails pre-migration | #826 |"
+            echo "| Stubbed \`private.dispatch_organisation_invitation_emails_from_cron()\` **after** the canonical apply | mint kicks the drain (#1168); it raises without a Vault secret CI must never hold | #1168 |"
             echo
             echo "The first remains until a pre-0075 migration homes the schema (applied-history"
             echo "rewrite — human call). The second is an environment-privilege difference and is"
             echo "expected to persist. \`supabase db reset\` cannot be used here: it re-seeds"
-            echo "cluster globals and wipes the grant before the migrations run."
+            echo "cluster globals and wipes the grant before the migrations run. The last is also"
+            echo "permanent: CI has no Vault and must not reach a real edge function, and seeding"
+            echo "the secret instead would turn 0112_cron_dispatch_project_url red."
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "$passed passed, $failed failed."

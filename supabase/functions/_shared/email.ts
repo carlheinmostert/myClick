@@ -9,6 +9,7 @@
 //   RESEND_API_KEY — Resend API key for support@myclick.camera
 
 import {
+  buildOrganisationInvitationResendRequest,
   buildResendRequest,
   classifyEmailFailure,
 } from "./email-core.mjs";
@@ -24,6 +25,7 @@ export {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  NOTICE_FROM_MAILBOX,
   ORGANISATION_INVITE_PATH,
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,
@@ -54,6 +56,12 @@ export interface OrganisationInvitationDelivery {
   recipient_email: string | null;
   occurred_at: string;
   undeliverable_reason: string | null;
+  // A28. The seat actually reserved for this invitation, straight off the licence
+  // row. NULL means no seat is held and the copy names no licence — a real state
+  // (an admin can set an invited row's licence to None), not a missing value. An
+  // invitation whose promised seat could not be found never reaches this shape: it
+  // is held at email_state = 'awaiting_seat' and the claim does not pick it up.
+  held_product: "photographer" | "streaming" | null;
 }
 
 export interface EmailSendResult {

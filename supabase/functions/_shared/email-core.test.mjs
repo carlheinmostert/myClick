@@ -1,7 +1,13 @@
 // Sits beside its subject, exactly as app-notifications-core.test.mjs does.
 //
-// NOTE: there is no Deno test job in CI and no node --test job either, so this
-// file is run by hand:
+// A28 (2026-08-14) PUT THIS FILE IN CI. It had run in NO workflow, ever — this note
+// used to end "so this file is run by hand", which is the same "a test nobody runs is
+// worse than no test" that console-tests.yml and supabase-sql-tests.yml were each
+// written to end, sitting on the one artefact in this repo that goes to a stranger's
+// inbox and cannot be corrected afterwards. It is now a step of its own in
+// .github/workflows/console-tests.yml, under that check's name.
+//
+// Locally, unchanged:
 //     node --test supabase/functions/_shared/email-core.test.mjs
 
 import assert from "node:assert/strict";
@@ -18,6 +24,8 @@ import {
   idempotencyKeyFor,
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
+  NOTICE_FROM_MAILBOX,
+  organisationInviteLicenceSentence,
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
@@ -102,12 +110,45 @@ const inviteDelivery = {
   undeliverable_reason: null,
 };
 
-test("organisation invite subject names the organisation", () => {
+test("organisation invite subject reads as an org message, not a product blast", () => {
   const email = buildOrganisationInvitationEmail(
     "Greenfield Preparatory",
     inviteDelivery.invitation_id,
   );
-  assert.equal(email.subject, "Greenfield Preparatory invited you to myClick");
+  assert.equal(email.subject, "Invitation from Greenfield Preparatory");
+  // Double brand stacking ("myClick Organisation invited you to myClick") is a
+  // common spam-filter cue when the org display name already contains myClick.
+  const stacked = buildOrganisationInvitationEmail(
+    "myClick Organisation",
+    inviteDelivery.invitation_id,
+  );
+  assert.equal(stacked.subject, "Invitation from myClick Organisation");
+  assert.doesNotMatch(stacked.subject, /invited you to myClick/i);
+});
+
+test("organisation invite carries plain text and simple HTML with the same link", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+  );
+  assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
+  assert.match(email.html, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
+  assert.match(email.html, /<a href=/);
+  assert.doesNotMatch(email.html, /\/join\?/);
+  assert.doesNotMatch(email.html, /\/console\?invite=/);
+  assert.equal(
+    organisationInviteUrl(inviteDelivery.invitation_id),
+    "https://myclick.camera/org-invite?invite=77777777-7777-4777-8777-777777777777",
+  );
+});
+
+test("organisation invite HTML escapes a hostile organisation name", () => {
+  const email = buildOrganisationInvitationEmail(
+    '<script>alert(1)</script> Prep',
+    inviteDelivery.invitation_id,
+  );
+  assert.doesNotMatch(email.html, /<script>/);
+  assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep/);
 });
 
 test("organisation invite link is the org-invite page, not /join or console", () => {
@@ -118,10 +159,6 @@ test("organisation invite link is the org-invite page, not /join or console", ()
   assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
   assert.doesNotMatch(email.text, /\/join\?/);
   assert.doesNotMatch(email.text, /\/console\?invite=/);
-  assert.equal(
-    organisationInviteUrl(inviteDelivery.invitation_id),
-    "https://myclick.camera/org-invite?invite=77777777-7777-4777-8777-777777777777",
-  );
 });
 
 test("organisation invite email carries no one-tap sign-in credential", () => {
@@ -129,8 +166,8 @@ test("organisation invite email carries no one-tap sign-in credential", () => {
     "Greenfield Preparatory",
     inviteDelivery.invitation_id,
   );
-  assert.doesNotMatch(email.text, /magic.?link|one-tap|sign-in link|password/i);
-  assert.doesNotMatch(email.text, /\p{Extended_Pictographic}/u);
+  assert.doesNotMatch(email.text + email.html, /magic.?link|one-tap|sign-in link|password/i);
+  assert.doesNotMatch(email.subject + email.text + email.html, /\p{Extended_Pictographic}/u);
 });
 
 test("RESEND_ENDPOINT resolves to the production default when unset", () => {
@@ -157,7 +194,162 @@ test("organisation invite Resend request uses the invitation id for idempotency"
   }));
   const body = JSON.parse(request.init.body);
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
+  assert.equal(body.from, "myClick <support@myclick.camera>");
+  assert.match(body.from, new RegExp(NOTICE_FROM_MAILBOX.replace(".", "\\.")));
   assert.deepEqual(body.to, ["newparent@example.test"]);
+  assert.equal(body.subject, "Invitation from Greenfield Preparatory");
+  assert.equal(typeof body.text, "string");
+  assert.equal(typeof body.html, "string");
+  assert.match(body.html, /Greenfield Preparatory/);
+});
+
+// ---------------------------------------------------------------------------
+// A28 — THE COPY STOPS HEDGING.
+//
+// The sentence these tests replace was "Your licence, if they held one for you,
+// becomes active when you accept." It hedged because the server genuinely did not
+// know: the seat could only be reserved from the Members row AFTER the mail had
+// already been queued, so every invitation email was licence-less by construction.
+// The seat is now reserved by the same transaction that mints the invitation and the
+// claim returns it, so the copy names it.
+//
+// The tests below are the guard on the two things the founder decided about that
+// paragraph — NAME THE PRODUCT, NEVER THE PRICE — plus the one it must keep being
+// honest about: an invitation with no licence says so, rather than promising one.
+// ---------------------------------------------------------------------------
+
+test("A28: the invite names the licence and says who is paying, in text and HTML alike", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+    undefined,
+    "photographer",
+  );
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    assert.match(body, /Photographer licence/, `${part} does not name the licence`);
+    assert.match(
+      body,
+      /Greenfield Preparatory is covering a Photographer licence for you/,
+      `${part} does not say the Organisation is covering it`,
+    );
+    assert.match(body, /nothing is billed to you/, `${part} does not say the reader is not billed`);
+    // The hedge itself. It must not come back in any spelling.
+    assert.doesNotMatch(body, /if they held one/i, `${part} still hedges`);
+  }
+});
+
+test("A28: a streaming invite names streaming, and never the other product", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+    undefined,
+    "streaming",
+  );
+  assert.match(email.text, /Streaming licence/);
+  assert.match(email.text, /receive the photos they send/);
+  assert.doesNotMatch(email.text, /Photographer/);
+  assert.doesNotMatch(email.html, /Photographer/);
+});
+
+test("A28: the licence paragraph NEVER carries a price", () => {
+  // Founder decision, 2026-08-14: name the product, never the rand price. The reader
+  // is not paying, and a number invites exactly the arithmetic the paragraph exists
+  // to make unnecessary.
+  for (const product of ["photographer", "streaming", null]) {
+    const email = buildOrganisationInvitationEmail(
+      "Greenfield Preparatory",
+      inviteDelivery.invitation_id,
+      undefined,
+      product,
+    );
+    for (const body of [email.subject, email.text, email.html]) {
+      assert.doesNotMatch(body, /\bR\s?\d/, `a rand figure reached the reader for ${product}`);
+      assert.doesNotMatch(body, /[$€£]\s?\d/, `a currency figure reached the reader for ${product}`);
+      assert.doesNotMatch(body, /\b\d+(\.\d+)?\s*(per month|a month|pm)\b/i, `a rate reached the reader for ${product}`);
+      assert.doesNotMatch(body, /\bprice|\bcost\b|\bpay\s+\d/i, `the copy talks about price for ${product}`);
+    }
+  }
+});
+
+test("A28: no licence says so plainly rather than promising one", () => {
+  const email = buildOrganisationInvitationEmail(
+    "Greenfield Preparatory",
+    inviteDelivery.invitation_id,
+    undefined,
+    null,
+  );
+  assert.match(email.text, /No licence comes with this invitation/);
+  assert.match(email.html, /No licence comes with this invitation/);
+  assert.doesNotMatch(email.text, /Photographer licence|Streaming licence/);
+  // An invitation is still an invitation: the reader is not left thinking they were
+  // sent nothing.
+  assert.match(email.text, /you can still join them/);
+});
+
+test("A28: an unknown product fails loud rather than telling a stranger the wrong thing", () => {
+  assert.throws(
+    () =>
+      buildOrganisationInvitationEmail(
+        "Greenfield Preparatory",
+        inviteDelivery.invitation_id,
+        undefined,
+        "concierge",
+      ),
+    /unsupported organisation licence product concierge/,
+  );
+  // The sentence builder is exported so the console-side copy and this can be checked
+  // against one source, and it refuses the same way on its own.
+  assert.throws(
+    () => organisationInviteLicenceSentence("Greenfield Preparatory", "concierge"),
+    /unsupported organisation licence product/,
+  );
+});
+
+test("A28: the Resend request carries the product the claim handed the mailer", () => {
+  const request = buildOrganisationInvitationResendRequest(
+    { ...inviteDelivery, held_product: "photographer" },
+    "re_test",
+  );
+  const body = JSON.parse(request.init.body);
+  assert.match(body.text, /Photographer licence/);
+  assert.match(body.html, /Photographer licence/);
+});
+
+test("A28: a delivery with no held_product at all reads as no licence, never as a promise", () => {
+  // The pre-A28 delivery shape, which carries no such field. `undefined` must not
+  // reach the copy as a product name, and must not throw either: an invitation with
+  // no seat is a real state.
+  const request = buildOrganisationInvitationResendRequest(inviteDelivery, "re_test");
+  const body = JSON.parse(request.init.body);
+  assert.match(body.text, /No licence comes with this invitation/);
+  assert.doesNotMatch(body.text, /undefined/);
+});
+
+test("A28: the licence paragraph escapes a hostile organisation name in the HTML", () => {
+  const email = buildOrganisationInvitationEmail(
+    "<script>alert(1)</script> Prep",
+    inviteDelivery.invitation_id,
+    undefined,
+    "streaming",
+  );
+  assert.doesNotMatch(email.html, /<script>/);
+  // The name appears in the licence sentence too, so escaping has to hold there and
+  // not only in the greeting line above it.
+  assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep is covering a Streaming licence/);
+});
+
+test("A28: the licence copy carries no emoji and still names no person", () => {
+  for (const product of ["photographer", "streaming", null]) {
+    const email = buildOrganisationInvitationEmail(
+      "Greenfield Preparatory",
+      inviteDelivery.invitation_id,
+      undefined,
+      product,
+    );
+    assert.doesNotMatch(email.subject + email.text + email.html, /\p{Extended_Pictographic}/u);
+    // ADR-0056: the email names the ORGANISATION and never a person at it.
+    assert.doesNotMatch(email.text, /administrator|admin |staff member|on behalf of [A-Z]/);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -287,7 +479,8 @@ test("the Resend request carries the idempotency header, the from address and th
 
   const body = JSON.parse(request.init.body);
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
-  assert.equal(body.from, "support@myclick.camera");
+  assert.equal(body.from, "myClick <support@myclick.camera>");
+  assert.equal(NOTICE_FROM_MAILBOX, "support@myclick.camera");
   assert.deepEqual(body.to, ["parent@example.test"]);
   assert.match(body.subject, /^Greenfield Preparatory has stopped funding/);
   assert.match(body.text, /Greenfield Preparatory/);

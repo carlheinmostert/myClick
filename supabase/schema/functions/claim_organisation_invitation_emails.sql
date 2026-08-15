@@ -27,6 +27,33 @@
 --      than left pending forever. Expiry is not a send refusal: the email can
 --      still usefully say the invitation has run out, but for v1 we mark those
 --      failed too so we never send a dead link.
+--
+-- A28 — held_product. THE MAILER COULD NOT SEE THE LICENCE, so the copy could only
+-- hedge: "Your licence, if they held one for you, becomes active when you accept."
+-- The seat is now reserved inside the mint, in the same transaction, so by the time a
+-- row is claimable the answer exists — and this is the only channel the edge function
+-- has. Returning it is what lets the email NAME the licence and say the Organisation
+-- is covering it.
+--
+-- IT IS READ OFF THE LICENCE, NOT OFF THE INVITATION, because the licence row is the
+-- fact. A promised-but-unseated invitation carries awaiting_licence_product and is in
+-- 'awaiting_seat', which this claim never picks up — so a row reaching the mailer with
+-- a NULL held_product genuinely has no seat behind it, and the copy that names none is
+-- the honest one. That is a real state and not a defect: an administrator may set an
+-- invited row's licence to None from the Members table.
+--
+-- NO LIVENESS GATE ON THE JOIN, deliberately. A reservation can only be stale if its
+-- invitation is dead, and every dead shape is already answered above with an
+-- undeliverable_reason, so no mail goes. Gating it here would be a second copy of the
+-- liveness rule with nothing riding on it.
+--
+-- THE RETURNS TABLE CHANGED, SO 0127 DROPS THE OLD FUNCTION AND THIS FILE RE-GRANTS.
+-- A DROP discards the ACL and the CREATE restores Postgres' default of EXECUTE TO
+-- PUBLIC; 0018 lost a grant exactly that way and left create_account anon-executable
+-- for fourteen migrations. This claim is SERVICE-ROLE ONLY — it hands out recipient
+-- addresses — so the revoke below names anon AND authenticated, and
+-- supabase/tests/0127_invitation_carries_its_licence.test.sql asserts the result from
+-- pg_proc rather than trusting it.
 -- ---------------------------------------------------------------------------
 create or replace function public.claim_organisation_invitation_emails(
     p_limit integer default 50
@@ -37,7 +64,8 @@ returns table (
     organisation_name    text,
     recipient_email      text,
     occurred_at          timestamptz,
-    undeliverable_reason text
+    undeliverable_reason text,
+    held_product         public.licence_product
 )
 language plpgsql
 security definer
@@ -97,14 +125,18 @@ begin
                when o.id is null or o.state is distinct from 'active'
                    then 'organisation is missing or not active'
                else null
-           end
+           end,
+           l.product
       from updated u
-      left join public.organisation o on o.id = u.organisation_id;
+      left join public.organisation o on o.id = u.organisation_id
+      -- licence_one_seat_per_invitation makes this at most one row per invitation,
+      -- so the join cannot multiply the claim.
+      left join public.licence l on l.held_for_invitation_id = u.id;
 end;
 $$;
 
 comment on function public.claim_organisation_invitation_emails(integer) is
-    'A20 — service-role claim for the organisation-invitation email drain. Locks pending (and stale sending) invitation rows, returns the Organisation name and addressee_email, and surfaces undeliverable_reason for cancelled/expired/redeemed/blank rows rather than skipping them.';
+    'A20 / A28 — service-role claim for the organisation-invitation email drain. Locks pending (and stale sending) invitation rows, returns the Organisation name, addressee_email AND the licence product actually held for that invitation, and surfaces undeliverable_reason for cancelled/expired/redeemed/blank rows rather than skipping them. A28 added held_product because the mailer was blind to the seat and the copy could therefore only hedge; it is read off the LICENCE row, so a NULL means no seat is held and the copy that names none is the honest one. Rows held back for want of a seat sit in email_state = ''awaiting_seat'' and are never claimed, so a claimed row is always one this function can tell the truth about.';
 
 revoke execute on function public.claim_organisation_invitation_emails(integer) from public, anon, authenticated;
 grant execute on function public.claim_organisation_invitation_emails(integer) to service_role;

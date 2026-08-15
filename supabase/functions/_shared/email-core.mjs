@@ -9,7 +9,10 @@
 // practice, untested.
 
 // The one place the sender's identity is written down.
-export const NOTICE_FROM_ADDRESS = "support@myclick.camera";
+// Display name + mailbox on the verified sending domain (DKIM/SPF: myclick.camera).
+// Bare addresses look more like automated blast traffic to iCloud / Gmail.
+export const NOTICE_FROM_MAILBOX = "support@myclick.camera";
+export const NOTICE_FROM_ADDRESS = `myClick <${NOTICE_FROM_MAILBOX}>`;
 
 // Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
 // a test run can point at a local fake and never mail real parents. The override
@@ -56,7 +59,7 @@ export function buildSponsorshipWithdrawnEmail(organisationName) {
       "If this looks wrong, just reply. This address reaches a person.",
       "",
       "myClick",
-      "support@myclick.camera",
+      NOTICE_FROM_MAILBOX,
       "",
     ].join("\n"),
   };
@@ -83,6 +86,56 @@ export function buildAccountNoticeEmail(delivery) {
 // ---------------------------------------------------------------------------
 export const ORGANISATION_INVITE_PATH = "/org-invite";
 
+// ---------------------------------------------------------------------------
+// A28 — THE LICENCE PARAGRAPH, AND WHY IT STOPPED HEDGING.
+//
+// This paragraph used to read: "Your licence, if they held one for you, becomes
+// active when you accept." That sentence was not caution, it was a defect wearing
+// caution's clothes. invite_organisation_members_by_email took no product, so the
+// seat could only be reserved from the Members row AFTER the mail had been queued —
+// the email was licence-less by construction, every time, and the copy hedged
+// because the server genuinely did not know. A28 moved the reservation into the
+// mint and claim_organisation_invitation_emails now returns the product, so there
+// is an answer and the reader gets it.
+//
+// IT NAMES THE PRODUCT AND NEVER THE PRICE (founder decision, 2026-08-14). The
+// reader is not paying. A rand figure in a paragraph whose entire job is to remove
+// the worry "am I being signed up for something" is the thing that would put the
+// worry back — a number invites arithmetic, and there is nothing here for them to
+// work out.
+//
+// IT SAYS WHAT THE LICENCE DOES, in one clause, because "a Streaming licence" means
+// nothing to somebody who has never heard of myClick and is being asked to install
+// an app. Those clauses track the two Organisation seats as the console describes
+// them: photographer publishes under the Organisation AND receives (A21 —
+// photographer includes streaming); streaming receives.
+//
+// NO LICENCE IS A REAL STATE AND IT SAYS SO OUT LOUD. An administrator can set an
+// invited row's licence to None from the Members table, and that invitation is still
+// sent. What is NOT reachable is the reverse — a mail promising a licence nobody
+// reserved — because an invitation whose seat could not be found is held UNSENT at
+// email_state = 'awaiting_seat' and the drain never claims it.
+//
+// AN UNKNOWN PRODUCT THROWS. A third value added to licence_product would otherwise
+// silently fall through to whichever branch was written last, and a parent would be
+// told the wrong thing about somebody paying for them. No silent fallback.
+// ---------------------------------------------------------------------------
+export function organisationInviteLicenceSentence(organisationName, heldProduct) {
+  const org = requireOrganisationName(organisationName);
+  if (heldProduct === null || heldProduct === undefined || heldProduct === "") {
+    return "No licence comes with this invitation. Nothing is billed to you either way, and you can still join them - if you were expecting one, ask whoever runs your Organisation.";
+  }
+  const does = {
+    photographer: "That lets you take and send photos for them, and receive photos too.",
+    streaming: "That lets you receive the photos they send.",
+  }[heldProduct];
+  if (!does) {
+    throw new Error(`email: unsupported organisation licence product ${heldProduct}`);
+  }
+  const label = heldProduct === "photographer" ? "Photographer" : "Streaming";
+  return `${org} is covering a ${label} licence for you. ${does} They are paying for it, so nothing is billed to you, and it starts working the moment you accept.`;
+}
+
 export function organisationInviteUrl(invitationId, baseOrigin = "https://myclick.camera") {
   if (!invitationId || typeof invitationId !== "string") {
     throw new Error("email: organisation invitation requires an invitation id");
@@ -93,29 +146,80 @@ export function organisationInviteUrl(invitationId, baseOrigin = "https://myclic
   return `${origin}${ORGANISATION_INVITE_PATH}?invite=${encodeURIComponent(invitationId)}`;
 }
 
-export function buildOrganisationInvitationEmail(organisationName, invitationId, baseOrigin) {
+export function buildOrganisationInvitationEmail(
+  organisationName,
+  invitationId,
+  baseOrigin,
+  heldProduct = null,
+) {
   const org = requireOrganisationName(organisationName);
   const link = organisationInviteUrl(invitationId, baseOrigin);
+  const licence = organisationInviteLicenceSentence(org, heldProduct);
+  // Subject reads as an organisation message, not a product blast. Avoid stacking
+  // the brand name twice (e.g. "myClick Organisation invited you to myClick"),
+  // which iCloud and Gmail treat more like marketing than a person-to-person invite.
+  //
+  // THE LICENCE PARAGRAPH SITS ABOVE THE LINK, deliberately: it is the reason to
+  // press it, and a reader who stops at the link should already have been told
+  // nobody is asking them for money.
+  const text = [
+    "Hi,",
+    "",
+    `${org} has invited you to join them on myClick.`,
+    "",
+    "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
+    "",
+    licence,
+    "",
+    `Open this link to continue: ${link}`,
+    "",
+    "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address.",
+    "",
+    "If this looks wrong, just reply. This address reaches a person.",
+    "",
+    "myClick",
+    NOTICE_FROM_MAILBOX,
+    "",
+  ].join("\n");
   return {
-    subject: `${org} invited you to myClick`,
-    text: [
-      "Hi,",
-      "",
-      `${org} has invited you to join them on myClick.`,
-      "",
-      "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
-      "",
-      `Open this link to continue: ${link}`,
-      "",
-      "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
-      "",
-      "If this looks wrong, just reply. This address reaches a person.",
-      "",
-      "myClick",
-      "support@myclick.camera",
-      "",
-    ].join("\n"),
+    subject: `Invitation from ${org}`,
+    text,
+    html: organisationInvitationHtml(org, link, licence),
   };
+}
+
+// Simple multipart HTML twin of the plain-text invite. No tracking pixels, no
+// marketing layout — filters prefer text+html alignment over HTML-only blasts.
+//
+// THE LICENCE SENTENCE IS BUILT ONCE AND HANDED TO BOTH HALVES, rather than written
+// out twice. Two copies of a paragraph this careful is two paragraphs that drift, and
+// the HTML twin is the one nobody reads while editing.
+function organisationInvitationHtml(org, link, licence) {
+  const safeOrg = escapeHtml(org);
+  const safeLink = escapeHtml(link);
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head><meta charset="utf-8"><title>Invitation</title></head>',
+    '<body style="font-family: -apple-system, Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; color: #111; max-width: 40rem;">',
+    "<p>Hi,</p>",
+    `<p>${safeOrg} has invited you to join them on myClick.</p>`,
+    "<p>myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>",
+    `<p>${escapeHtml(licence)}</p>`,
+    `<p>Open this link to continue:<br><a href="${safeLink}">${safeLink}</a></p>`,
+    "<p>If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address.</p>",
+    "<p>If this looks wrong, just reply. This address reaches a person.</p>",
+    `<p>myClick<br>${escapeHtml(NOTICE_FROM_MAILBOX)}</p>`,
+    "</body></html>",
+  ].join("");
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, opts = {}) {
@@ -125,10 +229,15 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an organisation invitation with no recipient address");
   }
+  // held_product is the seat ACTUALLY reserved for this invitation (A28), read off
+  // the licence row by claim_organisation_invitation_emails. Undefined on a delivery
+  // shape that predates A28 is read as "no licence", which is the honest reading:
+  // the copy then names none rather than promising one nobody reserved.
   const email = buildOrganisationInvitationEmail(
     delivery.organisation_name,
     delivery.invitation_id,
     baseOrigin,
+    delivery.held_product ?? null,
   );
   // Same idempotency shape as account notices: id + occurred_at, so a crash
   // reclaim collapses and a genuinely new invite (new row / new occurred_at) sends.
@@ -150,6 +259,7 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
         to: [delivery.recipient_email],
         subject: email.subject,
         text: email.text,
+        html: email.html,
       }),
     },
   };
