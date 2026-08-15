@@ -3461,7 +3461,7 @@
               "branch": "feat/video-audio-capture",
               "role": "head",
               "mergeTarget": "integ/post-2217-wave",
-              "status": "open"
+              "status": "merged"
             },
             {
               "branch": "diag/an4-graph-txn-probe",
@@ -4382,7 +4382,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cd0f29ba",
+      "tip": "c3df5363",
       "deviceBuild": null
     }
   ],
