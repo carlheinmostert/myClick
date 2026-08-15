@@ -27,7 +27,15 @@
 --      refusal names the CALLER'S address and NEVER the addressee, because
 --      echoing the addressee would tell any link-holder who was invited and hand
 --      back the forwarding-resistance this whole change buys. A caller with no
---      confirmed address is refused too.
+--      confirmed address is refused too. Both refusals carry a STABLE TOKEN
+--      ('wrong_address' / 'no_confirmed_address') that the client keys on instead
+--      of the sentence, which is copy.
+--   E.1 A39 MADE THE GUARD RUN FIRST, so BEING A MEMBER -- OR AN ADMIN -- DOES NOT
+--      CHANGE THE ANSWER. Until then the membership short-circuit ran ahead of it
+--      and an account already inside the Organisation was answered successfully on
+--      an invitation addressed to somebody else, counting no redemption and doing
+--      nothing. Asserted for a plain member and for an admin, since both reach that
+--      short-circuit by the same line.
 --   F. A REFUSED ACCEPT CONSUMES NO USE. The guard sits before the increment, so
 --      a forwarded link does not burn the invitation of the person it was for.
 --   G. PROVENANCE. An addressed accept records 'confirmed'; a cohort accept
@@ -93,6 +101,10 @@ declare
     v_raised boolean;
     v_msg    text;
     v_prov   public.organisation_contact_provenance;
+    -- E.1's two probes: an active plain member and an active admin, run through the
+    -- identical assertions so a fix that only covered one cannot look complete.
+    v_role_probe uuid;
+    v_prior  public.organisation_member_state;
     v_detail jsonb;
     v_bundle numeric;
     v_kind   text;
@@ -354,8 +366,50 @@ begin
     assert v_raised, 'E: an account with no confirmed address accepted an addressed invitation';
     assert v_msg like '%confirmed address%',
         'E: the no-address refusal does not say what is missing: ' || v_msg;
+    assert v_msg like '%no_confirmed_address%',
+        'E: the no-address refusal lost the stable token the client keys on: ' || v_msg;
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_invA;
     assert v_used = 0, 'F: the no-address refusal consumed a use, got ' || v_used;
+
+    -- ==================================================================
+    -- E.1 A39 — BEING A MEMBER, OR AN ADMIN, DOES NOT CHANGE THE ANSWER.
+    --
+    --      Eve above was a stranger, and a stranger was always refused. The defect
+    --      this case exists for is the opposite shape: a caller who is ALREADY IN.
+    --      Until A39 the membership short-circuit ran ahead of the addressee guard,
+    --      so an active member — and, traced live, an active ADMIN — could open an
+    --      invitation addressed to somebody else and be answered with the
+    --      organisation id. No exception, no redemption, and an app reporting
+    --      SUCCESS for an act that did nothing.
+    --
+    --      Asserted for BOTH roles, because "member" and "admin" reach the
+    --      short-circuit by the same line and a fix that only covered one would look
+    --      complete. Bob is a plain active member; v_admin is the founding admin.
+    -- ==================================================================
+    foreach v_role_probe in array array[v_bob, v_admin] loop
+        perform pg_temp.become(v_role_probe);
+        v_raised := false; v_msg := '';
+        begin perform public.accept_organisation_invitation(v_tokA);
+        exception when others then v_raised := true; v_msg := sqlerrm; end;
+        assert v_raised,
+            'E.1: AN ACTIVE MEMBER OF THIS ORGANISATION ACCEPTED AN INVITATION ADDRESSED TO SOMEBODY '
+            || 'ELSE. The membership short-circuit is ahead of the addressee guard again — that is the '
+            || 'whole defect A39 closed. account = ' || v_role_probe;
+        assert v_msg like '%wrong_address%',
+            'E.1: the refusal lost the stable wrong_address token the client keys on: ' || v_msg;
+        assert v_msg not like '%alice%',
+            'E.1: THE REFUSAL ECHOED THE ADDRESSEE to somebody already inside the Organisation: ' || v_msg;
+        --   AND IT CONSUMED NOTHING, so a curious admin cannot burn the invitation
+        --   the invitee is still waiting for.
+        select i.used_count into v_used from public.organisation_invitation i where i.id = v_invA;
+        assert v_used = 0,
+            'E.1: a refused accept by an existing member consumed a use, got ' || v_used;
+        --   And their own membership is untouched: still active, still their role.
+        select m.state into v_prior from public.organisation_membership m
+         where m.organisation_id = v_org and m.account_id = v_role_probe;
+        assert v_prior = 'active',
+            'E.1: a refused accept disturbed the caller''s own membership, got ' || coalesce(v_prior::text, '<null>');
+    end loop;
 
     -- ==================================================================
     -- G. PROVENANCE. The console renders "Confirmed by invitation" against

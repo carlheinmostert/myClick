@@ -51,6 +51,49 @@
 -- make the documented no-op raise 'invitation fully used' for the one person it
 -- was written for.
 --
+-- AND SINCE A39 (2026-08-15) THE ADDRESS COMES BEFORE EVEN THAT. Founder decision:
+-- BEING A MEMBER — OR AN ADMIN — MUST NOT CHANGE THE ANSWER. For an ADDRESSED
+-- invitation the addressee guard runs FIRST, ahead of the membership read, and
+-- refuses anybody whose confirmed address is not the addressee's whoever they are.
+--
+-- What that fixes was live and traced: an account that was already the
+-- Organisation's ACTIVE ADMIN opened an invitation addressed to somebody else and
+-- was told it had worked. Nothing had. The short-circuit above returned the
+-- organisation id before the addressee guard could run, so there was no exception,
+-- no redemption, and used_count stayed 0 — a success message for an act that did
+-- nothing, handed to the one class of caller most likely to be testing whether the
+-- link works. 0105 case H pinned that behaviour as correct; it now pins the
+-- refusal.
+--
+-- THE SHORT-CIRCUIT SURVIVES FOR EXACTLY ONE CASE: the RIGHT person re-tapping
+-- their OWN link. The address matches, the guard falls through, and the no-op
+-- returns as it always did — which is what keeps a double-tap from burning a
+-- single-use invitation. 0105 case D is that case and is unchanged.
+--
+-- AN ALREADY-ACTIVE MEMBER WHOSE ADDRESS HAS SINCE MOVED IS REFUSED, and that is a
+-- decision rather than a side effect (A39; 0112 case B asserts it at the one site
+-- that already reasons about drift). Address drift is real — contact_email_provenance
+-- exists because of it — but NOTHING STORED HERE DISTINGUISHES IT FROM THE BUG
+-- ABOVE. The membership row records the address as at joining, not which invitation
+-- it was redeemed on, so "the rightful addressee whose address moved" and "a member
+-- who is simply not the addressee" are the same row. Re-opening the no-op for
+-- active members would therefore re-open the traced defect in full, since the admin
+-- who hit it was an active member.
+--
+-- The refusal costs the drifted member nothing: they are already in, and their
+-- membership, role, seat and recorded address are all untouched — the header below
+-- already says an active member's re-accept records nothing, so the only thing lost
+-- is a re-tap that was never going to do anything. What they gain is a sentence
+-- naming their CURRENT address and telling them to ask the Organisation to invite
+-- them at it, which surfaces the drift to the party that needs to know rather than
+-- swallowing it. One rule, no membership-dependent branch, and "being a member does
+-- not change the answer" is readable off the code instead of intended.
+--
+-- THE UNADDRESSED COHORT LINK KEEPS TODAY'S ORDER EXACTLY. There is no address to
+-- arbitrate with, so membership is the only identity signal there is, and moving
+-- anything on that path would be change without a reason. The two paths are
+-- separated by the `addressee_email is not null` test below and nowhere else.
+--
 -- SINGLE-USE IS A REAL GUARANTEE, SO THE REDEMPTION IS SERIALISED. The first read
 -- below is unlocked on purpose: it only has to name the organisation so the prior
 -- membership can be resolved. The liveness guards then run against a SECOND read
@@ -81,23 +124,60 @@
 -- BIND that this header predicted. No migration in this function, no second column,
 -- no parallel write path.
 --
--- THE ADDRESSEE GUARD SITS BETWEEN THE LIVENESS BLOCK AND THE BIND, and its
--- position is contract. It must come AFTER the locked re-read, so it tests the row
--- nobody else can change, and BEFORE the used_count increment, so a REFUSED accept
--- consumes no use — otherwise one forwarded link, presented once by the wrong
--- person, would burn the invitation the right person is still waiting for.
+-- THE ADDRESSEE GUARD NOW SITS AHEAD OF EVERYTHING (A39), and its position is
+-- contract. It used to sit between the liveness block and the bind; the paragraph
+-- above says why it moved.
+--
+-- IT READS THE UNLOCKED FIRST COPY OF THE ROW, and that is safe rather than
+-- convenient. organisation_invitation.addressee_email has NO UPDATE PATH anywhere
+-- in the schema — it is written at insert by invite_organisation_members_by_email
+-- and never again — so the unlocked value IS the locked value. The alternative,
+-- taking the lock before the membership read, was rejected: the lock is deliberately
+-- taken AFTER the short-circuit so an already-active member never blocks on the row,
+-- and hoisting it would trade a real property for a theoretical one. A cheap
+-- re-assertion against the LOCKED copy sits at the foot of the liveness block
+-- anyway, so if somebody ever adds a write path this fails loud instead of binding
+-- under an addressee nobody checked.
+--
+-- REFUSING CONSUMES NO USE, and it does so structurally: every refusal here RAISES,
+-- which rolls the transaction back, so the increment at the foot can never have
+-- happened. One forwarded link, presented by the wrong person, cannot burn the
+-- invitation the right person is still waiting for.
 --
 -- THE REFUSAL NEVER ECHOES addressee_email. Echoing the CALLER'S OWN address
 -- discloses nothing to them; echoing the ADDRESSEE would tell any link-holder which
 -- address was invited, which is precisely the forwarding resistance the addressed
 -- invitation is bought for.
 --
--- AND THE ACCOUNT PRE-CHECK IS LEGIBILITY, NOT DEFENCE IN DEPTH. Without it a
--- caller holding a GoTrue session but no public.account row hits the membership
--- foreign key and gets a raw 23503 naming a constraint. Accept must NOT create the
--- account to fix that: create_account mints the free_personal signup trial, and its
--- own header calls that a billing-critical write. One provisioning entry point, and
--- a sentence when it has not been used.
+-- BOTH REFUSALS CARRY A STABLE TOKEN IN THE MESSAGE — 'wrong_address' and
+-- 'no_confirmed_address' — as well as in DETAIL. The house idiom
+-- (authorize_stream_upload's 'licence_lapsed'): DETAIL is the structurally correct
+-- place for a machine key, but PostgREST serialises it under "details" while
+-- supabase-swift's PostgrestError declares `detail` with no CodingKeys, so a client
+-- can only reach it in the message. The client keys on the TOKEN and never on the
+-- sentence; the sentence is copy and will be rewritten, and the app's A39 offer
+-- ("sign out and come back on the invited address") is routed off 'wrong_address'.
+--
+-- AND THE ACCOUNT PRE-CHECK MOVED WITH THE GUARD, staying IN FRONT of it. It is
+-- legibility, not defence in depth: without it a caller holding a GoTrue session but
+-- no public.account row hits the membership foreign key and gets a raw 23503 naming
+-- a constraint. Accept must NOT create the account to fix that — create_account
+-- mints the free_personal signup trial, and its own header calls that a
+-- billing-critical write. One provisioning entry point, and a sentence when it has
+-- not been used.
+--
+-- IT HAD TO TRAVEL WITH THE GUARD RATHER THAN STAY PUT. _organisation_contact_email
+-- JOINS public.account, so an auth principal with a confirmed address and no account
+-- row resolves to NULL and would hear the misleading "no confirmed address" sentence
+-- instead of "create_account must run first". 0114 case H asserts exactly that
+-- message; move the guard without the pre-check and case H is what tells you.
+--
+-- ONE PROPERTY WAS DELIBERATELY GIVEN UP. The old note said the address was resolved
+-- after every liveness guard "so a refused accept reads no address at all". On the
+-- ADDRESSED path it is now read first, because the guard cannot run without it. What
+-- is read is the CALLER'S OWN address, resolved for the caller's own request and
+-- returned to nobody else, so nothing is disclosed — only the ordering claim is
+-- retired, and it is retired out loud rather than left stale.
 --
 -- AND SINCE 0117 THIS IS ALSO WHERE A RESERVED SEAT BINDS. An admin may allocate a
 -- seat to somebody who has only been invited; it is held against the INVITATION,
@@ -117,6 +197,8 @@
 -- correct today and must not be quietly relaxed. Upgrading an existing active
 -- member's 'snapshot' to 'confirmed' on an addressed redemption is a NAMED
 -- exception to this no-op and belongs in the invite-by-email ADR, not here.
+-- (A39 narrowed WHO reaches that short-circuit on an addressed token — only the
+-- matching addressee does — but did not change what it writes, which is nothing.)
 -- ---------------------------------------------------------------------------
 create or replace function public.accept_organisation_invitation(p_invitation_token text)
 returns uuid
@@ -148,11 +230,52 @@ begin
         raise exception 'accept_organisation_invitation: invalid invitation';
     end if;
 
-    -- Membership state FIRST, before every liveness guard. See the guard-order
-    -- note above: this is what makes the no-op independent of whether the token
-    -- happens to still be live. (The 'removed' refusal below is vestigial since
-    -- A29 — removal deletes the row — but it keeps its position rather than being
-    -- moved, because a branch reading state must sit where the state is read.)
+    -- ===================================================================
+    -- A39 — THE ADDRESS DECIDES, AND IT DECIDES FIRST.
+    --
+    -- An addressed invitation is not a bearer token: possession stopped being the
+    -- authorisation and proving control of the address became it. So for an
+    -- ADDRESSED row this whole block runs BEFORE the membership read below, and
+    -- being a member — or an admin — cannot change the answer. See the guard-order
+    -- note in the header for the defect this closes and for why a drifted member is
+    -- refused rather than excused.
+    --
+    -- An UNADDRESSED cohort link skips it entirely and keeps today's order exactly:
+    -- there is no address to arbitrate with, so membership is the only identity
+    -- signal available.
+    -- ===================================================================
+    if v_invitation.addressee_email is not null then
+        -- IN FRONT OF THE GUARD, NOT BESIDE IT. _organisation_contact_email joins
+        -- public.account, so a caller with a confirmed address and no account row
+        -- resolves to NULL and would hear "no confirmed address" instead of the
+        -- sentence that actually helps them. 0114 case H is the assertion.
+        if not exists (select 1 from public.account a where a.id = v_account) then
+            raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
+                using errcode = 'insufficient_privilege';
+        end if;
+
+        -- Resolved ONCE and reused by both the guard and the bind, so the value that
+        -- is checked is provably the value that is stored.
+        v_contact := public._organisation_contact_email(v_account);
+
+        if v_contact is null then
+            raise exception 'accept_organisation_invitation: no_confirmed_address — this invitation was sent to a specific address, and your account has no confirmed address to match against it'
+                using errcode = '42501', detail = 'no_confirmed_address';
+        end if;
+        if v_contact <> v_invitation.addressee_email then
+            raise exception 'accept_organisation_invitation: wrong_address — this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
+                using errcode = '42501', detail = 'wrong_address';
+        end if;
+    end if;
+
+    -- Membership state, before every liveness guard. See the guard-order note
+    -- above: this is what makes the no-op independent of whether the token
+    -- happens to still be live. On an ADDRESSED token it is now reached only by
+    -- the matching addressee, so the no-op it grants is the right person
+    -- re-tapping their own link and nobody else. (The 'removed' refusal below is
+    -- vestigial since A29 — removal deletes the row — but it keeps its position
+    -- rather than being moved, because a branch reading state must sit where the
+    -- state is read.)
     select m.state into v_prior_state
       from public.organisation_membership m
      where m.organisation_id = v_invitation.organisation_id
@@ -198,40 +321,36 @@ begin
             v_invitation.organisation_id;
     end if;
 
-    -- LEGIBILITY, not defence in depth. See the header: without this the membership
-    -- insert below fails on a raw foreign key. Accept must not provision the
-    -- account itself — create_account owns the signup trial and is the one entry
-    -- point.
+    -- THE UNADDRESSED PATH, UNCHANGED. Everything above this point that an addressed
+    -- invitation already did — the account pre-check and the address resolution — a
+    -- cohort link still does HERE, in the position and the order it always has:
+    -- after every liveness guard, so a refused accept reads no address at all.
+    -- Guarded rather than hoisted precisely so that claim stays true for the path it
+    -- was written about.
     --
-    -- BEFORE the addressee guard on purpose. _organisation_contact_email joins
-    -- public.account, so an auth principal with a confirmed address but no account
-    -- row resolves to NULL and would otherwise get the misleading "no confirmed
-    -- address" sentence. An unprovisioned caller must hear create_account first.
-    if not exists (select 1 from public.account a where a.id = v_account) then
-        raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
-            using errcode = 'insufficient_privilege';
-    end if;
-
-    -- ADR-0057 — resolved once, AFTER every liveness guard, so a refused accept
-    -- reads no address at all. NULL for an unconfirmed address; the member joins
-    -- with no address and still lists (exclude the value, not the member). Resolved
-    -- ONCE and reused by both the addressee guard and the bind, so the value that is
-    -- checked is provably the value that is stored.
-    v_contact := public._organisation_contact_email(v_account);
-
-    -- THE ADDRESSED-INVITATION GUARD (register decision 3). An invitation that names
-    -- an address is not a bearer token: possession is no longer the authorisation,
-    -- and proving control of that address is. Placed here so a refusal consumes no
-    -- use. The refusal deliberately names the CALLER'S address and never the
-    -- addressee.
-    if v_invitation.addressee_email is not null then
-        if v_contact is null then
-            raise exception 'accept_organisation_invitation: this invitation was sent to a specific address, and your account has no confirmed address to match against it'
+    -- LEGIBILITY, not defence in depth. Without this the membership insert below
+    -- fails on a raw foreign key. Accept must not provision the account itself —
+    -- create_account owns the signup trial and is the one entry point.
+    --
+    -- ADR-0057 — v_contact is NULL for an unconfirmed address; the member joins with
+    -- no address and still lists (exclude the value, not the member).
+    if v_invitation.addressee_email is null then
+        if not exists (select 1 from public.account a where a.id = v_account) then
+            raise exception 'accept_organisation_invitation: this account has not been provisioned yet; create_account must run first'
                 using errcode = 'insufficient_privilege';
         end if;
-        if v_contact <> v_invitation.addressee_email then
-            raise exception 'accept_organisation_invitation: this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
-                using errcode = 'insufficient_privilege';
+
+        v_contact := public._organisation_contact_email(v_account);
+    else
+        -- THE RE-ASSERTION AGAINST THE LOCKED COPY. The guard at the top read the
+        -- unlocked snapshot, which is sound today because addressee_email has no
+        -- UPDATE path anywhere in the schema. This is what makes that a checked
+        -- invariant rather than an assumption: add a write path and the accept fails
+        -- loud here instead of binding under an addressee nobody verified. Same
+        -- token, same sentence, same silence about the addressee.
+        if v_contact is distinct from v_invitation.addressee_email then
+            raise exception 'accept_organisation_invitation: wrong_address — this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
+                using errcode = '42501', detail = 'wrong_address';
         end if;
     end if;
 
@@ -408,7 +527,7 @@ end;
 $$;
 
 comment on function public.accept_organisation_invitation(text) is
-    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. THE ''removed'' REFUSAL IS VESTIGIAL SINCE A29: removal deletes the membership row (ADR-0059), so a previously removed person arrives with no state and joins as a fresh member — what stops a DEPARTED member letting themselves back in is that removal now cancels every live invitation addressed to the address the Organisation held for them, so their link is revoked before they present it. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
+    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. SINCE A39 THAT CHECK RUNS FIRST, ahead of the membership read: being a member — or an admin — does not change the answer, which closes a traced defect where an account that was already the Organisation''s active admin opened somebody else''s invitation and was told it had worked. The already-member no-op survives for exactly one case, the matching addressee re-tapping their own link, so a double-tap still cannot burn a single-use invitation; an active member whose account address has since MOVED is refused, deliberately, because nothing stored distinguishes drift from the defect and the refusal costs them nothing (they are already in, and an active member''s re-accept was always a no-op that recorded nothing). Both refusals carry a stable token — ''wrong_address'' / ''no_confirmed_address'' — in DETAIL and repeated in the message, because PostgREST does not surface DETAIL to the clients; the app routes its "sign out and come back on the invited address" offer off ''wrong_address''. An UNADDRESSED cohort link keeps the original guard order exactly, having no address to arbitrate with. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. THE ''removed'' REFUSAL IS VESTIGIAL SINCE A29: removal deletes the membership row (ADR-0059), so a previously removed person arrives with no state and joins as a fresh member — what stops a DEPARTED member letting themselves back in is that removal now cancels every live invitation addressed to the address the Organisation held for them, so their link is revoked before they present it. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
 
 revoke execute on function public.accept_organisation_invitation(text) from public, anon;
 grant execute on function public.accept_organisation_invitation(text)  to authenticated;

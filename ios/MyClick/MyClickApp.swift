@@ -187,6 +187,14 @@ struct MyClickApp: App {
     /// `PendingInviteStore` is the durable source of truth; this is the published copy SwiftUI can
     /// observe. Set on capture, on launch, and whenever the gate raises or falls.
     @State private var heldInvite: PendingInviteStore.PendingInvite?
+    /// A39 — the one-shot HANDOVER an Organisation invitation is parked in while the user deliberately
+    /// signs out to come back on the invited address, mirrored into view state so the GATE can name the
+    /// Organisation they are part-way through joining. Distinct from `pendingOrganisationInvite`, which
+    /// drives the SHEET and is only ever set once the gate is down.
+    ///
+    /// `PendingOrganisationInviteStore` is the durable source of truth and owns the reasoning for why
+    /// this ONE slot outlives a sign-out when the ordinary pending slot must not (ADR-0060).
+    @State private var heldOrganisationInvite: PendingOrganisationInviteStore.Pending?
     /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
     /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
     @State private var pendingApprovalRoute: ApprovalDeepLink?
@@ -365,14 +373,48 @@ struct MyClickApp: App {
     @MainActor
     private func captureOrganisationInvite(token: String) {
         PendingOrganisationInviteStore.store(token: token)
+        heldOrganisationInvite = PendingOrganisationInviteStore.peekHandover()
         guard !session.isGateUp else { return }
         presentHeldOrganisationInvite()
     }
 
+    /// Promote a held Organisation invitation into the sheet, once the gate is down.
+    ///
+    /// A39 — THE HANDOVER IS CONSUMED HERE, and it is checked FIRST. Somebody who signed out on purpose
+    /// to come back on the invited address has, by definition, had their ordinary pending slot cleared
+    /// by `raiseGate()`; the handover is the only place their token still exists. Reading it deletes it
+    /// (`consumeHandover`), so one sign-out carries one token and a second finds nothing — the bound
+    /// that keeps this from becoming a credential that follows the device around. It is re-parked in the
+    /// ordinary slot on the way past so the existing dismissal rules apply to it unchanged.
     @MainActor
     private func presentHeldOrganisationInvite() {
+        if let carried = PendingOrganisationInviteStore.consumeHandover() {
+            PendingOrganisationInviteStore.store(token: carried.token,
+                                                 organisationName: carried.organisationName)
+        }
+        heldOrganisationInvite = nil
         guard let invite = PendingOrganisationInviteStore.load() else { return }
         pendingOrganisationInvite = OrganisationInviteToken(value: invite.token)
+    }
+
+    /// A39 — take the user up on the offer to sign out and come back on the invited address.
+    ///
+    /// An OFFER, never automatic: signing out costs this user a re-authentication and the account they
+    /// are on may well be one they want, so nothing here happens without the tap that calls it. The
+    /// token is parked in the one-shot handover slot BEFORE the gate goes up, because `raiseGate()`
+    /// clears the ordinary slot — that clearing is the invariant, and this is its one named exception
+    /// (ADR-0060). Signing back in runs the ordinary passkey flow, so control of the invited address is
+    /// PROVEN rather than asserted, and the server's addressee guard is what finally decides.
+    @MainActor
+    private func switchAccountForOrganisationInvite(token: String, organisationName: String?) {
+        PendingOrganisationInviteStore.beginHandover(token: token, organisationName: organisationName)
+        pendingOrganisationInvite = nil
+        Task { @MainActor in
+            try? await Backend.auth.signOut()
+            await session.refresh()
+            session.raiseGate()
+            heldOrganisationInvite = PendingOrganisationInviteStore.peekHandover()
+        }
     }
 
     /// AN6 (PROTOCOL.md §2 / §2.1 / §11.2.1, ADR-0051): resolve + PIN this deployment's `world_id` once, so
@@ -484,7 +526,8 @@ struct MyClickApp: App {
                         // NavigationStack. Removing the thread would still collapse or over-run it.
                         SignInGateOverlay(session: session,
                                           screenWidth: viewfinder.deviceScreenSize.width,
-                                          invite: heldInvite)
+                                          invite: heldInvite,
+                                          organisationInvite: heldOrganisationInvite)
                             .transition(.opacity)
                     }
                 }
@@ -526,6 +569,10 @@ struct MyClickApp: App {
                         pendingJoin = nil
                         pendingOrganisationInvite = nil
                         heldInvite = PendingInviteStore.load()
+                        // A39 — the ordinary pending slot has just been cleared by `raiseGate()`, as it
+                        // must be. The handover is the separate, user-initiated slot that survives one
+                        // sign-out; reading it here is what lets the gate name the Organisation.
+                        heldOrganisationInvite = PendingOrganisationInviteStore.peekHandover()
                     } else {
                         presentHeldInvite()
                         presentHeldOrganisationInvite()
@@ -925,12 +972,26 @@ struct MyClickApp: App {
                         }))
                         .environmentObject(session)
                 }
+                // Closing CONSUMES the held invitation, exactly as the Click sheet above does. The
+                // A39 handover is deliberately NOT cleared here: taking the offer dismisses this sheet
+                // on its way to the gate, and clearing on that dismissal would destroy the very token
+                // the user just agreed to sign out for.
                 .sheet(item: $pendingOrganisationInvite, onDismiss: {
                     PendingOrganisationInviteStore.clear()
                 }) { org in
-                    OrganisationInviteView(model: OrganisationInviteViewModel(
-                        token: org.value,
-                        isSignedIn: { session.accountID != nil }))
+                    OrganisationInviteView(
+                        model: OrganisationInviteViewModel(
+                            token: org.value,
+                            isSignedIn: { session.accountID != nil }),
+                        // A39 — the wrong-account offer. Passed as a closure rather than reached
+                        // through the environment so the card can HIDE the action wherever it is not
+                        // wired (the rig, previews), and can never present a control that dead-ends.
+                        // The card hands back the name it PEEKED, which is the only place it is
+                        // known — the app root holds a token and nothing else.
+                        onSwitchAccount: { name in
+                            switchAccountForOrganisationInvite(token: org.value,
+                                                               organisationName: name)
+                        })
                         .environmentObject(session)
                 }
                 .sheet(item: $pendingApprovalRoute) { route in
@@ -1007,6 +1068,14 @@ struct MyClickApp: App {
                 // looking at it. Carries a swipe lane too, so swipe survival shows in the same shot. Gated by
                 // `-PlatingRig`.
                 PlatingRig()
+            } else if OrganisationInviteRig.isActive {
+                // The ORGANISATION-INVITATION sheet rig: mounts the REAL `OrganisationInviteView` as a real
+                // sheet over a stub api, so the card's presentation detent can be judged by looking at it.
+                // Built to settle whether the sheet's copy was too long or its measured detent never grew;
+                // kept as the regression probe for the `.fixedSize` that fixed it. Pair with
+                // `-OrgInviteReady` / `-OrgInviteWrongAccount` / `-OrgInviteAccepted` / `-OrgInviteUnavailable`.
+                // Gated by `-OrganisationInviteRig`.
+                OrganisationInviteRig()
             } else if StreamGlyphRig.isActive {
                 // The animated Stream nav-glyph rig (#F11b): mounts the (file-private) `StreamMatrixGlyph` and a
                 // full `.stream` `PeanutHandle` on a dark camera-like ground so the animated matrix-waterfall nav
@@ -1282,9 +1351,13 @@ struct MyClickApp: App {
         var screenWidth: CGFloat
         /// The held invite, so an invited newcomer meets the gate's invite variant.
         var invite: PendingInviteStore.PendingInvite?
+        /// A39 — an Organisation invitation the user is part-way through, so somebody who has just
+        /// signed out on purpose to come back on the invited address is told it is still waiting.
+        var organisationInvite: PendingOrganisationInviteStore.Pending?
 
         var body: some View {
-            SignInGateView(session: session, screenWidth: screenWidth, invite: invite)
+            SignInGateView(session: session, screenWidth: screenWidth,
+                           invite: invite, organisationInvite: organisationInvite)
                 .environmentObject(session)
         }
     }
