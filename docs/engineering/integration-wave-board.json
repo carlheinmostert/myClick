@@ -4083,6 +4083,11 @@
               "id": "G-T1",
               "text": "Overnight/laddered -11800 repro. MIC MUST BE OFF before backgrounding (the attach is the suspect operation, so the first toggle on resume must be OFF->ON). Lock the screen, do not force-quit. On resume: confirm it resumed rather than cold-launched, confirm the mic is still off, then toggle the mic ON as the very first action, then record 5s. Note any announced message, a frozen preview, or a recording that stops itself after ~2s. Do not use the app before testing. Ladder the durations: 15min, 1hr, 3hr, overnight. [G4]",
               "status": "Pending"
+            },
+            {
+              "id": "G-T2",
+              "text": "Width-shimmer shoot. PROP THE PHONE (never hand-held). Clip 1: two people still, 1m and 3-4m, both with marker boxes, 20s. Clip 2: one person walking 5m->1m, 20s. Clip 3: one person still at 2m, 15s. For each: Light Table play ~30s, then loupe play ~30s, no scrubbing. Then tether the phone. Data settles whether shimmer scales with face size. [G6]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4403,7 +4408,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f4c077ea",
+      "tip": "a88cd447",
       "deviceBuild": null
     }
   ],
