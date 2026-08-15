@@ -4098,6 +4098,11 @@
               "id": "G-T4",
               "text": "Loupe menu hold + wording. From G-T3: tap Cancel - the picture stays on the held frame, no spring-back. Tap Show-them-in-this-clip - after the re-develop B's face is clear for the rest of the clip. Then scrub elsewhere and tap B's box again: PASS = button reads Blur-them-again (whole-person wording), incl. on a frame where B is turned away, incl. on a Live Photo. [G1]",
               "status": "Pending"
+            },
+            {
+              "id": "G-T5",
+              "text": "Loupe fix regressions. Stills: open a normal photo in the loupe, tap a blurred face - the roster of names still appears and picking one still un-blurs and learns that person, nothing different. Strip: tap a face marker on a clip WITHOUT opening the loupe - unchanged from today. [G1]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4418,7 +4423,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6ee6a0a3",
+      "tip": "5a6b8cc5",
       "deviceBuild": null
     }
   ],
