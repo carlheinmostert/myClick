@@ -164,7 +164,11 @@ implemented:
       is the part that costs you something. It never does this quietly. A camera that fixed itself in silence
       would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only
       does it once. If the camera stops again after that, myClick stops trying and tells you the camera is
-      unavailable, rather than looping behind a reassuring sentence.
+      unavailable, rather than looping behind a reassuring sentence. Tapping record checks one more thing —
+      that the camera is actually sending pictures, not merely claiming to run. If it has gone quiet, myClick
+      restarts it there and then, says so, and your recording carries on; and if a recording somehow still
+      gets no pictures at all, it stops itself within a few seconds and tells you plainly, instead of letting
+      you film nothing until you give up.
     load_bearing: false
     roles:
     - photographer
@@ -245,8 +249,10 @@ implemented:
     would tell the difference were deliberately never kept. Old clips only live on the Light Table until you
     develop or discard them, which bounds how long this lasts. New recordings do not have any of it - what
     the app measured, for the right person, is what is kept, untouched.
-  - The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a
-    different fault and this does not fire for it, so not every camera problem ends in a Camera restarted
+  - Away from the record button, the restart only catches a camera that has actually stopped. A camera that
+    claims to run while sending no pictures is caught at the moment you tap record — that is where it would
+    cost you a clip — but a silently frozen preview you are only looking at is not detected until you either
+    tap record or the camera admits it has stopped. So not every camera problem ends in a Camera restarted
     message.
   - Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera
     stopped; there is no way to pick it up again from there.
