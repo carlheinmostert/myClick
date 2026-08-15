@@ -193,7 +193,7 @@ struct MyClickApp: App {
     /// drives the SHEET and is only ever set once the gate is down.
     ///
     /// `PendingOrganisationInviteStore` is the durable source of truth and owns the reasoning for why
-    /// this ONE slot outlives a sign-out when the ordinary pending slot must not (ADR-0060).
+    /// this ONE slot outlives a sign-out when the ordinary pending slot must not (ADR-0061).
     @State private var heldOrganisationInvite: PendingOrganisationInviteStore.Pending?
     /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
     /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
@@ -403,7 +403,7 @@ struct MyClickApp: App {
     /// are on may well be one they want, so nothing here happens without the tap that calls it. The
     /// token is parked in the one-shot handover slot BEFORE the gate goes up, because `raiseGate()`
     /// clears the ordinary slot — that clearing is the invariant, and this is its one named exception
-    /// (ADR-0060). Signing back in runs the ordinary passkey flow, so control of the invited address is
+    /// (ADR-0061). Signing back in runs the ordinary passkey flow, so control of the invited address is
     /// PROVEN rather than asserted, and the server's addressee guard is what finally decides.
     @MainActor
     private func switchAccountForOrganisationInvite(token: String, organisationName: String?) {

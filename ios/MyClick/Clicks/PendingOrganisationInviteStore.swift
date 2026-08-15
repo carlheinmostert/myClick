@@ -16,7 +16,7 @@ import Security
 /// address. Clearing the token there would end the journey at the moment the user agreed to complete
 /// it — they would sign back in and meet a gate with nothing behind it.
 ///
-/// WHY THAT IS NOT THE LEAK THE PENDING SLOT'S RULE GUARDS AGAINST. See ADR-0060, which owns this
+/// WHY THAT IS NOT THE LEAK THE PENDING SLOT'S RULE GUARDS AGAINST. See ADR-0061, which owns this
 /// exception; the short version is three properties, all of which have to hold:
 ///
 ///   1. **The user asked for it.** The handover is written only by an explicit tap on an offer that
