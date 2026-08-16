@@ -34,15 +34,16 @@ Deno.serve(async (req) => {
   const user = await userFromAuthHeader(req, svc);
   if (!user) return json({ error: "not authenticated" }, 401);
 
-  // The latest recovery row for the account (most recent arm).
+  // The latest recovery row for the account (most recent arm). Throws on DB error.
   async function latestRecovery() {
-    const { data } = await svc
+    const { data, error } = await svc
       .from("webauthn_recovery")
       .select("id, expires_at, canceled_at")
       .eq("account_id", user!.id)
       .order("armed_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+    if (error) throw new Error(`latestRecovery failed: ${error.message}`);
     return data as
       | { id: string; expires_at: string; canceled_at: string | null }
       | null;
@@ -73,10 +74,11 @@ Deno.serve(async (req) => {
     const rec = await latestRecovery();
     // Idempotent: with no active row (or one already canceled) there is simply nothing to do.
     if (rec && !rec.canceled_at) {
-      await svc
+      const { error: updErr } = await svc
         .from("webauthn_recovery")
         .update({ canceled_at: new Date().toISOString() })
         .eq("id", rec.id);
+      if (updErr) return json({ error: "could not cancel recovery" }, 500);
     }
     return json({ ok: true });
   }
