@@ -4271,7 +4271,8 @@
             {
               "id": "A-T29",
               "text": "The ladder lights and darkens, and its floor says something. Pick a member the school pays nothing for - the Apple mark is LIT and the other two dark, because bring-your-own is where everybody starts. Press Streaming: Streaming lights and the Apple goes dark. Press Photographer: BOTH Streaming and Photographer light - that is the point, a Photographer licence already includes Streaming. Press Photographer to switch it off: Photographer goes dark and Streaming STAYS LIT. Press Streaming: the APPLE lights again, NOT darkness. FAIL if any press leaves all three marks dark, because no state in this column may mean nothing [A40][A45]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "Wording updated 2026-08-17 for A45 - the Apple mark is the default and the ladder's floor. DO NOT RUN THIS AGAINST A BUILD CARRYING A40 ONLY: there is no Apple control there, the floor shows as two dark marks, and that is CORRECT for those builds rather than a failure. Runnable from the first build that carries A45."
             },
             {
               "id": "A-T30",
@@ -4500,7 +4501,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3e5c7f91",
+      "tip": "06e7dbf7",
       "deviceBuild": null
     }
   ],
