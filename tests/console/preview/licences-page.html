@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Licences page - A34 bench</title>
+  <!-- A BENCH, NOT A SCREEN WE SHIP. Same shape and same reasoning as members-table.html
+       beside it: the real `renderLicences` against the real stylesheet with the suite's
+       own fixtures, so the page that puts MONEY on screen can be LOOKED AT rather than
+       only asserted about.
+
+       WHY THIS ONE EXISTS AT ALL. The Licences page arrived with unit tests over its
+       render functions and nothing that draws it, so the single surface in the wave a
+       school could be financially harmed by was also the only one nobody could see
+       without deploying. Every other claim in this file is checkable by eye against the
+       arithmetic written into fixtures.mjs, which is the point.
+
+       Nothing here is served by vercel.json (it lives under tests/) and it makes no
+       request off this origin, so the no-external-requests guard holds for the same
+       reason the console's does: everything is same-origin and relative. -->
+  <link rel="stylesheet" href="/web/console/console.css" />
+  <style>
+    .bench-note { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+    .bench-rule { margin: 40px 0 10px; font-size: 11px; letter-spacing: 0.1em;
+                  text-transform: uppercase; color: var(--muted); }
+    .bench-sum { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; line-height: 1.6; }
+    .bench-sum b { color: var(--ink, inherit); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Licences</h1>
+    <p class="bench-note">
+      The shipped renderer, the shipped stylesheet, the suite's own fixtures. The
+      arithmetic below is the arithmetic asserted in <code>fixtures.mjs</code>, so any
+      number on this page that disagrees with it is a defect you can see.
+    </p>
+
+    <div class="bench-rule">Discounted school, an open quote, orders and top-ups</div>
+    <div id="licences-region"></div>
+    <p class="bench-sum">
+      Expected, from the fixture's own comments: eleven photographer seats at R99 and
+      forty streaming at R49 is <b>R3 049.00</b> net; less the operator's 10% is
+      <b>R2 744.10</b>; plus 15% VAT is <b>R3 155.72</b>. The 250&nbsp;GB Flow pack is
+      <b>R125.00</b> net and <b>R143.75</b> gross and is <b>NOT</b> discounted, because
+      the negotiated discount is seats only.
+    </p>
+
+    <div class="bench-rule">No negotiated discount - the same page without the operator rate</div>
+    <div id="licences-region-plain"></div>
+    <p class="bench-sum">
+      The same seats with no discount line at all. An administrator can neither see nor
+      set the operator's rate, so its absence must read as ordinary rather than as
+      something missing.
+    </p>
+
+    <div class="bench-rule">Quote in flight - the state between asking and being told</div>
+    <div id="licences-region-quoting"></div>
+    <p class="bench-sum">
+      Nothing here may show a stale total as though it were current: a page that keeps
+      the old figure while a new one is being fetched is how somebody orders against a
+      number that has already changed.
+    </p>
+  </div>
+
+  <script type="module">
+    import { renderLicences } from "/web/console/views.js";
+    import {
+      DASH, BILLING, BILLING_NO_DISCOUNT, QUOTE, ORDER, TOPUP, NOW,
+    } from "/tests/console/fixtures.mjs";
+
+    // THE FULL PAGE, the way an administrator of a discounted school meets it: seats
+    // owned, a live quote for three more photographer seats and a 250 GB pack, one
+    // settled order and one top-up in the history.
+    document.getElementById("licences-region").innerHTML = renderLicences({
+      dash: DASH,
+      billing: BILLING,
+      orders: [ORDER],
+      topups: [TOPUP],
+      quote: QUOTE,
+      quoteState: "ready",
+      nowMs: NOW,
+    });
+
+    // THE UNDISCOUNTED SCHOOL. Worth drawing because the discount is the one number on
+    // this page the reader cannot derive, so the page must look complete without it.
+    document.getElementById("licences-region-plain").innerHTML = renderLicences({
+      dash: DASH,
+      billing: BILLING_NO_DISCOUNT,
+      orders: [],
+      topups: [],
+      quote: null,
+      quoteState: "ready",
+      nowMs: NOW,
+    });
+
+    // MID-QUOTE. The interesting state, and the one a unit test is least likely to look
+    // at: what the money reads while a fresh quote is still in flight.
+    document.getElementById("licences-region-quoting").innerHTML = renderLicences({
+      dash: DASH,
+      billing: BILLING,
+      orders: [],
+      topups: [],
+      quote: null,
+      quoteState: "loading",
+      nowMs: NOW,
+    });
+  </script>
+</body>
+</html>

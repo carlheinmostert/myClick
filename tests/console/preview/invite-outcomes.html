@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Invite outcomes - A28 bench</title>
+  <!-- A BENCH, NOT A SCREEN WE SHIP. Same shape as members-table.html and
+       licences-page.html beside it: the real `renderInviteOutcomes` against the real
+       stylesheet, so what an administrator is TOLD after pasting a list of addresses can
+       be read rather than only asserted about.
+
+       WHY THIS ONE. Board tests A-T25 and A-T26 ask a human to paste addresses into a
+       live console and judge the wording that comes back. The wording is produced by a
+       pure function, so most of what those tests check can be settled here first, without
+       a deployment, a seat, or a real person's inbox. What CANNOT be settled here is
+       whether an email actually went out - that needs the live backend, and A-T26's real
+       claim is precisely that no mail reaches somebody whose seat was never reserved.
+
+       Same-origin and relative only, under tests/, so the no-external-requests guard
+       holds for the same reason the console's does. -->
+  <link rel="stylesheet" href="/web/console/console.css" />
+  <style>
+    .bench-note { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+    .bench-rule { margin: 40px 0 10px; font-size: 11px; letter-spacing: 0.1em;
+                  text-transform: uppercase; color: var(--muted); }
+    .bench-sum { color: var(--muted); font-size: 12.5px; margin: 8px 0 0; line-height: 1.6; }
+    .bench-sum b { color: var(--ink, inherit); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Invite outcomes</h1>
+    <p class="bench-note">
+      The shipped renderer and the shipped stylesheet. Three counts, not two, because
+      there are three things that can happen to a pasted address.
+    </p>
+
+    <div class="bench-rule">Clean run - everything had a seat</div>
+    <div id="clean"></div>
+    <p class="bench-sum">
+      Expected headline: <b>3 invited.</b> - a full stop and nothing else, because there
+      is nothing for the administrator to do.
+    </p>
+
+    <div class="bench-rule">A-T26, the shortfall - one seat spare, three addresses pasted</div>
+    <div id="shortfall"></div>
+    <p class="bench-sum">
+      This is the case board test A-T26 asks a human to produce by hand. Expected:
+      <b>1 invited, 2 minted but not emailed yet - no seat.</b> and then
+      <b>every address listed</b>. The two without a seat must read
+      <b>"Invited, waiting for a seat"</b> - their own word, not a shade of "Invited",
+      because the person has heard nothing and the administrator has something to do
+      about it. Folding them into "invited" would be the console claiming three people
+      were told when two were not; folding them into "skipped" would be worse, since
+      their invitation exists and their Members row is there.
+    </p>
+
+    <div class="bench-rule">The skips - addresses that went nowhere, and why</div>
+    <div id="skips"></div>
+    <p class="bench-sum">
+      Every refusal names itself rather than failing silently. A repeated address, a
+      malformed one, somebody already in the Organisation and somebody previously removed
+      are four different facts and read as four different words.
+    </p>
+
+    <div class="bench-rule">Hostile input - the escaping guard</div>
+    <div id="hostile"></div>
+    <p class="bench-sum">
+      The pasted value is administrator-supplied text rendered into the page. It must
+      appear as <b>literal characters</b>. If anything below executes or disappears, the
+      escaping is broken.
+    </p>
+  </div>
+
+  <script type="module">
+    import { renderInviteOutcomes } from "/web/console/views.js";
+    import { HOSTILE } from "/tests/console/fixtures.mjs";
+
+    document.getElementById("clean").innerHTML = renderInviteOutcomes([
+      { address: "a.mokoena@greenfieldprep.co.za", outcome: "invited", invitation_id: "inv-1" },
+      { address: "b.pretorius@greenfieldprep.co.za", outcome: "invited", invitation_id: "inv-2" },
+      { address: "c.naidoo@greenfieldprep.co.za", outcome: "invited", invitation_id: "inv-3" },
+    ]);
+
+    // THE SHORTFALL. One photographer seat spare, three addresses pasted: mint
+    // everything, send what has a seat, say plainly which is which.
+    document.getElementById("shortfall").innerHTML = renderInviteOutcomes([
+      { address: "d.khumalo@greenfieldprep.co.za", outcome: "invited", invitation_id: "inv-4" },
+      { address: "e.steyn@greenfieldprep.co.za", outcome: "invited_awaiting_seat", invitation_id: "inv-5" },
+      { address: "f.adams@greenfieldprep.co.za", outcome: "invited_awaiting_seat", invitation_id: "inv-6" },
+    ]);
+
+    document.getElementById("skips").innerHTML = renderInviteOutcomes([
+      { address: "g.dlamini@greenfieldprep.co.za", outcome: "invited", invitation_id: "inv-7" },
+      { address: "head@greenfieldprep.co.za", outcome: "already_a_member" },
+      { address: "h.botha@greenfieldprep.co.za", outcome: "previously_removed" },
+      { address: "i.patel@greenfieldprep.co.za", outcome: "already_invited", invitation_id: "inv-8" },
+      { address: "g.dlamini@greenfieldprep.co.za", outcome: "duplicate_in_request" },
+      { address: "not-an-address", outcome: "not_an_address" },
+      { address: "j.vanwyk@greenfieldprep.co.za", outcome: "some_new_server_word" },
+    ]);
+
+    document.getElementById("hostile").innerHTML = renderInviteOutcomes([
+      { address: HOSTILE, outcome: "not_an_address" },
+      { address: "<script>alert(1)<\/script>@evil.test", outcome: "not_an_address" },
+      { address: "k.naidoo@greenfieldprep.co.za", outcome: "invited", detail: HOSTILE, invitation_id: "inv-9" },
+    ]);
+  </script>
+</body>
+</html>
