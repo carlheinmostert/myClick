@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "c5cae412",
+      "tip": "99e97d63",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4486,6 +4486,13 @@
               "mergeTarget": "feat/org-portal",
               "status": "open",
               "stackId": "A34"
+            },
+            {
+              "branch": "chore/console-preview-benches",
+              "role": "spawn",
+              "mergeTarget": "feat/org-portal",
+              "status": "open",
+              "stackId": "A47"
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
@@ -4507,7 +4514,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a34a452b",
+      "tip": "59b929d5",
       "deviceBuild": null
     }
   ],
