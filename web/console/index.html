@@ -120,7 +120,11 @@
           <div id="members-notice"></div>
           <div id="members-region">
             <table>
-              <thead><tr><th>Member</th><th>Standing</th><th>Licence</th><th>Their Flow</th><th>Role</th><th>Change</th></tr></thead>
+              <!-- A30: one row of text per licence. Standing became Status and got a
+                   short vocabulary; Comment is new and holds the notes that used to
+                   hang under the address; Their Flow is gone as a column of its own,
+                   because the bar now renders under the control in Licence. -->
+              <thead><tr><th>Member</th><th>Status</th><th>Comment</th><th>Licence</th><th>Role</th><th>Change</th></tr></thead>
               <tbody id="member-rows"></tbody>
             </table>
           </div>
@@ -147,14 +151,59 @@
        browser's rather than ours. Its contents are written by views.js. -->
   <dialog id="confirm-dialog" class="confirm"></dialog>
 
-  <!-- Invite stays button → modal. Members only — no role picker. One short hint. -->
+  <!-- Invite stays button → modal. Members only — no role picker. One short hint.
+
+       A28 ADDS A LICENCE PICKER, AND IT HAS NO None. Founder decision, 2026-08-14:
+       inviting somebody with no licence is meaningless, so the two products are the
+       only choices here. The Members table's control keeps None — that is a different
+       control, it acts on somebody already invited, and it did not change.
+
+       ONE LICENCE FOR THE WHOLE PASTE, changeable per row afterwards. A picker per
+       address would turn a pasted class list back into a form to fill in.
+
+       NEITHER OPTION IS EVER DISABLED, which is the opposite of the Members table's
+       control and is deliberate. There, choosing a product with no spare seat is a
+       press the server would refuse. Here it is a legitimate act: invite forty people
+       against twelve seats and the other twenty-eight are minted and held until a seat
+       frees up. The counts beside each option are so nobody is surprised by that,
+       not a gate on it. -->
   <dialog id="invite-dialog" class="confirm invite-dialog">
     <form method="dialog" id="invite-form">
       <strong>Invite members</strong>
       <label for="invite-addresses">Email addresses</label>
       <textarea id="invite-addresses" rows="4" spellcheck="false"
                 placeholder="one per line, or comma-separated — addresses only"></textarea>
-      <p class="field-hint">Invited as Member. Seat Admin is granted later from the table. We email each address a link.</p>
+      <label for="invite-licence">Licence for everyone in this list</label>
+      <select id="invite-licence">
+        <option value="streaming" selected>Streaming</option>
+        <option value="photographer">Photographer</option>
+      </select>
+      <p class="field-hint" id="invite-licence-hint"></p>
+
+      <!-- A30. THE ADMINISTRATOR'S OWN WORDS, and they are optional in the honest
+           sense: leave it empty and the email is exactly what it was.
+
+           ONE MESSAGE FOR THE WHOLE PASTE, like the licence above it and for the same
+           reason - a box per address turns a pasted class list back into a form to fill
+           in. The heading in the email reads "Message from <Organisation>" and never
+           names a person: staff display names are E2EE and organisation_membership has
+           no name column (ADR-0056), so the administrator is architecturally unnameable
+           and the school is the truer author anyway.
+
+           NO LINKS, AND THE SERVER IS WHERE THAT IS ENFORCED. The hint says so up front
+           rather than letting somebody type four hundred characters and then be
+           refused, but the refusal itself is the server's - this text leaves our own
+           DKIM-signed domain and arrives at a stranger, and a rule enforced only in a
+           browser is not a rule.
+
+           IT IS NOT ON THE LANDING PAGE. peek_organisation_invitation is
+           anon-executable, so anybody ever forwarded a link could read it there. The
+           message goes to the addressee's inbox and stops. -->
+      <label for="invite-message">Message from your Organisation (optional)</label>
+      <textarea id="invite-message" rows="3" maxlength="500" spellcheck="true"
+                placeholder="e.g. Sports day photos are up - accept by Friday and they will come through to your phone."></textarea>
+      <p class="field-hint" id="invite-message-count"></p>
+      <p class="field-hint">Invited as Member. Seat Admin is granted later from the table. We email each address a link naming the licence you picked and saying the Organisation is paying for it. Your message goes in above our own words, headed with your Organisation's name. It cannot contain a web address.</p>
       <div id="invite-outcome"></div>
       <div class="confirm-buttons">
         <button type="submit" class="btn quiet" value="cancel">Close</button>

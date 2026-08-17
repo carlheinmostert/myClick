@@ -1,0 +1,71 @@
+-- 0131_correct_addressee_retention_column_comments.sql
+--
+-- TWO COLUMN COMMENTS THAT WENT FALSE, and nothing else. No DDL, no data, no behaviour
+-- change: both columns already exist (0130 added them) and neither is touched here. The
+-- only thing this migration writes is prose.
+--
+-- ===========================================================================
+-- WHAT CHANGED UNDER THEM
+-- ===========================================================================
+-- On 2026-08-17 a founder decision reversed A30's accept-time forgetting. A REDEEMED
+-- organisation invitation now KEEPS the address it was sent to, and is forgotten by
+-- _sweep_dead_organisation_invitation_addresses thirty days after its EXPIRY, on the same
+-- clock that already forgets revoked and expired ones.
+--
+-- A30 had accept_organisation_invitation null addressee_email at redemption instead, on
+-- the argument that the bind has just written the same address onto the membership row
+-- with stronger provenance ('confirmed', proven to GoTrue) so the invitation's copy is
+-- redundant the instant it is redeemed. The argument was right about the ADDRESS and wrong
+-- about the COLUMN: `addressee_email is not null` is the ONLY thing separating an addressed
+-- invitation from an unaddressed cohort link, here and in every other reader, so clearing
+-- it turned every redeemed addressed invitation into a cohort link and skipped accept's
+-- addressee guard outright the next time somebody presented that link.
+--
+-- The functions and their own comments were corrected in b6057f17. THESE TWO WERE MISSED,
+-- because they live only here.
+--
+-- ===========================================================================
+-- WHY A MIGRATION IS NEEDED TO FIX A COMMENT
+-- ===========================================================================
+-- A FUNCTION's comment travels with its canonical file (ADR-0050) and is rewritten in
+-- place, which is why b6057f17 could correct the sweep and the accept in the same edit as
+-- their bodies. A COLUMN has no canonical file. `comment on column` is written in a
+-- migration and nowhere else, so the text sitting in the live catalogue is whatever the
+-- last migration to name that column said - and migrations are append-only. Editing 0130's
+-- prose in place would change nothing in any database that has already applied it. A new
+-- migration is the only instrument that reaches a comment already in a live catalogue.
+--
+-- AND THIS IS NOT COSMETIC. A column comment is the database's own description of itself:
+-- it is what psql \d+ prints, what a schema browser shows, and what the next person reads
+-- before touching the column. The defect b6057f17 closed was hidden by exactly this class
+-- of failure - accept's header asserted that addressee_email had NO UPDATE PATH ANYWHERE
+-- in the schema, which stopped being true the day the sweep landed, and leaving that claim
+-- standing is what let a second lane null the column from inside accept without anybody
+-- noticing the guard above had been disarmed. Two comments still describing a rule we
+-- reversed are the same failure, pre-loaded.
+--
+-- ===========================================================================
+-- IDEMPOTENT BY CONSTRUCTION
+-- ===========================================================================
+-- `comment on column` REPLACES the existing text rather than appending to it, so a re-run
+-- is a no-op, and a from-zero replay simply has 0130 set the stale text a moment before
+-- this file overwrites it. There is nothing else in the file to spoil that - no `alter`,
+-- no `create`, no `do` block, no cron, no data. Both columns are guaranteed present by the
+-- time this runs: 0130 adds them and sorts first.
+
+-- ---------------------------------------------------------------------------
+-- 1. THE STAMP. The old text named accept_organisation_invitation as a second writer,
+--    setting it "the moment it is redeemed". Accept does not write this column at all.
+-- ---------------------------------------------------------------------------
+comment on column public.organisation_invitation.addressee_email_forgotten_at is
+    'A30 - when this invitation''s addressee_email was let go, and _sweep_dead_organisation_invitation_addresses is the only thing that ever sets it. The sweep stamps it thirty days after the invitation DIED, meaning revoked, expired or REDEEMED, a redeemed row clocking from its EXPIRY because that is the date every row carries (founder decision 2026-08-17, reversing A30, which had accept_organisation_invitation stamp this the moment the invitation was redeemed). ACCEPT DOES NOT WRITE THIS COLUMN AT ALL: a redeemed invitation KEEPS its address until the sweep comes for it, because addressee_email being present is the only mark that says a row is ADDRESSED, and accept''s addressee guard is armed off exactly that test every time the link is presented again. IT IS WHAT STOPS THE SWEEP BEING SILENT: list_organisation_member_rows selects invitation rows on addressee_email being present, so a bare null would make a swept row VANISH from the Members table with nothing said. This column distinguishes "never had an address" (a cohort link - correctly absent) from "had one and we let it go" (still listed, address_status = ''address_forgotten''). NULL on a row that still has an address, and on one that never had one.';
+
+-- ---------------------------------------------------------------------------
+-- 2. THE ADDRESS. The old text ended "redemption nulls it at accept time, and
+--    _sweep_dead_organisation_invitation_addresses nulls it thirty days after a revoked or
+--    expired invitation died" - both halves now wrong, and the second one wrong by
+--    omission: redemption is a third way to be dead, not an exemption from the window.
+--    Everything ahead of the retention sentence is unchanged and still true.
+-- ---------------------------------------------------------------------------
+comment on column public.organisation_invitation.addressee_email is
+    'Register decision 3 (2026-08-06) - the address this invitation was sent to, normalised to the same form as organisation_membership.contact_email. NULL means either the unaddressed COHORT LINK (still a bearer credential, still supported for the forwarding case) or an address that has been SWEPT - read addressee_email_forgotten_at to tell those two apart. When it is set the invitation stops being a bearer token: accept_organisation_invitation refuses it unless the caller''s own GoTrue-confirmed address matches, so forwarding the link achieves nothing. The refusal never echoes this value back - echoing it would tell any link-holder which address was invited, which is the forwarding resistance this column buys. RETENTION IS NO LONGER UNBOUNDED (A30, 2026-08-15, paying ADR-0058 §4/§5), AND ONE WRITER PAYS IT ON ONE CLOCK: the value is written at insert by invite_organisation_members_by_email, and its only OTHER writer in the whole schema is _sweep_dead_organisation_invitation_addresses, which nulls it thirty days after the invitation DIED - revoked, expired or REDEEMED, a redeemed row clocking from its expiry - and stamps addressee_email_forgotten_at to record that it did. A REDEEMED INVITATION KEEPS ITS ADDRESS UNTIL THEN (founder decision 2026-08-17, reversing A30, which nulled it at accept time): this column being non-null is the only mark that says a row is addressed, so clearing it at redemption turned a spent addressed invitation into a cohort link and skipped accept''s addressee guard entirely the next time somebody tapped that link. Redeeming writes used_count and nothing else.';

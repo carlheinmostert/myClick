@@ -120,7 +120,7 @@
 #     --expect-fail for a mutation proof nobody finished. Signals now exit 128+signo.
 #   - A template answers for its CONTENT, not just its existence. `up` and `rebuild` stamp it
 #     with a fingerprint of the chain that built it — the ordered migration files and their
-#     contents, the three deviations, and the canonical apply-order — and `run` recomputes that
+#     contents, the four deviations, and the canonical apply-order — and `run` recomputes that
 #     fingerprint from the working tree and refuses a mismatch, naming `rebuild`. That fails
 #     loud whenever the MIGRATIONS or the canonical file SET differ: a template predating a
 #     migration edit, or built by a branch whose chain differs. Canonical function BODIES are
@@ -270,12 +270,19 @@ RIG_STAMP="${RIG_STAMP_PREFIX}${REPO}"
 RIG_SQ="'"
 RIG_STAMP_SQL="${RIG_STAMP//$RIG_SQ/$RIG_SQ$RIG_SQ}"
 
-# The three deviations from a bare `supabase start` that CI applies around the chain (see
+# The four deviations from a bare `supabase start` that CI applies around the chain (see
 # supabase-sql-tests.yml for why each exists). Named ONCE so that apply_chain, cmd_up and the
 # chain fingerprint can never drift apart: what is applied is exactly what is fingerprinted.
+#
+# A, B and C go BEFORE the chain. D goes AFTER the canonical apply, and that is not a style
+# choice. Unlike C's orphan, private.dispatch_organisation_invitation_emails_from_cron() is
+# defined by supabase/schema/functions/ — no migration creates it — so a stub written earlier is
+# overwritten by the canonical body and the deviation silently does nothing. apply_chain owns
+# that order; keep the two together.
 RIG_DEV_A='create schema if not exists private;'
 RIG_DEV_B='grant supabase_auth_admin to postgres;'
 RIG_DEV_C='create or replace function private.dispatch_stream_notifications_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
+RIG_DEV_D='create or replace function private.dispatch_organisation_invitation_emails_from_cron() returns bigint language sql as $stub$ select 0::bigint $stub$;'
 
 say() { printf '%s\n' "$*"; }
 
@@ -514,7 +521,7 @@ read_stack_stamp() {
 
 # --- template freshness --------------------------------------------------------------------
 # What the template CONTAINS is decided by exactly three inputs: the migration chain (files and
-# their contents, in order), the three deviations, and the canonical apply-order. A template is
+# their contents, in order), the four deviations, and the canonical apply-order. A template is
 # only trustworthy for the tree it was built from, so `up` and `rebuild` stamp it with a digest
 # of those inputs — the same comment mechanism as the ownership stamps — and cmd_run recomputes
 # the digest from the working tree and REFUSES on a mismatch, naming `rebuild`. Canonical file
@@ -531,6 +538,7 @@ chain_fingerprint() {
     printf 'deviation-a:%s\n' "$RIG_DEV_A"
     printf 'deviation-b:%s\n' "$RIG_DEV_B"
     printf 'deviation-c:%s\n' "$RIG_DEV_C"
+    printf 'deviation-d:%s\n' "$RIG_DEV_D"
     local m
     for m in $(ls -1 supabase/migrations/*.sql 2>/dev/null | sort); do
       printf 'migration:%s:%s\n' "$(basename "$m")" "$(cksum < "$m" | tr -d ' ')"
@@ -969,8 +977,9 @@ park_migrations() {
 unpark_migrations() { if compgen -G "$PARK/*.sql" > /dev/null; then mv "$PARK"/*.sql supabase/migrations/; fi; }
 
 apply_chain() {
-  # Deviations A and C, then the chain, then the ADR-0050 canonical set — the same three things
-  # in the same order as supabase-sql-tests.yml, for the same reasons (see that file's header).
+  # Deviations A and C, then the chain, then the ADR-0050 canonical set, then deviation D — the
+  # same four things in the same order as supabase-sql-tests.yml, for the same reasons (see that
+  # file's header). D is last because the canonical apply would otherwise overwrite its stub.
   q "$DB_URL" "$RIG_DEV_A"
   q "$DB_URL" "$RIG_DEV_C"
   local ts count f n
@@ -1013,6 +1022,12 @@ apply_chain() {
   done < <(python3 scripts/sql_functions.py apply-order)
   if [ "$n" -eq 0 ]; then say "apply-order returned zero files. Refusing to build a template."; exit 1; fi
   mark "$n canonical function files" "$ts"
+  # Deviation D, and it has to be HERE — after the canonical loop above, which is the ONLY thing
+  # that defines private.dispatch_organisation_invitation_emails_from_cron() and would replace an
+  # earlier stub with the fail-loud body. That body raises without APP_NOTIFICATION_DISPATCH_SECRET
+  # in Vault, and since #1168 every mint of an invitation kicks it, so nine test files that are
+  # not about invitation email at all die on it.
+  q "$DB_URL" "$RIG_DEV_D"
 }
 
 # --- commands ----------------------------------------------------------------------------

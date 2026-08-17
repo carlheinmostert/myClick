@@ -115,8 +115,34 @@ implemented:
       - ios/MyClick/Settings/SignInGateContent.swift
       - ios/MyClick/Brand/MyClickWordmark.swift
       tests: []
+  - id: sign-in-gate-names-a-held-organisation-invitation
+    statement: >-
+      If you signed out on purpose to come back on the address an Organisation invitation was sent to, the
+      sign-in screen says so instead of meeting you with a bare prompt. It names the Organisation you are
+      part-way through joining and tells you the invitation is held until you are done, so giving up a
+      session does not read as having lost it. It never prints the address the invitation was sent to. This
+      is an unauthenticated screen on a phone that has just been signed out, which is exactly where a
+      forwarded link ends up — the real recipient already knows which address it went to, so showing it here
+      could only tell the wrong person something new. When the Organisation's name is not known, the screen
+      says the same thing without it rather than leaving a gap.
+    load_bearing: true
+    roles:
+    - new
+    - member
+    screens:
+    - settings
+    - join
+    evidence:
+      code:
+      - ios/MyClick/Settings/SignInGateContent.swift
+      - ios/MyClick/Settings/SignInView.swift
+      - ios/MyClick/Clicks/PendingOrganisationInviteStore.swift
+      tests:
+      - ios/MyClickTests/Clicks/OrganisationInviteHandoverTests.swift
   honest_limits:
   - Some support information is technical and does not change product behavior.
+  - The sign-in screen shows one held invitation at a time. If a Click invitation and an Organisation
+    invitation are somehow both waiting, the Click one is the one you see.
   - myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is
     currently using, so the Click half will change colour when the real one is picked.
   - Your own account name is one free-text field. It is not split into a first name and a surname, because

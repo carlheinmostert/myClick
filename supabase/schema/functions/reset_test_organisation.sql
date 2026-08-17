@@ -13,7 +13,9 @@
 --
 -- BASELINE after a successful reset:
 --   - founding admin membership remains (created_by, active admin)
---   - every other membership is removed (remove_organisation_member)
+--   - every other membership row is DELETED (remove_organisation_member, A29 --
+--     it no longer stamps a 'removed' flag, so the roster really is empty rather
+--     than full of tombstones the next case would have to read past)
 --   - every live invitation is revoked (revoke_organisation_invitation)
 --   - every organisation seat is unassigned and any held_for pointer cleared
 --     (revoke_licence for assigned seats so sponsorship is released; then a gated
@@ -83,13 +85,20 @@ begin
     end loop;
 
     -- (2) Remove every member EXCEPT the founder. remove_organisation_member
-    --     returns their seats and releases sponsorship.
+    --     returns their seats, releases sponsorship, cancels any live invitation to
+    --     their recorded address, and DELETES the row (A29).
+    --
+    --     NOT filtered on state = 'active' any more. remove_organisation_member
+    --     raises when there is no row, and it deletes whatever row it finds -- so a
+    --     vestigial 'removed' row left over from before A29 would survive an
+    --     active-only sweep and the baseline this function promises would be false.
+    --     Enumerating every non-founder row and deleting it is the honest reading of
+    --     "every other membership is deleted".
     for r_member in
         select m.account_id
           from public.organisation_membership m
          where m.organisation_id = p_organisation_id
            and m.account_id is distinct from v_founder
-           and m.state = 'active'
     loop
         perform public.remove_organisation_member(p_organisation_id, r_member.account_id);
     end loop;
@@ -128,7 +137,7 @@ end;
 $$;
 
 comment on function public.reset_test_organisation(uuid) is
-    'A19 portal E2E — tear a single flagged test Organisation back to baseline (founder admin only; invitations revoked; other members removed; seats unassigned; open basket withdrawn). RAISES for any Organisation where organisation.is_test_rig is not TRUE. SECURITY DEFINER; acts AS created_by via a transaction-local request.jwt.claim.sub; idempotent; service_role EXECUTE only.';
+    'A19 portal E2E — tear a single flagged test Organisation back to baseline (founder admin only; invitations revoked; every other membership row DELETED per A29; seats unassigned; open basket withdrawn). RAISES for any Organisation where organisation.is_test_rig is not TRUE. SECURITY DEFINER; acts AS created_by via a transaction-local request.jwt.claim.sub; idempotent; service_role EXECUTE only.';
 
 revoke execute on function public.reset_test_organisation(uuid) from public, anon, authenticated;
 grant  execute on function public.reset_test_organisation(uuid) to service_role;

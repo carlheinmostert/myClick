@@ -15,13 +15,14 @@ import {
   recordedAddress,
   contactNote,
   memberStatusLabel,
+  memberStatusDetail,
   extraLicenceNote,
   invitationLink,
   productLabel,
   roleLabel,
   auditActionLabel,
 } from "../../web/console/views.js";
-import { MEMBER, PHOTOGRAPHER, INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
+import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
 test("escapeHtml neutralises the five dangerous characters", () => {
   assert.equal(escapeHtml(`<script>&"'`), "&lt;script&gt;&amp;&quot;&#39;");
@@ -169,6 +170,46 @@ test("an unrecognised address status renders verbatim rather than blank", () => 
   assert.equal(contactNote({ address_status: "some_future_state" }), "some_future_state");
 });
 
+// ---------------------------------------------------------------------------
+// A30 — THE ROW WHOSE ADDRESS THE RETENTION SWEEP LET GO
+// ---------------------------------------------------------------------------
+
+test("a swept invitation still appears, and says what happened to its address", () => {
+  // THE WHOLE POINT OF address_status ON AN INVITATION ROW. The sweep nulls
+  // addressee_email thirty days after the invitation died. Rendering `row.address`
+  // straight would print an empty cell -- and list_organisation_member_rows selecting
+  // on the address alone would have removed the row entirely, silently, from the table
+  // an administrator reads to answer "did we ever invite this person".
+  const html = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(html.includes("Address removed"), "the swept row renders no address and no reason");
+  assert.ok(
+    html.includes("30 days after this invitation ended"),
+    "the row never says WHY the address is gone",
+  );
+  // And the row is still a cancelled invitation, which is a separate fact from its
+  // address being gone.
+  assert.ok(html.includes("Cancelled"));
+});
+
+test("a swept invitation does NOT claim it never had an address", () => {
+  // "No address on the invitation" already exists on this table for a cohort link,
+  // which genuinely never named anybody. A swept row is the opposite: it named
+  // somebody and we let the name go on purpose. One sentence for both would tell an
+  // administrator their addressed invitation was never addressed.
+  const swept = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(!swept.includes("No address on the invitation"));
+
+  // The other half of the pair, so this test cannot pass by the sentence having been
+  // deleted outright: a row that really never had an address still says so.
+  const cohort = renderMemberRows(
+    [{ ...INVITATION, address: null, address_status: "addressed" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(cohort.includes("No address on the invitation"));
+  assert.ok(!cohort.includes("Address removed"));
+});
+
 test("your own row still reads You, and carries your recorded address so drift is visible", () => {
   // The session bar shows the LIVE address; this shows the SNAPSHOT. When they
   // disagree, this row is the only place anybody can discover it.
@@ -232,40 +273,82 @@ test("a role arriving as markup is escaped, not rendered", () => {
 // ---------------------------------------------------------------------------
 
 test("the joining ladder renders as words, not as database values", () => {
-  assert.equal(
-    memberStatusLabel({ member_status: "awaiting_email_verification" }),
-    "Awaiting email verification",
-  );
-  assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Invitation expired");
+  assert.equal(memberStatusLabel({ member_status: "awaiting_email_verification" }), "Invited");
+  assert.equal(memberStatusLabel({ member_status: "invitation_expired" }), "Expired");
   assert.equal(memberStatusLabel({ member_status: "invitation_cancelled" }), "Cancelled");
   assert.equal(memberStatusLabel({ member_status: "active" }), "Active");
   assert.equal(
     memberStatusLabel({ member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }),
-    "Removed 2026-08-09",
+    "Removed",
   );
 });
 
-test("an unrecognised standing renders verbatim, so a server-side addition looks odd not invisible", () => {
+// A32 — THE VOCABULARY IS SHORT ON PURPOSE, AND THE DATE DID NOT VANISH.
+//
+// "Awaiting email verification" is 27 characters under white-space: nowrap and cost
+// this column about 185px of a budget that had none to spare -- more than the
+// address column beside it. Every word below is one an administrator scans; the
+// detail behind it is one press away, and the widths test in this file is what stops
+// the words creeping back.
+test("no status word is long enough to cost the table a column", () => {
+  for (const status of [
+    "active",
+    "awaiting_email_verification",
+    "invitation_expired",
+    "invitation_cancelled",
+    "removed",
+  ]) {
+    const word = memberStatusLabel({ member_status: status });
+    assert.ok(
+      word.length <= 9,
+      `"${word}" is ${word.length} characters; the Status column is scanned, not read`,
+    );
+  }
+});
+
+test("the date behind Removed is kept, in the detail rather than in the word", () => {
+  assert.equal(
+    memberStatusDetail({ member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }),
+    "Removed 2026-08-09.",
+  );
+  assert.equal(memberStatusDetail({ member_status: "active" }), null);
+  const html = renderMemberRows(
+    [{ ...MEMBER, member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(html.includes("Removed 2026-08-09"), "the removal date is nowhere on the row");
+});
+
+test("an unrecognised status renders verbatim, so a server-side addition looks odd not invisible", () => {
   assert.equal(memberStatusLabel({ member_status: "some_future_state" }), "some_future_state");
 });
 
-test("a MISSING standing says so rather than leaving the cell blank", () => {
-  assert.equal(memberStatusLabel({ member_status: null }), "No standing recorded");
-  assert.equal(memberStatusLabel({}), "No standing recorded");
+test("a MISSING status says so rather than leaving the cell blank", () => {
+  assert.equal(memberStatusLabel({ member_status: null }), "No status recorded");
+  assert.equal(memberStatusLabel({}), "No status recorded");
 });
 
-test("a REMOVED member is shown, not hidden, because reinstatement is only reachable from here", () => {
+test("there is NO Reinstate control anywhere (A29)", () => {
+  // Removal DELETES the membership row, so a removed person is not on this list at
+  // all and there is nothing to reinstate. The server-side function is a retired
+  // always-raise stub, so a button still wired to it would be a control whose only
+  // outcome is a raise. Asserted against a row the list can no longer produce,
+  // because that is the row the deleted branch used to render.
   const html = renderMemberRows(
     [{ ...MEMBER, member_status: "removed", removed_at: "2026-07-20T00:00:00Z" }],
     null,
     { canAdmin: true, dash: DASH },
   );
-  assert.ok(html.includes("Removed 2026-07-20"));
-  assert.ok(html.includes(`data-act="reinstate"`));
-  assert.ok(!html.includes(`data-act="remove"`), "a removed member cannot be removed again");
+  assert.ok(!html.includes(`data-act="reinstate"`));
+  assert.ok(!/Reinstate/.test(html));
 });
 
-test("a REMOVED member still reads as their address, so an admin can tell who left", () => {
+test("a residual REMOVED row still reads as their address rather than a bare id", () => {
+  // list_organisation_member_rows cannot produce this row any more (A29 deletes the
+  // membership), but the renderer must not fall apart if one ever arrives: an admin
+  // looking at residue needs to know WHO it is, and a UUID beside "No address on
+  // record" would be a lie about a row that has one.
   const html = renderMemberRows(
     [{ ...MEMBER, member_status: "removed", removed_at: "2026-08-09T00:00:00Z" }],
     null,
@@ -273,6 +356,14 @@ test("a REMOVED member still reads as their address, so an admin can tell who le
   );
   assert.ok(html.includes("parent@greenfield.test"));
   assert.ok(!html.includes("No address on record"));
+});
+
+test("the reinstated AUDIT LABEL survives the retirement, because historic rows still carry it", () => {
+  // auditActionLabel falls through to the raw action string for anything it does not
+  // know, so deleting this entry would turn every historic row into
+  // "organisation.member_reinstated" on screen. An act nobody can perform any more
+  // is not an act that never happened.
+  assert.equal(auditActionLabel("organisation.member_reinstated"), "Reinstated a member");
 });
 
 test("nothing destructive is offered on your own row", () => {
@@ -285,6 +376,48 @@ test("nothing destructive is offered on your own row", () => {
   });
   assert.ok(!html.includes(`data-act="remove"`));
   assert.ok(!html.includes(`data-act="role"`));
+});
+
+test("the Change column is glyphs, and every data-act value is unchanged", () => {
+  // The delegation in main.js reads data-act and never the label, so turning the
+  // labels into marks must not have moved any wiring. The words are still SAID: the
+  // aria-label carries them for assistive technology and the hint carries them for
+  // anybody who does not recognise a mark.
+  const rows = renderMemberRows([{ ...MEMBER, account_id: "a1", role: "member" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.match(rows, /<button type="button" class="iconbtn" data-act="role"/);
+  assert.match(rows, /<button type="button" class="iconbtn" data-act="remove"/);
+  assert.match(rows, /aria-label="Make a Seat Admin"/);
+  assert.match(rows, /aria-label="Remove from the Organisation"/);
+  assert.match(rows, /<span class="tip-line">Make a Seat Admin<\/span>/);
+
+  const invitation = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(invitation, /class="iconbtn" data-act="resend-invitation" data-invitation="inv-1"/);
+  assert.match(invitation, /class="iconbtn" data-act="cancel-invitation" data-token="inv-1"/);
+  assert.match(invitation, /aria-label="Re-send invite"/);
+  assert.match(invitation, /aria-label="Cancel the invitation"/);
+});
+
+test("the role glyph INVERTS with the meaning, because it is one control on one axis", () => {
+  // Two unrelated marks would make one row's button look like a different control
+  // from the next row's, which is exactly what an admin scanning a column must not
+  // have to re-read. So the person stays put and only the arrow flips.
+  const promote = renderMemberRows([{ ...MEMBER, role: "member" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  const demote = renderMemberRows([{ ...MEMBER, role: "admin" }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  const arrow = (html) => /<path d="M13 (12\.5l3-3 3 3|14\.5l3 3 3-3)"\/>/.exec(html)?.[1];
+  assert.equal(arrow(promote), "12.5l3-3 3 3", "promote does not point up");
+  assert.equal(arrow(demote), "14.5l3 3 3-3", "demote does not point down");
+  // One mark, one difference: the person is drawn identically on both.
+  assert.ok(promote.includes(`<circle cx="8" cy="6.5" r="3.2"/>`));
+  assert.ok(demote.includes(`<circle cx="8" cy="6.5" r="3.2"/>`));
 });
 
 test("the role control offers the OPPOSITE role, so pressing it always changes something", () => {
@@ -342,9 +475,46 @@ test("an invitation row is not accused of having no device -- has_identity_key i
 
 test("an invitation row shows when it was sent, when it runs out, and its link", () => {
   const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
-  assert.ok(html.includes("Awaiting email verification"));
+  assert.match(html, /<td class="status">Invited<\/td>|<td class="status">Invited</);
   assert.ok(html.includes("Invited 2026-08-09, the invitation runs out 2026-08-23"));
   assert.ok(html.includes("https://myclick.camera/org-invite?invite=inv-1"));
+});
+
+// A30 — THE LINK IS A COPY BUTTON, AND IT IS STILL THERE.
+//
+// It used to be a <code> block with user-select: all, which wrapped to four or six
+// monospace lines and was by a distance the largest single cause of row height. The
+// answer is the button that block was a workaround for -- not dropping the link:
+// deliverability to some mail hosts is exactly what two recent commits were
+// fighting, and this is the out-of-band recovery path when a mail bounces.
+test("A LIVE INVITATION CARRIES A COPY BUTTON, with the whole URL in its hint", () => {
+  const html = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(html, /data-act="copy-invite" data-invitation="inv-1"/);
+  assert.match(html, /data-link="https:\/\/myclick\.camera\/org-invite\?invite=inv-1"/);
+  assert.match(html, /aria-label="Copy the invitation link"/);
+  // The URL is readable without being copied, for anybody who wants to check it.
+  assert.match(html, /<span class="tip-line link">https:\/\/myclick\.camera\/org-invite\?invite=inv-1<\/span>/);
+  // And the block that cost the height is gone from this table.
+  assert.ok(!html.includes("joinlink"), "the wrapping monospace link block is back on the row");
+});
+
+test("a DEAD invitation offers no copy button, because the link opens nothing", () => {
+  for (const status of ["invitation_expired", "invitation_cancelled"]) {
+    const html = renderMemberRows([{ ...INVITATION, member_status: status }], null, {
+      canAdmin: true,
+      dash: DASH,
+    });
+    assert.ok(!html.includes(`data-act="copy-invite"`), `${status} still offered its link`);
+  }
+});
+
+test("a hostile invitation id cannot break out of the copy button's link", () => {
+  const html = renderMemberRows([{ ...INVITATION, invitation_id: HOSTILE }], null, {
+    canAdmin: true,
+    dash: DASH,
+  });
+  assert.ok(!html.includes(`onclick="alert(1)"`));
+  assert.ok(html.includes("&quot;"));
 });
 
 // ---------------------------------------------------------------------------
@@ -460,9 +630,11 @@ test("an ORDINARY invitation to somebody who is not a member says nothing about 
 });
 
 test("a REMOVED member's address does not strand a fresh invitation", () => {
-  // Removal frees the seat and the row stays on the table for reinstatement. An
-  // invitation to that address is not holding a seat hostage on their behalf, so
-  // the note would be false.
+  // Removal frees the seat, and since A29 it deletes the row as well -- so this pair
+  // cannot arise from the server any more. The guard stays because the note is
+  // keyed on member_status === "active": an invitation to a departed person's
+  // address is not holding a seat hostage on their behalf, so the note would be
+  // false, and residue must not make it fire.
   const html = renderMemberRows(
     [{ ...STRANDED_MEMBER, member_status: "removed" }, STRANDED_INVITATION],
     null,
@@ -513,9 +685,11 @@ test("a row with no address at all never matches another row with no address", (
   assert.ok(!/already a member here/.test(html));
 });
 
-test("a LIVE invitation can be cancelled; a dead one offers nothing to press", () => {
+test("a LIVE invitation can be re-sent or cancelled; a dead one offers nothing to press", () => {
   const live = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(live.includes(`data-act="resend-invitation" data-invitation="inv-1"`));
   assert.ok(live.includes(`data-act="cancel-invitation" data-token="inv-1"`));
+  assert.ok(live.includes(">Re-send invite<"));
 
   for (const status of ["invitation_expired", "invitation_cancelled"]) {
     const dead = renderMemberRows([{ ...INVITATION, member_status: status }], null, {
@@ -526,8 +700,15 @@ test("a LIVE invitation can be cancelled; a dead one offers nothing to press", (
       !dead.includes(`data-act="cancel-invitation"`),
       `a ${status} invitation still offered a cancel control`,
     );
+    assert.ok(
+      !dead.includes(`data-act="resend-invitation"`),
+      `a ${status} invitation still offered a re-send control`,
+    );
     assert.ok(dead.includes("Nothing to do"));
   }
+
+  const active = renderMemberRows([MEMBER], null, { canAdmin: true, dash: DASH });
+  assert.ok(!active.includes(`data-act="resend-invitation"`));
 });
 
 test("the invitation link is the org-invite URL carrying the invitation id", () => {
@@ -706,22 +887,65 @@ test("the comment stripper actually strips, so these guards are measuring the pa
   // pass for the wrong reason.
   assert.ok(readFileSync(consoleDir("views.js"), "utf8").includes("// Pure rendering."));
   assert.ok(!views.includes("// Pure rendering."));
-  assert.ok(views.includes("Request these changes"), "the stripper ate the code as well");
+  assert.ok(views.includes("Update licences"), "the stripper ate the code as well");
 });
 
-test("nothing on this console offers to buy, pay for or purchase anything", () => {
-  // There is no payment rail for an Organisation and no invoice behind any button.
-  // The commit control records a REQUEST, and a word that implies otherwise would
-  // be the console lying about what the press does.
+test("nothing on this console reads as a card checkout, because it is not one", () => {
+  // THIS GUARD USED TO SAY SOMETHING ELSE, and the change is the change. It read
+  // "nothing offers to buy, pay for or purchase anything", because the commit control
+  // recorded a REQUEST over a function that minted nothing, and a word implying
+  // otherwise would have been the console lying about what the press does.
+  //
+  // The control now places an ORDER: the seats go live, and an invoice follows on
+  // terms. So the rule is no longer "never imply a purchase" -- it is "never imply the
+  // WRONG KIND of purchase". Buy, Purchase and Checkout all describe a card at a till:
+  // money first, goods after, and a receipt in between. What actually happens here is
+  // the opposite and is what schools recognise -- seats first, invoice after, payable
+  // in thirty days through a finance office. A button reading Checkout would send an
+  // administrator looking for a card field that does not exist, and would misdescribe
+  // the one thing about this page that is commercially unusual.
   for (const [name, source] of [["index.html", html], ["views.js", views]]) {
     for (const word of [/\bbuy\b/i, /\bpurchase/i, /\bcheckout\b/i, /\bpay now\b/i]) {
-      assert.ok(!word.test(source), `${name} uses ${word} on a surface that charges nobody`);
+      assert.ok(!word.test(source), `${name} uses ${word} on a surface that is invoiced, not charged`);
     }
   }
 });
 
-test("the commit control is labelled as a request", () => {
-  assert.ok(views.includes("Request these changes"));
+test("the commit control is labelled as an order, and the terms are beside it", () => {
+  // "Request these changes" is gone with the framing it described. The words the
+  // button may now use are only true because place_organisation_seat_order
+  // provisions -- the copy change and the provisioning change shipped together,
+  // because either alone would be a lie.
+  assert.ok(views.includes("Update licences"));
+  assert.ok(!views.includes("Request these changes"), "the rejected framing is still on the page");
+  assert.ok(views.includes("Seats go live at once."));
+  assert.ok(views.includes("We invoice afterwards, payable in 30 days."));
+  assert.ok(
+    !views.includes("Nothing is charged until we settle with you"),
+    "the page still says nothing is charged, over a control that now provisions",
+  );
+});
+
+test("THE MONEY IS RENDERED AND NEVER COMPUTED", () => {
+  // Every rand on the Licences page arrives from get_organisation_billing,
+  // quote_organisation_seat_order or list_organisation_flow_topups, already rounded by
+  // a server that rounds in a CHAIN. A renderer that multiplied a seat count by a unit
+  // price would get each line individually right and the total out by a cent at some
+  // discounts -- and the page would then quote one figure while the order recorded
+  // another, on the one screen in the product built for somebody spending money.
+  //
+  // The guard is deliberately about the SHAPE rather than about any one expression:
+  // no price literal may appear in this file at all, in any form.
+  for (const literal of [/\b99\.00\b/, /\b49\.00\b/, /\b0\.50\b/, /\bvat_rate\b/i]) {
+    assert.ok(!literal.test(views), `views.js carries a price literal (${literal})`);
+  }
+  // And nothing multiplies a seat count by anything. The one arithmetic operator this
+  // file is allowed near money is the percentage width of the Flow bar, which is a
+  // drawing rather than a figure.
+  assert.ok(
+    !/_unit_ex_vat\s*\*/.test(views),
+    "views.js multiplies a unit price, which is the server's job",
+  );
 });
 
 test("no rule anywhere carries a dashed or dotted underline", () => {

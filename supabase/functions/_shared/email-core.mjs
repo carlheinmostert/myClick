@@ -9,7 +9,10 @@
 // practice, untested.
 
 // The one place the sender's identity is written down.
-export const NOTICE_FROM_ADDRESS = "support@myclick.camera";
+// Display name + mailbox on the verified sending domain (DKIM/SPF: myclick.camera).
+// Bare addresses look more like automated blast traffic to iCloud / Gmail.
+export const NOTICE_FROM_MAILBOX = "support@myclick.camera";
+export const NOTICE_FROM_ADDRESS = `myClick <${NOTICE_FROM_MAILBOX}>`;
 
 // Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
 // a test run can point at a local fake and never mail real parents. The override
@@ -56,7 +59,7 @@ export function buildSponsorshipWithdrawnEmail(organisationName) {
       "If this looks wrong, just reply. This address reaches a person.",
       "",
       "myClick",
-      "support@myclick.camera",
+      NOTICE_FROM_MAILBOX,
       "",
     ].join("\n"),
   };
@@ -83,6 +86,90 @@ export function buildAccountNoticeEmail(delivery) {
 // ---------------------------------------------------------------------------
 export const ORGANISATION_INVITE_PATH = "/org-invite";
 
+// ---------------------------------------------------------------------------
+// A28 — WHY THE LICENCE COPY STOPPED HEDGING. History, kept short because the rules
+// it established are restated below where they now live.
+//
+// The sentence used to read "Your licence, if they held one for you, becomes active
+// when you accept." That was not caution, it was a defect wearing caution's clothes:
+// invite_organisation_members_by_email took no product, so the seat could only be
+// reserved from the Members row AFTER the mail had been queued, and the email was
+// licence-less BY CONSTRUCTION every single time. A28 moved the reservation into the
+// mint and claim_organisation_invitation_emails now returns the product, so there is an
+// answer and the reader gets it. A30 then moved that answer out of its own paragraph
+// and into the first sentence — see the block below.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// A30 (founder decision 2026-08-15) — THE LICENCE MOVES INTO THE LEDE, AND THE MAIL
+// BECOMES THREE STEPS.
+//
+// A28 put the licence in a paragraph of its own, below the greeting and above the link.
+// A30 makes it the FIRST SENTENCE, joined to the invitation itself, because those are
+// one fact and not two: this Organisation wants you, and they have already paid for you
+// to be here. Splitting them made the reader do the joining.
+//
+// EVERY A28 DECISION SURVIVES THE MOVE, and they are restated here rather than left in
+// the paragraph above because that paragraph now describes a shape that no longer
+// exists:
+//   * NAME THE PRODUCT, NEVER THE PRICE. The reader is not paying. A rand figure in a
+//     sentence whose whole job is to remove the worry "am I being signed up for
+//     something" is what would put the worry back.
+//   * SAY WHAT THE LICENCE DOES, in one clause, because "a Streaming licence" means
+//     nothing to somebody who has never heard of myClick.
+//   * NO LICENCE IS A REAL STATE AND SAYS SO OUT LOUD. An administrator can set an
+//     invited row's licence to None. What is NOT reachable is a mail promising a licence
+//     nobody reserved: those are held UNSENT at email_state = 'awaiting_seat'.
+//   * AN UNKNOWN PRODUCT THROWS. No silent fallback to whichever branch was written
+//     last.
+//
+// THE SENTENCE IS BUILT ONCE AND HANDED TO BOTH HALVES. Two copies of a paragraph this
+// careful is two paragraphs that drift, and the HTML twin is the one nobody reads while
+// editing.
+// ---------------------------------------------------------------------------
+export function organisationInviteLicenceSentence(organisationName, heldProduct) {
+  const org = requireOrganisationName(organisationName);
+  if (heldProduct === null || heldProduct === undefined || heldProduct === "") {
+    // THE NO-LICENCE LEDE. Written for the case A28 named and the mock never drew.
+    // It has three jobs and does them in this order: say who invited you, say plainly
+    // that no licence came with it, and make sure the reader does not conclude they
+    // were sent nothing. The last clause is the honest limit — we genuinely do not know
+    // whether their Organisation meant to include one, so it points at the person who
+    // does rather than guessing on their behalf.
+    return `${org} has invited you to join them on myClick. No licence comes with this invitation - nothing is billed to you either way, and you can still join them. If you were expecting one, ask whoever runs your Organisation.`;
+  }
+  const does = {
+    photographer: "That lets you take and send photos for them, and receive photos too.",
+    streaming: "That lets you receive the photos they send.",
+  }[heldProduct];
+  if (!does) {
+    throw new Error(`email: unsupported organisation licence product ${heldProduct}`);
+  }
+  const label = heldProduct === "photographer" ? "Photographer" : "Streaming";
+  return `${org} has invited you to join them on myClick, and they are covering a ${label} licence for you. ${does} They are paying for it, so nothing is billed to you.`;
+}
+
+// The last line of step 3. It is the licence sentence's other half: the lede says a
+// licence is being shared with you, and this says WHEN it starts, at the exact moment
+// the reader is about to press the link.
+//
+// THE NO-LICENCE VARIANT DOES NOT PROMISE ONE, and does not leave the reader wondering
+// whether accepting was worth it either. Accepting really does do something — it puts
+// them in the Organisation — and a licence added afterwards really does start working on
+// its own, because set_organisation_member_licence assigns the seat server-side and
+// nothing is asked of them a second time. Both halves of that are true, so both are said.
+export function organisationInviteAcceptLine(organisationName, heldProduct) {
+  const org = requireOrganisationName(organisationName);
+  if (heldProduct === null || heldProduct === undefined || heldProduct === "") {
+    return `Accepting puts you in ${org}. If they add a licence for you later it starts working on its own - you will not have to do any of this again.`;
+  }
+  const label = { photographer: "Photographer", streaming: "Streaming" }[heldProduct];
+  if (!label) {
+    throw new Error(`email: unsupported organisation licence product ${heldProduct}`);
+  }
+  return `Your ${label} licence starts working the moment you accept.`;
+}
+
 export function organisationInviteUrl(invitationId, baseOrigin = "https://myclick.camera") {
   if (!invitationId || typeof invitationId !== "string") {
     throw new Error("email: organisation invitation requires an invitation id");
@@ -93,29 +180,243 @@ export function organisationInviteUrl(invitationId, baseOrigin = "https://myclic
   return `${origin}${ORGANISATION_INVITE_PATH}?invite=${encodeURIComponent(invitationId)}`;
 }
 
-export function buildOrganisationInvitationEmail(organisationName, invitationId, baseOrigin) {
+// ---------------------------------------------------------------------------
+// A30 — THE MAIL IS THREE STEPS, AND STEP 2 IS WHY.
+//
+// THE DEFECT IT PAYS OFF, which happened to the founder on 2026-08-15 with a real
+// invitation in a real inbox: he tapped the link while signed in as a DIFFERENT
+// account, and the app reported success. An addressed invitation is not a bearer token
+// — accept_organisation_invitation refuses any caller whose own confirmed address does
+// not match — and the mail NEVER SAID WHICH ADDRESS IT WORKED FROM. Naming it costs
+// nothing, because the mail is already sitting in that exact inbox. That is the whole
+// of step 2 and it is the reason this change exists.
+//
+// THE PROSE BECAME A LIST because there are genuinely three acts, they must happen in
+// order, and two of them are things the reader does somewhere other than in this email.
+// A paragraph asking somebody to install an app, sign in as a particular person and then
+// come back to a link is a paragraph they will get half-right.
+//
+// STEP 1 PROMISES NO LINK IT CANNOT KEEP. There is no App Store listing and a public
+// TestFlight link was declined — a public link would let anybody ever forwarded one
+// install the app. So the honest step is that the Organisation sends one. The
+// /org-invite landing page already says exactly this ("whoever invited you will send you
+// an install link"), and the two surfaces staying in agreement is the point: a reader who
+// follows the link must not be told something different by the page they land on. The day
+// a listing exists, this one line becomes the link and nothing else in the mail moves.
+//
+// WHAT IT REPLACED WAS ALSO WRONG. The old closing line read "If you do not have myClick
+// yet, the page will offer the app download" — and the page offers no download, by
+// deliberate decision. The mail was promising something the landing page had already
+// decided not to do.
+//
+// THE LICENCE IS NOW SAID TWICE, ON PURPOSE, and that is not the repetition this
+// codebase usually refuses. Once in the lede, because it is the reason to keep reading;
+// once at the foot of step 3, because that is the instant the reader's thumb is over
+// the link and "starts working the moment you accept" answers the question they are
+// holding right then. Both come from ONE builder each, so they cannot drift.
+// ---------------------------------------------------------------------------
+
+// AN OPTIONS OBJECT, NOT A SIXTH POSITIONAL ARGUMENT. It already carried four, and
+// `build(org, id, undefined, "streaming", "a@b.test", null)` is a call nobody can read
+// and everybody eventually mis-orders — two of those four are strings that would swap
+// silently. Every call site names what it passes.
+export function buildOrganisationInvitationEmail({
+  organisationName,
+  invitationId,
+  recipientEmail,
+  baseOrigin,
+  heldProduct = null,
+  adminMessage = null,
+} = {}) {
   const org = requireOrganisationName(organisationName);
   const link = organisationInviteUrl(invitationId, baseOrigin);
+  const licence = organisationInviteLicenceSentence(org, heldProduct);
+  const accept = organisationInviteAcceptLine(org, heldProduct);
+  // NO SILENT FALLBACK ON THE ADDRESS. Step 2 is the entire point of this rewrite, and
+  // "Sign in as " with a gap after it is worse than no email at all: it would read as a
+  // broken message from a product whose whole pitch is that it is careful. The claim
+  // guarantees a non-null recipient_email by the time the mailer runs (an unaddressed
+  // row comes back with an undeliverable_reason and is never sent), so reaching here
+  // without one is a programming error and is treated as one.
+  const recipient = typeof recipientEmail === "string" ? recipientEmail.trim() : "";
+  if (recipient.length === 0) {
+    throw new Error(
+      "email: organisation invitation requires the address it was sent to; the mail names it in step 2",
+    );
+  }
+  const message = normaliseAdminMessage(adminMessage);
+
+  // Subject reads as an organisation message, not a product blast. Avoid stacking
+  // the brand name twice (e.g. "myClick Organisation invited you to myClick"),
+  // which iCloud and Gmail treat more like marketing than a person-to-person invite.
+  //
+  // THE ORDER OF THE FIRST THREE BLOCKS IS A DECISION. Lede (who wants you, and what
+  // they have paid for), then THE ORGANISATION'S OWN WORDS, then ours. A school's
+  // sentence about which shoot this is beats our sentence about what a camera does,
+  // every time, for a reader deciding in two seconds whether this mail is for them.
+  const text = [
+    "Hi,",
+    "",
+    licence,
+    ...(message ? ["", ...adminMessageTextBlock(org, message)] : []),
+    "",
+    "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
+    "",
+    "1. GET THE APP",
+    ...indentWrap(
+      `myClick is in closed testing, so it is not on the App Store yet. ${org} will send you an install link.`,
+    ),
+    "",
+    `2. SIGN IN AS ${recipient}`,
+    ...indentWrap(
+      "This invitation was sent to that address and only works from that account. Signing in as anybody else will not let you accept it.",
+    ),
+    "",
+    "3. OPEN YOUR INVITATION",
+    // NOT wrapped. A link broken across two lines is a link half the clients in the
+    // world will not turn into one target, and the reader is left assembling it by hand.
+    `   ${link}`,
+    "",
+    ...indentWrap(accept),
+    "",
+    "If this looks wrong, just reply. This address reaches a person.",
+    "",
+    "myClick",
+    NOTICE_FROM_MAILBOX,
+    "",
+  ].join("\n");
   return {
-    subject: `${org} invited you to myClick`,
-    text: [
-      "Hi,",
-      "",
-      `${org} has invited you to join them on myClick.`,
-      "",
-      "myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.",
-      "",
-      `Open this link to continue: ${link}`,
-      "",
-      "If you do not have myClick yet, the page will offer the app download. Accept there or in the app once you have an account at this address. Your licence, if they held one for you, becomes active when you accept.",
-      "",
-      "If this looks wrong, just reply. This address reaches a person.",
-      "",
-      "myClick",
-      "support@myclick.camera",
-      "",
-    ].join("\n"),
+    subject: `Invitation from ${org}`,
+    text,
+    html: organisationInvitationHtml({ org, link, licence, accept, recipient, message }),
   };
+}
+
+// HARD-WRAP FOR THE INDENTED STEP DETAILS, and only for those.
+//
+// The ordinary paragraphs above are left as single long lines, which is what every
+// other email in this file does and what a mail client handles perfectly well. The step
+// details cannot be: they hang under a numbered heading, and a client re-wrapping a long
+// one starts the continuation at column zero, which reads as the list having ended.
+// The org name and the accept line are both variable length, so the wrap has to be
+// computed rather than typed in.
+//
+// A WORD LONGER THAN THE WIDTH IS NEVER BROKEN. The only such word here would be a URL,
+// and a link split across two lines is a link half the clients in the world will not
+// turn into one target — so it overhangs instead. (The link itself is not passed through
+// this function at all; this is the guarantee for anything that ever is.)
+function indentWrap(value, indent = "   ", width = 69) {
+  const words = String(value).split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    if (line === "") line = word;
+    else if (line.length + 1 + word.length <= width) line += ` ${word}`;
+    else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line !== "") lines.push(line);
+  return lines.map((one) => indent + one);
+}
+
+// The plain-text half of the administrator's block. A ruled heading rather than an
+// indent, because the message is the one part of this mail somebody else wrote and it
+// has to be unmistakably theirs — a reader must never take a school's sentence for one
+// of ours, or the reverse.
+//
+// THE RULE IS THE HEADING'S OWN LENGTH, so it fits whatever the Organisation is called
+// without a wrapping guess. The message's own line breaks are kept exactly as typed:
+// somebody who wrote a list wrote a list.
+function adminMessageTextBlock(org, message) {
+  const heading = `Message from ${org}`;
+  return [heading, "-".repeat(heading.length), ...message.split("\n")];
+}
+
+// Blank, whitespace and the wrong type all mean "no message". The server already
+// normalises a blank to NULL and 0130's CHECK makes that the only representable form,
+// so this is the second lock on a door that should be shut — but an empty
+// "Message from Greenfield Preparatory" heading over nothing is exactly the sort of
+// thing that reaches an inbox once and is remembered for a year.
+//
+// CRLF IS FOLDED TO LF because a textarea on Windows submits \r\n, and a stray \r
+// inside the HTML half would otherwise ride through the escape untouched.
+function normaliseAdminMessage(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\r\n?/g, "\n").trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+// Simple multipart HTML twin of the plain-text invite. No tracking pixels, no
+// marketing layout — filters prefer text+html alignment over HTML-only blasts.
+//
+// EVERY SENTENCE IS BUILT ONCE AND HANDED TO BOTH HALVES, rather than written out
+// twice. Two copies of copy this careful is two copies that drift, and the HTML twin is
+// the one nobody reads while editing.
+function organisationInvitationHtml({ org, link, licence, accept, recipient, message }) {
+  const safeOrg = escapeHtml(org);
+  const safeLink = escapeHtml(link);
+  const step = "margin: 0 0 0.9rem;";
+  const detail = "margin: 0.15rem 0 0; color: #555;";
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head><meta charset="utf-8"><title>Invitation</title></head>',
+    '<body style="font-family: -apple-system, Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.5; color: #111; max-width: 40rem;">',
+    "<p>Hi,</p>",
+    `<p>${escapeHtml(licence)}</p>`,
+    ...(message ? [adminMessageHtmlBlock(safeOrg, message)] : []),
+    "<p>myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>",
+    // <ol> rather than three paragraphs: the order is the instruction, and a mail
+    // client that strips the styling still renders 1, 2, 3.
+    '<ol style="padding-left: 1.2rem;">',
+    `<li style="${step}"><strong>Get the app</strong>`,
+    `<p style="${detail}">myClick is in closed testing, so it is not on the App Store yet. ${safeOrg} will send you an install link.</p></li>`,
+    `<li style="${step}"><strong>Sign in as ${escapeHtml(recipient)}</strong>`,
+    `<p style="${detail}">This invitation was sent to that address and only works from that account. Signing in as anybody else will not let you accept it.</p></li>`,
+    `<li style="${step}"><strong>Open your invitation</strong>`,
+    `<p style="${detail}"><a href="${safeLink}">${safeLink}</a></p>`,
+    `<p style="${detail}">${escapeHtml(accept)}</p></li>`,
+    "</ol>",
+    "<p>If this looks wrong, just reply. This address reaches a person.</p>",
+    `<p>myClick<br>${escapeHtml(NOTICE_FROM_MAILBOX)}</p>`,
+    "</body></html>",
+  ].join("");
+}
+
+// THE ADMINISTRATOR'S OWN WORDS, AND THE ORDER OF THE TWO TRANSFORMS IS THE WHOLE
+// SAFETY PROPERTY.
+//
+// ESCAPE FIRST, THEN NEWLINE TO <br>. Done the other way round the <br> tags we insert
+// are themselves escaped into visible &lt;br&gt; — which is merely ugly — but worse,
+// any writer who "fixes" that by escaping first-except-the-breaks has reopened the hole.
+// The message is MULTI-LINE where the organisation name is not, which is exactly why
+// this is the one place in this file where escaping is not a single call: the org name
+// could never carry a newline, so nothing before A30 had to think about the order.
+//
+// IT IS HEADED WITH THE ORGANISATION AND NEVER A PERSON (ADR-0056). A staff member's
+// display name is E2EE and organisation_membership has no name column, so the acting
+// administrator's EMAIL ADDRESS would be the only identifier the server could resolve —
+// which is not something to hand to a parent. The administrator is architecturally
+// unnameable, and the heading says "the school", which is also the truer statement of
+// who is speaking.
+function adminMessageHtmlBlock(safeOrg, message) {
+  const body = escapeHtml(message).replace(/\n/g, "<br>");
+  return [
+    '<div style="border-left: 3px solid #d4d4d8; padding: 0.1rem 0 0.1rem 0.9rem; margin: 1.1rem 0;">',
+    `<p style="margin: 0 0 0.35rem; font-weight: 600;">Message from ${safeOrg}</p>`,
+    `<p style="margin: 0;">${body}</p>`,
+    "</div>",
+  ].join("");
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, opts = {}) {
@@ -125,11 +426,26 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an organisation invitation with no recipient address");
   }
-  const email = buildOrganisationInvitationEmail(
-    delivery.organisation_name,
-    delivery.invitation_id,
+  // held_product is the seat ACTUALLY reserved for this invitation (A28), read off
+  // the licence row by claim_organisation_invitation_emails. Undefined on a delivery
+  // shape that predates A28 is read as "no licence", which is the honest reading:
+  // the copy then names none rather than promising one nobody reserved.
+  //
+  // recipient_email is passed as WELL as being the envelope's `to`, because A30's step 2
+  // names it in the body: the mail now says which account the invitation works from,
+  // which is the one thing it never said and the reason somebody tapped it while signed
+  // in as the wrong person. Guaranteed non-null by the guard immediately above.
+  //
+  // invitation_message is undefined on a pre-A30 delivery shape and is read as "no
+  // message", which needs no branch: the block simply is not drawn.
+  const email = buildOrganisationInvitationEmail({
+    organisationName: delivery.organisation_name,
+    invitationId: delivery.invitation_id,
+    recipientEmail: delivery.recipient_email,
     baseOrigin,
-  );
+    heldProduct: delivery.held_product ?? null,
+    adminMessage: delivery.invitation_message ?? null,
+  });
   // Same idempotency shape as account notices: id + occurred_at, so a crash
   // reclaim collapses and a genuinely new invite (new row / new occurred_at) sends.
   const keyBody = {
@@ -150,6 +466,7 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
         to: [delivery.recipient_email],
         subject: email.subject,
         text: email.text,
+        html: email.html,
       }),
     },
   };

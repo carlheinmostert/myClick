@@ -84,14 +84,67 @@ export function parseAddressList(raw) {
     .filter((part) => part.length > 0);
 }
 
-// makeActions({ api, confirm, reload })
+// Poll invitation email_state until every id is 'sent', any is 'failed', or the
+// budget runs out. Mint already kicked the drain; this is how the console refuses
+// to paint success when mail never left.
+export async function waitForInvitationEmailsSent(
+  api,
+  { organisationId, invitationIds, attempts = 8, delayMs = 750, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) },
+) {
+  const ids = (invitationIds ?? []).filter(Boolean);
+  if (ids.length === 0) return { ok: true, states: [] };
+
+  let states = [];
+  for (let i = 0; i < attempts; i += 1) {
+    states = await api.getOrganisationInvitationEmailStates({
+      organisationId,
+      invitationIds: ids,
+    });
+    const byId = new Map((states ?? []).map((row) => [row.invitation_id, row.email_state]));
+    const unresolved = ids.filter((id) => {
+      const state = byId.get(id);
+      return state !== "sent" && state !== "failed";
+    });
+    const failed = ids.filter((id) => byId.get(id) === "failed");
+    if (failed.length > 0) {
+      return { ok: false, reason: "failed", states, failedIds: failed };
+    }
+    if (unresolved.length === 0) {
+      return { ok: true, states };
+    }
+    if (i + 1 < attempts) await sleep(delayMs);
+  }
+  return { ok: false, reason: "pending", states };
+}
+
+function emailNotSentFailure(reason) {
+  if (reason === "failed") {
+    return {
+      title: "The invitation email could not be sent",
+      body: "The Members row is there, but the email did not leave. Use Re-send invite on that row, or check the address.",
+    };
+  }
+  return {
+    title: "The invitation email has not left yet",
+    body: "The Members row is there, but we could not confirm the email left. Use Re-send invite on that row — do not invite the same address again.",
+  };
+}
+
+// makeActions({ api, confirm, reload, sleep, emailWait })
 //
 //   confirm({ title, body, confirmLabel }) -> Promise<boolean>
 //   reload(regions)                        -> Promise<{ dashboard?, rows?, invitations?, organisations? }>
+//   sleep / emailWait                      -> optional; tests inject a zero-delay poll
 //
 // reload RETURNS the fresh data as well as painting it, because a caller may need
 // to ask what the world looks like after a write that failed.
-export function makeActions({ api, confirm, reload }) {
+export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
+  const waitOpts = {
+    attempts: 8,
+    delayMs: 750,
+    sleep: sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))),
+    ...(emailWait ?? {}),
+  };
   // Re-read, and never let a failing re-read swallow the reason we are here. On
   // the failure path the original error is what the administrator needs; a
   // second failure on top of it must not replace it.
@@ -204,7 +257,17 @@ export function makeActions({ api, confirm, reload }) {
               body:
                 to === null
                   ? `They lose the seat this Organisation was giving them, and the seat returns to the Organisation for somebody else. If that seat has already funded 200 GB for them this month it returns spent, so whoever gets it next is metered against nothing until the month turns. If it was funding their streaming, that ends unless they pay for themselves or are still inside their signup trial, and they are emailed when their access actually changes. It is forward-only: anything they have already received stays with them.`
-                  : "They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
+                  : // A40 -- THIS DIALOG NOW STANDS BEHIND THE PHOTOGRAPHER TOGGLE
+                    // GOING OFF, and the first sentence is what that press costs.
+                    //
+                    // Turning Photographer off does not hand a seat back. It leaves
+                    // them holding a REAL streaming licence, taken out of the streaming
+                    // seats this Organisation pays for -- one photographer seat
+                    // returned, one streaming seat spent, R49 a month that was not
+                    // being spent a moment ago. The screen shows this as a mark going
+                    // dark, which is the least expensive-looking thing a press can
+                    // look like, so the money is said in words before it is spent.
+                    "They keep a streaming seat, and that seat is taken from this Organisation's streaming seats and billed like any other - turning Photographer off moves them down a step, it does not hand the seat back. To take a seat back altogether, press Streaming instead. They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
           : gainingPhotographer
@@ -249,7 +312,11 @@ export function makeActions({ api, confirm, reload }) {
               body:
                 to === null
                   ? `Nothing is taken away from them - they have not arrived, so the seat has switched nothing on for them and they have not been told about it. It returns to the Organisation for somebody else, and if it is handed out before they join they will arrive with no seat. You can hold another one for them while one is spare.`
-                  : "The photographer seat returns to the Organisation. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
+                  : // A40, and the same money as the member dialog one row-kind over: a
+                    // step down is not a hand-back. The photographer seat goes back and
+                    // a STREAMING seat is reserved in its place, out of this
+                    // Organisation's streaming pool and billed from now.
+                    "The photographer seat returns to the Organisation and a streaming seat is held for them instead, taken from this Organisation's streaming seats and billed like any other - this moves them down a step rather than giving the seat back. To hold nothing for them, press Streaming instead. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
               confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
             }
           : null,
@@ -271,14 +338,26 @@ export function makeActions({ api, confirm, reload }) {
 
     // NO CONFIRMATION. An administrator who has pasted a list of addresses and
     // pressed the button has already decided. A20 queues the invitation email on
-    // each minted row; the whole outcome is reported back address by address.
+    // each minted row and kicks the Resend drain; the console then polls
+    // email_state and refuses to claim success if mail never left.
     //
     // The outcome array is handed back from the write's OWN return value, the same
     // way the minted token is: it is the one thing on this screen a failed re-read
     // would lose for good, and it carries the link for every address that was
     // actually invited.
     // A25: role is always member. The invite modal has no join-as picker.
-    async createInvitations({ organisationId, addresses, expiry }) {
+    //
+    // A28: it DOES carry a licence, and the seat is reserved by the same transaction
+    // that mints the row -- so by the time this resolves, either a seat is held and
+    // the email is queued, or no seat was found and the email is deliberately not.
+    // There is nothing to wait for in between and nothing here retries.
+    //
+    // A30: it carries a MESSAGE too, one for the whole paste. A message with a web
+    // address in it is refused by the server for the WHOLE call -- nothing is minted and
+    // nothing is emailed -- which arrives here as an ordinary failure and is shown
+    // verbatim in the modal. That is correct rather than harsh: a batch minted with the
+    // link quietly stripped out would be a batch nobody asked for.
+    async createInvitations({ organisationId, addresses, product, expiry, message }) {
       const result = await perform({
         call: () =>
           api.inviteOrganisationMembersByEmail({
@@ -286,11 +365,71 @@ export function makeActions({ api, confirm, reload }) {
             addresses,
             role: "member",
             expiry,
+            product,
+            message,
           }),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "create those invitations",
       });
-      return result.ok ? { ...result, outcomes: result.value } : result;
+      if (!result.ok) return result;
+
+      const outcomes = result.value ?? [];
+      // ONLY THE ROWS WHOSE EMAIL WAS ACTUALLY QUEUED. An invited_awaiting_seat row is
+      // minted and held UNSENT on purpose, so its email_state is 'awaiting_seat' and
+      // will never reach 'sent' or 'failed' -- waiting on it would spend the whole
+      // poll budget and then report "the invitation email has not left yet" about a
+      // batch that behaved exactly as designed. The modal already says which addresses
+      // are waiting and why.
+      const invitedIds = outcomes
+        .filter((row) => row?.outcome === "invited" && row.invitation_id)
+        .map((row) => row.invitation_id);
+      if (invitedIds.length === 0) {
+        return { ...result, outcomes };
+      }
+
+      const email = await waitForInvitationEmailsSent(api, {
+        organisationId,
+        invitationIds: invitedIds,
+        ...waitOpts,
+      });
+      if (!email.ok) {
+        await refresh([REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER]);
+        return {
+          ok: false,
+          outcomes,
+          failure: emailNotSentFailure(email.reason),
+        };
+      }
+      return { ...result, outcomes };
+    },
+
+    // Re-send the same invitation email on a live awaiting row. Never mints again.
+    async resendInvitation({ organisationId, invitationId, addressLabel }) {
+      const result = await perform({
+        call: () =>
+          api.resendOrganisationInvitationEmail({
+            organisationId,
+            invitationId,
+          }),
+        regions: [REGION.MEMBERS],
+        action: `re-send the invitation to ${addressLabel}`,
+        subjectLabel: addressLabel,
+      });
+      if (!result.ok) return result;
+
+      const email = await waitForInvitationEmailsSent(api, {
+        organisationId,
+        invitationIds: [invitationId],
+        ...waitOpts,
+      });
+      if (!email.ok) {
+        await refresh([REGION.MEMBERS]);
+        return {
+          ok: false,
+          failure: emailNotSentFailure(email.reason),
+        };
+      }
+      return result;
     },
 
     // ALWAYS STOPS. The person may already be holding the emailed link -- we cannot
@@ -332,10 +471,64 @@ export function makeActions({ api, confirm, reload }) {
 
     // ---- Seat change requests --------------------------------------------
 
-    // ALWAYS STOPS, and the sentence it stops on is the whole point: there is no
-    // payment rail for an Organisation, so an administrator pressing a button that
-    // changes seat counts must be told in words that nothing is bought and nothing
-    // is charged before they press it.
+    // THE ORDER. It provisions and it invoices afterwards, so the sentence it stops
+    // on is the opposite of the one requestSeatChange stops on, and every word of it
+    // has to be true before this can ship.
+    //
+    // IT ALWAYS STOPS, and it names the gross. A person deciding whether to place an
+    // order is deciding whether to spend the VAT-inclusive figure -- that is what the
+    // school's finance office pays -- so that is the number in the dialog. The net and
+    // the tax are on the page immediately above, for the reader who needs to split
+    // them.
+    //
+    // THE MONEY IN THE DIALOG IS THE SERVER'S QUOTE, PASSED THROUGH. Nothing here
+    // formats a figure it worked out: the caller hands in the same quote row the
+    // pending line was rendered from, so the sentence somebody agrees to and the
+    // sentence they were reading are the same arithmetic.
+    //
+    // AND IT SAYS THE SEATS GO LIVE AT ONCE, which is the fact an administrator needs
+    // in order to go and assign them. The invoice is a separate, later, slower thing
+    // and the dialog says so plainly, because that is what stops somebody waiting for
+    // a payment step that is not coming.
+    async placeSeatOrder({
+      organisationId,
+      organisationName,
+      targets,
+      owned,
+      quotedTotal,
+      quotedOnce,
+      note,
+    }) {
+      const seats = `${targets.photographer} photographer seats and ${targets.streaming} streaming seats`;
+      const pack = targets.topupGb > 0 ? `, plus ${targets.topupGb} GB of Flow` : "";
+      const once = quotedOnce ? ` The Flow comes to ${quotedOnce}, once.` : "";
+      return perform({
+        confirmWith: {
+          title: `Place this order for ${organisationName}?`,
+          body: `${organisationName} will hold ${seats}${pack}. That is ${quotedTotal} a month including VAT, from today.${once} The seats go live at once — you can assign them as soon as this closes. We invoice afterwards, payable in 30 days.`,
+          confirmLabel: "Place the order",
+        },
+        call: () =>
+          api.placeOrganisationSeatOrder({
+            organisationId,
+            photographerSeats: targets.photographer,
+            streamingSeats: targets.streaming,
+            // THE CONCURRENCY GUARD, CARRIED FROM THE PAINTED PAGE. These are what
+            // the screen was showing when the administrator decided, not a fresh
+            // read: a fresh read here would defeat the whole guard by agreeing with
+            // itself. The server refuses if the inventory moved in between.
+            expectedPhotographerSeatsOwned: owned.photographer,
+            expectedStreamingSeatsOwned: owned.streaming,
+            packTopupGb: targets.topupGb,
+            note: note ?? null,
+          }),
+        regions: [REGION.DASHBOARD, REGION.HEADER],
+        action: "place that order",
+      });
+    },
+
+    // KEPT AND NO LONGER REACHED BY ANY CONTROL. Nothing on the console records a new
+    // request; see the note at the top of web/console/api.js.
     async requestSeatChange({ organisationId, organisationName, targets, note }) {
       return perform({
         confirmWith: {
@@ -368,33 +561,43 @@ export function makeActions({ api, confirm, reload }) {
 
     // ---- Members ---------------------------------------------------------
 
-    // Terminal, and it cascades. The seat count is named because an administrator
+    // A DELETE, and it cascades. The seat count is named because an administrator
     // removing one person can be lapsing several parents without being told.
-    async removeMember({ organisationId, organisationName, accountId, memberLabel, seatsHeld }) {
+    //
+    // THE COPY SAYS WHAT THE RECORD DOES, because A29 changed it. This used to
+    // promise "only a reinstatement by an admin brings them back", which was true of
+    // a soft flag and is false now: the row is deleted, there is no Reinstate
+    // control, and re-inviting them is the whole of the way back.
+    //
+    // IT ALSO SAYS WHAT THE INVITATION CANCELLATION CANNOT COVER. Removal cancels
+    // live invitations addressed to the address on record, which is what stops a
+    // departed member walking back in on a link they already hold. It cannot do that
+    // for somebody whose address we never recorded, and the dialog says so rather
+    // than implying the guarantee is total. addressOnRecord is false ONLY when the
+    // row positively says there is none; a row we could not read leaves it undefined
+    // and the sentence is left off, because a reassurance reached by guessing is the
+    // failure this console keeps refusing.
+    async removeMember({
+      organisationId,
+      organisationName,
+      accountId,
+      memberLabel,
+      seatsHeld,
+      addressOnRecord,
+    }) {
+      const gap =
+        addressOnRecord === false
+          ? " We hold no address for them, so we cannot find and cancel an invitation they may still be holding."
+          : "";
       return perform({
         confirmWith: {
           title: `Remove ${memberLabel} from ${organisationName}?`,
-          body: `${seatSentence(seatsHeld)} Removal is final: they cannot rejoin on any invitation, however fresh, and only a reinstatement by an admin brings them back. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
+          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),
         regions: [REGION.MEMBERS, REGION.DASHBOARD, REGION.HEADER],
         action: "remove that person",
-      });
-    },
-
-    // Reinstatement is narrower than it sounds, and saying so here is cheaper
-    // than an administrator discovering it from an empty licence column.
-    async reinstateMember({ organisationId, accountId, memberLabel }) {
-      return perform({
-        confirmWith: {
-          title: `Reinstate ${memberLabel}?`,
-          body: "They come back as a member, not an admin, whatever they were before. They do NOT get their seats back -- removal returned those to the Organisation and this does not hand them out again. Set their licence afterwards if they need one.",
-          confirmLabel: "Reinstate them",
-        },
-        call: () => api.reinstateOrganisationMember(organisationId, accountId),
-        regions: [REGION.MEMBERS, REGION.HEADER],
-        action: "reinstate that person",
       });
     },
 
@@ -447,10 +650,16 @@ export function makeActions({ api, confirm, reload }) {
 //
 // The verb is deliberately "returns to the Organisation" and never "they lose": a
 // held seat has switched nothing on for the invitee, so there is nothing of theirs
-// to end. The Cancel button only renders on a LIVE invitation (member_status
-// "awaiting_email_verification"), which is also the only state whose licence_product
-// the server's `held` CTE populates -- so on every press that can actually reach
-// here, this product is the seat really out of the pool.
+// to end. The Cancel button only renders on a LIVE invitation, and liveness is the
+// SET isLiveInvitationStatus knows -- since A28 that is awaiting_email_verification
+// plus the three awaiting-a-seat words, not one word.
+//
+// That widening does not reach this function's reassuring branch, and the reason is
+// worth writing down. An awaiting-a-seat row is BY DEFINITION one whose seat could
+// not be reserved, so its licence_product is null and the server's `held` CTE has
+// nothing to populate -- it lands on the null branch above, which says no seat is
+// being held, which is exactly true. So on every press that can actually reach here
+// with a product, that product is the seat really out of the pool.
 function heldSeatSentence(heldProduct) {
   if (heldProduct === undefined) {
     return "We could not read their row, so we cannot tell you whether a seat is being held for them - if one is, it returns to the Organisation.";

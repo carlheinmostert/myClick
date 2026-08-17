@@ -9,8 +9,17 @@
 // What counts as a violation is a resource the PAGE LOADS -- a script src, a
 // stylesheet link, an @import, a fetch. A plain <a href> to an external site is
 // NOT a violation: it is somewhere the user may choose to go, not a request the
-// page makes on their behalf. web/join/index.html legitimately links out to
-// TestFlight on exactly that basis.
+// page makes on their behalf.
+//
+// This paragraph used to cite web/join/index.html's "Get myClick" button, which
+// linked out to TestFlight, as the live example of that distinction. That button
+// was removed on 2026-08-15 (founder decision; the reasoning is in the page), and
+// with it went the LAST external <a href> anywhere under web/ -- verified:
+// `grep -rn 'href="http' web/index.html web/join/ web/org-invite/ web/console/`
+// returns nothing. The distinction still stands and is still the reason the
+// LOADERS patterns below do not match a bare anchor; it simply has no example in
+// the tree right now. Do not "tighten" the guard to flag anchors on the strength
+// of that emptiness.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

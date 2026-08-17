@@ -22,6 +22,8 @@ The map for when a step in [SKILL.md](SKILL.md) trips. Most of this was learned 
 | Repo | `carlheinmostert/myClick` |
 | Self-hosted runner | `chm-mac-mini` (ARM64; **not SSH-reachable**; must be awake) |
 | Deploy workflow | `.github/workflows/ios-deploy.yml` (on staging) — tag `deploy-staging-*` → dev; push `main` → prod |
+| Tag prefixes | `schema-check-*` = plan only · `apply-staging-*` = schema + edge functions, no app · `deploy-staging-*` = both, plus TestFlight |
+| Edge functions | `Deploy edge functions` job — deploy-all from the repo root with `--project-ref` (so `supabase/config.toml` supplies per-function `verify_jwt`); CLI pinned `2.90.0`; staging ref asserted `gjwsgizrruxhviuffhqj`; does **not** gate the TestFlight upload |
 | CI test check | `ios-ci.yml` → `Build & test (iOS simulator)` — PRs to staging/main only |
 | Dev app (TestFlight) | `camera.myclick.ios.dev`, ASC id **6783680000** |
 | Prod app (TestFlight) | `camera.myclick.ios`, ASC id **6783194176** |

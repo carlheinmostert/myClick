@@ -567,6 +567,13 @@ struct SignInGateView: View {
     /// here. Only the signed-out state uses it; the restoring / timed-out cards are unaffected.
     var invite: PendingInviteStore.PendingInvite?
 
+    /// A39 — an ORGANISATION invitation this user is part-way through, threaded from the app root's
+    /// one-shot handover slot. Non-nil switches `SignInGateContent` to its Organisation variant, so
+    /// somebody who deliberately signed out to come back on the invited address is met by the gate
+    /// naming what they are finishing rather than by a bare prompt. The Click invite above takes
+    /// precedence when both are somehow held. Only the signed-out state uses it.
+    var organisationInvite: PendingOrganisationInviteStore.Pending?
+
     var body: some View {
         ZStack {
             // FLAT NEAR-BLACK, deliberately — not the live frosted viewfinder this used to draw
@@ -598,7 +605,8 @@ struct SignInGateView: View {
                 // RingNavShell's composited ~1.6x width and has to be clamped to the real glass. It now
                 // clamps directly, because there is no UIKit-backed NavigationStack in the chain to
                 // swallow the proposal.
-                SignInGateContent(session: session, screenWidth: screenWidth, invite: invite)
+                SignInGateContent(session: session, screenWidth: screenWidth,
+                                  invite: invite, organisationInvite: organisationInvite)
             case .dismissed, .none:
                 // The app root unmounts the gate once dismissed; nothing to draw.
                 EmptyView()

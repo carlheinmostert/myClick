@@ -6,13 +6,15 @@ const WRITES = [
   "setOrganisationMemberLicence",
   "setOrganisationInvitationLicence",
   "inviteOrganisationMembersByEmail",
+  "resendOrganisationInvitationEmail",
+  "getOrganisationInvitationEmailStates",
   "requestOrganisationSeatChange",
   "withdrawOrganisationSeatChangeRequest",
+  "placeOrganisationSeatOrder",
   "createOrganisationInvitation",
   "revokeOrganisationInvitation",
   "acceptOrganisationInvitation",
   "removeOrganisationMember",
-  "reinstateOrganisationMember",
   "setOrganisationRole",
 ];
 
@@ -28,6 +30,13 @@ function harness({ answer = true, fail = null, returns = {}, fresh = {}, reloadT
     api[name] = async (...args) => {
       calls.push({ name, args });
       if (fail && fail.name === name) throw fail.error;
+      if (Object.prototype.hasOwnProperty.call(returns, name)) return returns[name];
+      // Default: mint with no invited rows needs no email poll; when a test returns
+      // invited outcomes it must also stub getOrganisationInvitationEmailStates.
+      if (name === "getOrganisationInvitationEmailStates") {
+        const ids = args[0]?.invitationIds ?? [];
+        return ids.map((invitation_id) => ({ invitation_id, email_state: "sent" }));
+      }
       return returns[name];
     };
   }
@@ -40,7 +49,18 @@ function harness({ answer = true, fail = null, returns = {}, fresh = {}, reloadT
     if (reloadThrows) throw new Error("the re-read itself failed");
     return fresh;
   };
-  return { actions: makeActions({ api, confirm, reload }), calls, confirms, reloads };
+  return {
+    actions: makeActions({
+      api,
+      confirm,
+      reload,
+      sleep: async () => {},
+      emailWait: { attempts: 2, delayMs: 0 },
+    }),
+    calls,
+    confirms,
+    reloads,
+  };
 }
 
 const ORG = { organisationId: "org-1", organisationName: "Greenfield Preparatory" };
@@ -627,13 +647,62 @@ test("withdrawing a request fires without a confirmation -- it takes nothing awa
 // Members
 // ---------------------------------------------------------------------------
 
-test("removing a member stops, says it is final, and names how many seats return", async () => {
+test("removing a member stops, says the record is DELETED, and names how many seats return", async () => {
   const h = harness();
   await h.actions.removeMember({ ...ORG, accountId: "acc-2", memberLabel: "acc-2", seatsHeld: 3 });
   assert.match(h.confirms[0].title, /Remove acc-2 from Greenfield Preparatory\?/);
   assert.match(h.confirms[0].body, /The 3 seats they hold return to the Organisation\./);
-  assert.match(h.confirms[0].body, /cannot rejoin on any invitation/);
+  // A29: the record goes. The old copy promised "only a reinstatement by an admin
+  // brings them back", which is now false in both halves -- there is no reinstatement
+  // and there is no row left to bring back.
+  assert.match(h.confirms[0].body, /record here is deleted/);
+  assert.match(h.confirms[0].body, /inviting them again/);
+  assert.ok(!/reinstat/i.test(h.confirms[0].body), "the dialog still offers a reinstatement");
   assert.match(h.confirms[0].body, /emailed/);
+});
+
+// A29 -- REMOVAL CANCELS THEIR LIVE INVITATION, AND THE DIALOG SAYS SO. Without that
+// cancellation a departed member readmits themselves on a link they already hold,
+// because a deleted membership row cannot refuse an accept the way a 'removed' one
+// did. The promise is real but not total, and the three tests below are the halves of
+// that: it is stated, its gap is stated, and the gap is never stated on a guess.
+test("the removal dialog says the live invitation to that address is cancelled too", async () => {
+  const h = harness();
+  await h.actions.removeMember({
+    ...ORG,
+    accountId: "a",
+    memberLabel: "a",
+    seatsHeld: 0,
+    addressOnRecord: true,
+  });
+  assert.match(h.confirms[0].body, /Any live invitation to that address is cancelled/);
+  assert.ok(
+    !/cannot find and cancel/i.test(h.confirms[0].body),
+    "the gap sentence appeared for somebody who HAS an address on record",
+  );
+});
+
+test("with NO address on record the dialog names the gap rather than implying the guarantee is total", async () => {
+  const h = harness();
+  await h.actions.removeMember({
+    ...ORG,
+    accountId: "a",
+    memberLabel: "a",
+    seatsHeld: 0,
+    addressOnRecord: false,
+  });
+  assert.match(h.confirms[0].body, /We hold no address for them/);
+  assert.match(h.confirms[0].body, /cannot find and cancel an invitation/);
+});
+
+test("an UNKNOWN address is never reported as absent -- undefined is not false", async () => {
+  // Same discipline as the unknown seat count directly above. main.js passes
+  // undefined when the members list could not be read at all, and a dialog that
+  // turned that into "we hold no address for them" would be asserting a fact it does
+  // not have.
+  const h = harness();
+  await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 });
+  assert.ok(!/We hold no address for them/.test(h.confirms[0].body));
 });
 
 test("the seat sentence is singular for one seat and explicit for none", async () => {
@@ -653,15 +722,13 @@ test("an UNKNOWN seat count is never reported as none -- that would be the most 
   assert.ok(!/hold no seats/.test(h.confirms[0].body));
 });
 
-test("reinstating stops and says they come back as a member and without their seats", async () => {
+test("there is NO reinstateMember action any more (A29)", () => {
+  // Deleted rather than left calling a retired RPC. reinstate_organisation_member is
+  // an always-raise stub server-side, so an action still wired to it would offer a
+  // control whose only outcome is a raise -- and this console's rule is that a write
+  // the server would refuse is never offered.
   const h = harness();
-  await h.actions.reinstateMember({
-    organisationId: "org-1",
-    accountId: "acc-2",
-    memberLabel: "acc-2",
-  });
-  assert.match(h.confirms[0].body, /as a member, not an admin/);
-  assert.match(h.confirms[0].body, /do NOT get their seats back/);
+  assert.equal(h.actions.reinstateMember, undefined);
 });
 
 test("granting admin stops and says it hands over full control, including over the granter", async () => {
@@ -696,7 +763,6 @@ const EVERY_WRITE = [
   (a) => a.requestSeatChange({ ...ORG, targets: TARGETS }),
   (a) => a.withdrawSeatChangeRequest({ requestId: "req-1" }),
   (a) => a.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 }),
-  (a) => a.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" }),
   (a) => a.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" }),
   (a) => a.joinWithCode({ invitationToken: "t" }),
 ];
@@ -882,6 +948,55 @@ test("invite outcomes come straight off the write's return value", async () => {
   assert.deepEqual(result.outcomes, outcomes);
 });
 
+test("mint success with email still pending is NOT reported as success", async () => {
+  // The defect this guards: invite_organisation_members_by_email returns invited,
+  // the console paints success, and the email drain never runs (or never claims).
+  const outcomes = [{ address: "a@x.test", outcome: "invited", invitation_id: "inv-stuck" }];
+  const h = harness({
+    returns: {
+      inviteOrganisationMembersByEmail: outcomes,
+      getOrganisationInvitationEmailStates: [
+        { invitation_id: "inv-stuck", email_state: "pending" },
+      ],
+    },
+  });
+  const result = await h.actions.createInvitations({
+    organisationId: "org-1",
+    addresses: ["a@x.test"],
+    expiry: "x",
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.outcomes, outcomes);
+  assert.match(result.failure.title, /has not left yet|could not be sent/i);
+  assert.match(result.failure.body, /Re-send invite/);
+  assert.ok(
+    h.calls.some((c) => c.name === "getOrganisationInvitationEmailStates"),
+    "email state was never polled after mint",
+  );
+});
+
+test("Re-send invite requeues the same invitation and fails loud if mail still has not left", async () => {
+  const h = harness({
+    returns: {
+      getOrganisationInvitationEmailStates: [
+        { invitation_id: "inv-1", email_state: "pending" },
+      ],
+    },
+  });
+  const result = await h.actions.resendInvitation({
+    organisationId: "org-1",
+    invitationId: "inv-1",
+    addressLabel: "a@x.test",
+  });
+  assert.equal(h.calls[0].name, "resendOrganisationInvitationEmail");
+  assert.deepEqual(h.calls[0].args[0], {
+    organisationId: "org-1",
+    invitationId: "inv-1",
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.failure.body, /Re-send invite/);
+});
+
 // ---------------------------------------------------------------------------
 // Copy discipline
 // ---------------------------------------------------------------------------
@@ -890,8 +1005,8 @@ test("no confirmation says 'capturer' or 'school' -- the words are photographer 
   const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 2 });
   await h.actions.setRole({ ...ORG, accountId: "a", memberLabel: "a", role: "admin" });
-  await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
   await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: "photographer", to: null });
+  await h.actions.setMemberLicence({ organisationId: "org-1", accountId: "a", memberLabel: "a", from: null, to: "photographer" });
   await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
   await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
   assert.ok(h.confirms.length >= 6, "the sweep did not collect every confirmation it names");
@@ -919,11 +1034,133 @@ test("NO confirmation anywhere says buy, purchase or pay", async () => {
 test("every confirmation carries a button label that says what will happen", async () => {
   const h = harness({ returns: { requestOrganisationSeatChange: "req-1" } });
   await h.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 0 });
-  await h.actions.reinstateMember({ organisationId: "org-1", accountId: "a", memberLabel: "a" });
   await h.actions.requestSeatChange({ ...ORG, targets: TARGETS });
   await h.actions.cancelInvitation({ invitationToken: "i", addressLabel: "a@x.test" });
   for (const spec of h.confirms) {
     assert.ok(spec.confirmLabel && spec.confirmLabel.length > 0);
     assert.ok(!/^ok$/i.test(spec.confirmLabel), "a bare OK does not name the consequence");
   }
+});
+
+// ---------------------------------------------------------------------------
+// THE ORDER
+//
+// The opposite of the request above, in every sentence. Placing an order provisions
+// the seats and records what is owed for them; the confirmation has to say so, and
+// every word of it is only true because place_organisation_seat_order provisions.
+// ---------------------------------------------------------------------------
+
+const OWNED = { photographer: 8, streaming: 40 };
+
+test("placing an order ALWAYS stops, and says the seats go live at once", async () => {
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.equal(h.confirms.length, 1);
+  assert.match(h.confirms[0].body, /seats go live at once/);
+  assert.match(h.confirms[0].body, /We invoice afterwards, payable in 30 days/);
+  assert.equal(h.confirms[0].confirmLabel, "Place the order");
+  // And it does NOT say the thing the request framing said, which would now be false.
+  assert.ok(!/Nothing is charged/.test(h.confirms[0].body));
+  assert.ok(!/do not change today/.test(h.confirms[0].body));
+});
+
+test("THE CONFIRMATION NAMES THE GROSS, AND IT IS THE FIGURE ALREADY ON SCREEN", async () => {
+  // A person deciding whether to place an order is deciding whether to spend the
+  // VAT-inclusive figure -- that is what a finance office pays. And the number in the
+  // dialog is the same server quote the pending line was rendered from, so the
+  // sentence somebody agrees to and the sentence they were reading cannot differ.
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.match(h.confirms[0].body, /R3 155\.72 a month including VAT, from today/);
+  assert.match(h.confirms[0].body, /The Flow comes to R143\.75, once/);
+  assert.match(h.confirms[0].body, /11 photographer seats and 40 streaming seats/);
+  assert.match(h.confirms[0].body, /plus 200 GB of Flow/);
+});
+
+test("with no Flow on the order the confirmation does not mention any", async () => {
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: { ...TARGETS, topupGb: 0 },
+    owned: OWNED,
+    quotedTotal: "R3 011.97",
+    quotedOnce: null,
+  });
+  assert.ok(!/GB of Flow/.test(h.confirms[0].body));
+  assert.ok(!/comes to/.test(h.confirms[0].body));
+});
+
+test("THE ORDER CARRIES THE SEAT COUNTS THE PAGE WAS SHOWING", async () => {
+  // The concurrency guard, end to end. These are what the screen was showing when the
+  // administrator decided -- not a fresh read, which would make the guard agree with
+  // itself and defeat it entirely.
+  const h = harness({ returns: { placeOrganisationSeatOrder: "ord-1" } });
+  await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: "R143.75",
+  });
+  assert.deepEqual(h.calls, [
+    {
+      name: "placeOrganisationSeatOrder",
+      args: [
+        {
+          organisationId: "org-1",
+          photographerSeats: 11,
+          streamingSeats: 40,
+          expectedPhotographerSeatsOwned: 8,
+          expectedStreamingSeatsOwned: 40,
+          packTopupGb: 200,
+          note: null,
+        },
+      ],
+    },
+  ]);
+});
+
+test("a refused confirmation places nothing", async () => {
+  const h = harness({ answer: false, returns: { placeOrganisationSeatOrder: "ord-1" } });
+  const result = await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: null,
+  });
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(result, { ok: false, cancelled: true });
+});
+
+test("A STALE PAGE IS REPORTED AS A REFUSAL AND THE REGIONS ARE RE-READ", async () => {
+  // The server raises 40001 when the inventory moved under the page. The failure path
+  // re-reads DASHBOARD and HEADER, so the second look an administrator takes is at
+  // what is actually there rather than at the numbers that were just refused.
+  const error = new Error(
+    "place_organisation_seat_order: this Organisation now holds 11 photographer and 40 streaming seats, not the 8 and 40 this page was showing.",
+  );
+  error.code = "40001";
+  const h = harness({ fail: { name: "placeOrganisationSeatOrder", error } });
+  const result = await h.actions.placeSeatOrder({
+    ...ORG,
+    targets: TARGETS,
+    owned: OWNED,
+    quotedTotal: "R3 155.72",
+    quotedOnce: null,
+  });
+  assert.equal(result.ok, false);
+  assert.deepEqual(h.reloads, [[REGION.DASHBOARD, REGION.HEADER]]);
 });

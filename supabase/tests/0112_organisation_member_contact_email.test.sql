@@ -20,13 +20,15 @@
 --      list_organisation_members, and the ROW COUNT is unchanged by the widening.
 --   F. A plain member of the same Organisation gets ZERO ROWS — ADR-0046 §7's
 --      explicitly rejected "return a member's email to any member".
---   G. remove_organisation_member KEEPS the address (ADR-0057 §6) and the row
---      still reads 'on_record'. Erasing it made a removed member indistinguishable
---      from one whose address was never held, on the one row an admin most needs
---      to read correctly.
---   H. reinstate_organisation_member does not touch the contact columns at all —
---      no erase, no re-read, no new date. The record is older than the removal and
---      survives it unchanged.
+--   G. remove_organisation_member DELETES the membership row (A29, ADR-0059), so
+--      the address goes with it — and the ORGANISATION AUDIT ROW keeps it, captured
+--      at write time. That is the whole of what makes the delete acceptable:
+--      ADR-0057 §6 rejected erasing the address on removal partly because the
+--      console could no longer say who was ejected, and the audit row is where that
+--      reading now lives. It is written to organisation_audit_log and NEVER to
+--      public.audit_log, which no RPC can erase.
+--   H. reinstate_organisation_member is RETIRED and always raises, so there is no
+--      readmission path that could re-read an address off the account.
 --   I. close_account erases the address in EVERY Organisation and the read reports
 --      'account_closed' with a null address — while the membership row, its role
 --      and its state are untouched. This is the ONLY eraser.
@@ -63,6 +65,9 @@ declare
     v_org2    uuid;
     v_token   text;
     v_token2  text;
+    -- B.1's UNADDRESSED cohort token. Its own variable rather than a reuse of
+    -- v_token2, which is still holding the v_org2 invitation minted in the setup.
+    v_tok_open text;
     v_email   text;
     v_prov    public.organisation_contact_provenance;
     v_status  text;
@@ -164,13 +169,70 @@ begin
         'B: the recorded address followed a change to auth.users -- it is meant to be a snapshot, got '
         || coalesce(v_email, '<null>');
 
-    perform public.accept_organisation_invitation(v_token);
+    --    B.1 THE NO-OP ITSELF, PROBED ON AN UNADDRESSED TOKEN. It used to be probed
+    --        with the addressed one above, and A39 made that a refusal rather than a
+    --        no-op (B.2 asserts the refusal). The property under test here is
+    --        unchanged and still worth a guard: an already-ACTIVE member re-presenting
+    --        a token must write NOTHING, whatever the token is. The unaddressed
+    --        cohort shape is the path where the membership short-circuit is still the
+    --        first thing accept looks at, so it is where the no-op now lives.
+    --
+    --        The moved address is what gives this teeth, exactly as before: now() is
+    --        frozen, so a writer that erased and re-recorded would stamp an identical
+    --        timestamp -- only a changed VALUE can betray it.
+    perform pg_temp.become(v_admin);
+    insert into public.organisation_invitation
+        (organisation_id, created_by, role, expiry, max_uses, addressee_email)
+    values (v_org, v_admin, 'member', now() + interval '7 days', 1, null)
+    returning id::text into v_tok_open;
+    perform pg_temp.become(v_joiner);
+    perform public.accept_organisation_invitation(v_tok_open);
     select m.contact_email into v_email
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 'c-joiner@test.local',
         'A: re-presenting a token to an ALREADY-ACTIVE member rewrote the contact record -- the documented '
         || 'no-op is broken, got ' || coalesce(v_email, '<null>');
+    select i.used_count into v_n from public.organisation_invitation i where i.id = v_tok_open::uuid;
+    assert v_n = 0,
+        'B.1: the already-active no-op counted a redemption, used_count = ' || v_n;
+
+    --    B.2 A39 -- AND ON AN ADDRESSED TOKEN THE SAME MEMBER IS NOW REFUSED, because
+    --        their account address has MOVED and the addressee guard runs ahead of the
+    --        membership short-circuit. Founder decision, asserted at the one site in
+    --        this suite that already reasons about address drift.
+    --
+    --        WHY REFUSE SOMEBODY WHO IS ALREADY IN. Nothing stored here separates
+    --        "the rightful addressee whose address moved" from "a member who simply
+    --        is not the addressee" -- the membership row records the address as at
+    --        joining, not which invitation it was redeemed on. Excusing active
+    --        members would therefore re-open the traced defect in full (0105 case H:
+    --        the account that hit it WAS an active member, and an admin). And the
+    --        refusal costs this member nothing: they are still in, with the same
+    --        role, the same seat and the same recorded address -- the no-op they lose
+    --        was one that wrote nothing anyway. What they gain is a sentence naming
+    --        their CURRENT address, which is how the drift reaches the Organisation
+    --        that needs to know about it.
+    v_raised := false; v_err := '';
+    begin
+        perform public.accept_organisation_invitation(v_token);
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised,
+        'B.2: an active member whose address has moved silently no-opped on an addressed invitation '
+        || 'that is no longer theirs -- the addressee guard is behind the membership short-circuit again';
+    assert v_err like '%wrong_address%',
+        'B.2: the drift refusal lost the stable wrong_address token the client keys on: ' || v_err;
+    assert v_err like '%c-joiner-moved@test.local%',
+        'B.2: the refusal did not name the caller''s CURRENT address, which is the whole actionable part: ' || v_err;
+    --        And it changed nothing: still active, still carrying the address recorded
+    --        at joining.
+    select m.state, m.contact_email into v_state, v_email
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_joiner;
+    assert v_state = 'active', 'B.2: a refused accept disturbed an existing membership';
+    assert v_email = 'c-joiner@test.local',
+        'B.2: a refused accept rewrote the recorded address, got ' || coalesce(v_email, '<null>');
 
     perform pg_temp.become(v_admin);
     select r.contact_email into v_email
@@ -235,15 +297,25 @@ begin
         'F: a plain member read ' || v_n || ' roster rows -- every member can now see every other member''s address';
 
     -- ---------------------------------------------------------------------
-    -- G. Removal KEEPS the address, and keeps the row.
-    -- H. Reinstatement does not touch the contact columns at all.
+    -- G. Removal DELETES the row, so the address goes with it -- and the AUDIT ROW
+    --    keeps it.
+    -- H. Reinstatement is retired and raises.
     --
-    --    ADR-0057 §6. The earlier design erased on removal, which produced a row
-    --    reading exactly like a member whose address was never held -- a raw UUID
-    --    beside "No address on record" -- on the one row an admin uses to work out
-    --    who they just ejected. It was not a privacy control either: reinstatement
-    --    re-read the address straight back off the account, so the erasure was one
-    --    click deep against the only party it constrained.
+    --    ADR-0057 §6 rejected erasing the address on removal on two grounds: the
+    --    erased row read exactly like a member whose address was never held -- a raw
+    --    UUID beside "No address on record", on the one row an admin uses to work
+    --    out who they just ejected -- and reinstatement re-read it straight back off
+    --    the account, so the erasure was one click deep against the only party it
+    --    constrained. A29's DELETE answers both: there is no row to read wrong, and
+    --    no reinstatement to undo it.
+    --
+    --    WHAT REPLACES THE ADMIN'S READING IS THE AUDIT ROW, and that is founder
+    --    decision A29: "We definitely need the name. Nobody will accept an audit
+    --    trail where things are just going up and down, but not for which person."
+    --    The subject's recorded address is captured at write time onto the
+    --    Organisation's monetary-impact audit, which is what makes it immutable and
+    --    what stops the console resolving a subject by joining to a live table it
+    --    has just emptied.
     -- ---------------------------------------------------------------------
     perform pg_temp.become(v_admin);
     select i.invitation_id into v_token
@@ -255,22 +327,19 @@ begin
     perform pg_temp.become(v_gone);
     perform public.accept_organisation_invitation(v_token::text);
 
-    -- SAME TRICK AS B, FOR THE SAME REASON. Move the account's address before the
-    -- removal, so a writer that erased and re-recorded is caught by the VALUE.
+    -- SAME TRICK AS B, FOR THE SAME REASON, AND IT IS WHAT MAKES THE AUDIT
+    -- ASSERTION MEAN SOMETHING. Move the ACCOUNT's address so it no longer matches
+    -- the RECORDED one. The audit row must carry the recorded value; a writer that
+    -- resolved the subject live off auth.users would carry c-gone-moved and fail
+    -- loudly instead of passing on a coincidence.
     update auth.users set email = 'c-gone-moved@test.local' where id = v_gone;
 
-    -- ...AND THE SAME TRICK AGAIN, FOR THE DATE. `v_rec is not null` cannot tell a
-    -- preserved date from a re-stamped one, and neither can a plain before/after
-    -- comparison: now() is frozen for the whole transaction, so a writer that
-    -- erased and re-recorded would stamp a byte-identical timestamp and the
-    -- assertion would stay green over a broken writer. That is the same blindness
-    -- the address assertions above were fixed for, left behind on the date.
-    --
-    -- Fix it the same way — give the row a value the operation under test could not
-    -- possibly produce. Erase the triple and record it again anchored 90 days back
-    -- (erase-then-record is the permitted way to change a recorded address; case K
-    -- asserts both halves). Any writer that re-stamps now() lands 90 days away and
-    -- is caught by the comparison.
+    -- Anchor the recorded triple 90 days back, the same device case B uses. Nothing
+    -- below asserts the DATE any more -- the row that carried it is deleted -- but
+    -- the anchor keeps this row visibly distinct from anything a writer could
+    -- produce from a frozen now(), which is what stops a future assertion on the
+    -- audit row being satisfied by an accident. Erase-then-record is the permitted
+    -- way to change a recorded address; case K asserts both halves.
     update public.organisation_membership
        set contact_email             = null,
            contact_email_provenance  = null,
@@ -283,53 +352,68 @@ begin
      where organisation_id = v_org and account_id = v_gone;
 
     perform pg_temp.become(v_admin);
+    select count(*) into v_n from public.list_organisation_members(v_org);
+    assert v_n = 4, 'G: precondition -- expected 4 roster rows before the removal, got ' || v_n;
+
     perform public.remove_organisation_member(v_org, v_gone);
 
-    select m.state, m.role, m.removed_at, m.contact_email,
-           m.contact_email_provenance, m.contact_email_recorded_at
-      into v_state, v_role, v_removed, v_email, v_prov, v_rec
-      from public.organisation_membership m
+    select count(*) into v_n from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_gone;
-    assert v_state = 'removed',   'G: removal did not stamp the state';
-    assert v_removed is not null, 'G: removal did not stamp removed_at';
-    assert v_role = 'member',     'G: removal rewrote the role';
-    assert v_email = 'c-gone@test.local',
-        'G: removal erased the address -- a removed member now reads exactly like one whose address was never held, got '
-        || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot',
-        'G: removal rewrote the provenance of a record it should not have touched, got '
-        || coalesce(v_prov::text, '<null>');
-    assert v_rec = v_anchor,
-        'G: removal MOVED the recorded date of a record it should not have touched -- expected the '
-        || 'anchored ' || v_anchor::text || ', got ' || coalesce(v_rec::text, '<null>')
-        || '. A re-stamped date re-ages a stale snapshot into a fresh-looking one, and the console '
-        || 'tells an admin to check that date before acting on the address.';
+    assert v_n = 0,
+        'G: removal left the membership row standing -- A29 deletes it, and the address with it';
 
-    select r.contact_email_status, r.contact_email into v_status, v_email
-      from public.list_organisation_members(v_org) r where r.account_id = v_gone;
-    assert v_status = 'on_record',
-        'G: a removed member reads ' || coalesce(v_status, '<null>') || ', not on_record -- the console cannot tell '
-        || 'a removed member from one whose address was never held';
-    assert v_email = 'c-gone@test.local', 'G: the read hid the address of a removed member';
     select count(*) into v_n from public.list_organisation_members(v_org);
-    assert v_n = 4, 'G: the roster stopped listing the removed member (got ' || v_n || ' rows, expected 4)';
+    assert v_n = 3, 'G: the roster still lists the removed member (got ' || v_n || ' rows, expected 3)';
 
-    perform public.reinstate_organisation_member(v_org, v_gone);
-    select m.contact_email, m.contact_email_provenance, m.contact_email_recorded_at
-      into v_email, v_prov, v_rec
-      from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_gone;
+    -- THE AUDIT ROW KEEPS THE NAME. This is the assertion that makes the delete
+    -- survivable: without it the console resolves a subject by joining an audit row
+    -- to the live members table, finds nothing, and renders a bare UUID for the one
+    -- act that most needs a name on it.
+    select a.detail ->> 'subject_address' into v_email
+      from public.organisation_audit_log a
+     where a.organisation_id = v_org
+       and a.action = 'organisation.member_removed'
+     order by a.created_at desc, a.id desc
+     limit 1;
     assert v_email = 'c-gone@test.local',
-        'H: reinstatement re-read the address off the account -- the record is older than the removal and must '
-        || 'survive it unchanged, got ' || coalesce(v_email, '<null>');
-    assert v_prov = 'snapshot', 'H: reinstatement rewrote the provenance';
-    -- "no new date" is the third clause of this case's own header, and until now it
-    -- was the one clause never asserted. Anchored, so a re-stamp cannot hide behind
-    -- a frozen now().
-    assert v_rec = v_anchor,
-        'H: reinstatement stamped a NEW recorded date -- expected the anchored ' || v_anchor::text
-        || ', got ' || coalesce(v_rec::text, '<null>')
-        || '. The record is older than the removal and must survive it unchanged, date included.';
+        'G: the removal audit row does not name the person it was about -- expected the RECORDED address '
+        || 'c-gone@test.local, got ' || coalesce(v_email, '<null>')
+        || '. The membership row it used to be resolved from is deleted, so the audit row is the only '
+        || 'surviving record of who was ejected.';
+
+    -- IT IS THE RECORDED ADDRESS, NOT A LIVE LOOKUP. auth.users still carries
+    -- c-gone-moved@test.local (moved above, exactly as case B moves it), so a writer
+    -- that resolved the subject off the account instead of off the membership row
+    -- lands on the wrong string and fails the assertion above rather than passing on
+    -- a coincidence.
+    select u.email into v_status from auth.users u where u.id = v_gone;
+    assert v_status = 'c-gone-moved@test.local',
+        'G: precondition -- the account address was supposed to have moved, got ' || coalesce(v_status, '<null>');
+
+    -- AND NEVER INTO public.audit_log, which no RPC can erase. An address written
+    -- there would outlive every erasure ADR-0057 promises.
+    assert not exists (
+        select 1 from public.audit_log a
+         where a.action = 'organisation.member_removed'
+           and a.target_id = v_org
+           and a.detail::text like '%c-gone%'),
+        'G: the removal wrote an address into public.audit_log, which is not erasable through any RPC';
+
+    -- H. Reinstatement is retired: there is no readmission path left that could
+    --    re-read an address off the account, which is half of what ADR-0057 §6
+    --    objected to. Re-admission is an ordinary invitation.
+    v_raised := false; v_err := null;
+    begin
+        perform public.reinstate_organisation_member(v_org, v_gone);
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised, 'H: reinstate_organisation_member did not raise -- A29 retired it';
+    assert v_err like '%we do not want this function%',
+        'H: retirement message missing: ' || coalesce(v_err, '<null>');
+    select count(*) into v_n from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_gone;
+    assert v_n = 0, 'H: the retired stub resurrected a deleted membership row';
+
     -- Put it back before the closer's scenario reasons about addresses.
     update auth.users set email = 'c-gone@test.local' where id = v_gone;
 
@@ -433,32 +517,26 @@ begin
     --    right that ADR-0057 §8 defers: it is what stops a future writer replacing
     --    a value an admin has already acted on, leaving a recorded_at describing a
     --    value that came from somewhere else.
+    --
+    --    ON v_joiner, NOT v_gone. This case used to ratchet the removed member's
+    --    row, which was available precisely because removal left it standing. A29
+    --    deletes it, so an UPDATE there would match zero rows, raise nothing, and
+    --    every refusal below would report a pass over a guard it never reached.
+    --    v_joiner is an active member carrying a recorded address, which is the row
+    --    the ratchet actually exists to protect.
     -- ---------------------------------------------------------------------
     v_raised := false; v_err := null;
     begin
         update public.organisation_membership
            set contact_email = 'edited-in-place@test.local'
-         where organisation_id = v_org and account_id = v_gone;
+         where organisation_id = v_org and account_id = v_joiner;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
     assert v_raised, 'K: a recorded address was edited in place -- recorded_at now describes a different value';
     assert v_err like '%written once%',
         'K: the in-place edit was refused for the WRONG reason: ' || coalesce(v_err, '');
 
-    -- Rewriting the provenance in place is the same defect wearing the provenance
-    -- column's clothes: 'confirmed' stops meaning anybody proved anything.
-    v_raised := false; v_err := null;
-    begin
-        update public.organisation_membership
-           set contact_email_provenance = 'confirmed'
-         where organisation_id = v_org and account_id = v_gone;
-    exception when others then v_raised := true; v_err := sqlerrm;
-    end;
-    assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
-    assert v_err like '%written once%',
-        'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
-
-    -- MOVING THE DATE UNDER AN UNCHANGED ADDRESS IS THE THIRD FORM OF THE SAME
+    -- MOVING THE DATE UNDER AN UNCHANGED ADDRESS IS THE SECOND FORM OF THE SAME
     -- DEFECT, and the guard did not cover it until this was written. An UPDATE
     -- touching only recorded_at cleared the all-three early-out, cleared both null
     -- branches, and reached the final IF with the two compared columns unchanged --
@@ -475,7 +553,7 @@ begin
     begin
         update public.organisation_membership
            set contact_email_recorded_at = now() + interval '1000 days'
-         where organisation_id = v_org and account_id = v_gone;
+         where organisation_id = v_org and account_id = v_joiner;
     exception when others then v_raised := true; v_err := sqlerrm;
     end;
     assert v_raised,
@@ -489,10 +567,10 @@ begin
        set contact_email             = null,
            contact_email_provenance  = null,
            contact_email_recorded_at = null
-     where organisation_id = v_org and account_id = v_gone;
+     where organisation_id = v_org and account_id = v_joiner;
     select m.contact_email into v_email
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_gone;
+     where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email is null, 'K: the ratchet refused an ERASURE -- erasure is never refused';
 
     -- ...and recording again after an erasure is the permitted way to change a
@@ -501,12 +579,38 @@ begin
        set contact_email             = 're-recorded@test.local',
            contact_email_provenance  = 'snapshot',
            contact_email_recorded_at = now()
-     where organisation_id = v_org and account_id = v_gone;
-    select m.contact_email into v_email
+     where organisation_id = v_org and account_id = v_joiner;
+    select m.contact_email, m.contact_email_provenance into v_email, v_prov
       from public.organisation_membership m
-     where m.organisation_id = v_org and m.account_id = v_gone;
+     where m.organisation_id = v_org and m.account_id = v_joiner;
     assert v_email = 're-recorded@test.local',
         'K: the ratchet refused a record after an erasure -- write-once became write-never';
+    assert v_prov = 'snapshot', 'K: the re-record did not take the provenance it was given';
+
+    -- REWRITING THE PROVENANCE IN PLACE IS THE THIRD FORM, and it is probed LAST
+    -- for a reason worth writing down. The trigger refuses a CHANGE, so a probe
+    -- that writes a row's existing value is not a probe at all -- the update is a
+    -- no-op, nothing raises, and the assertion passes over a guard it never
+    -- reached. v_joiner arrives at this case reading 'confirmed' (case A: an
+    -- addressed accept), so the snapshot -> confirmed probe this case has always
+    -- used had to move behind the erase-and-re-record above, which puts the row
+    -- back on 'snapshot' first. The direction matters: 'confirmed' silently
+    -- appearing under an address nobody proved is the version of this defect that
+    -- makes the marker worthless.
+    v_raised := false; v_err := null;
+    begin
+        update public.organisation_membership
+           set contact_email_provenance = 'confirmed'
+         where organisation_id = v_org and account_id = v_joiner;
+    exception when others then v_raised := true; v_err := sqlerrm;
+    end;
+    assert v_raised, 'K: a recorded provenance was rewritten in place -- ''confirmed'' no longer means anybody proved anything';
+    assert v_err like '%written once%',
+        'K: the provenance rewrite was refused for the WRONG reason: ' || coalesce(v_err, '');
+    select m.contact_email_provenance into v_prov
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_joiner;
+    assert v_prov = 'snapshot', 'K: the refused provenance rewrite still landed, got ' || v_prov;
 
     -- ---------------------------------------------------------------------
     -- L. ACL + STRUCTURE. The 0018/0032 grant-loss shape, and the tempting join.
