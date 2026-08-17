@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "5d50f833",
+      "tip": "c5cae412",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4289,7 +4289,7 @@
             "count": 26,
             "building": 0
           },
-          "notes": "BREAKER 2 MERGED 2026-08-17 as c5cae412 (merge commit, PR #1186) into integ/post-2217-wave. Carries: Licences page + seat orders (A34), licence ladder + iris glyph (A40), invitation email + custom message (A35), iOS invite sheet + the invited address decides (A39), invite web pages both URL schemes (A37), CI apply-staging tag + edge function deploy (A36), the cross-lane invitation guard fix (A43), three corrected Help contracts, and migration 0131. GREEN AT MERGE: console 540/0, shared email core 85/0, SQL 60/60, migration ordinals, function redefinition diff, migration plan logic, sql-test-rig self-tests, Help contract. RED AT MERGE, KNOWN AND EXPECTED: Portal E2E - it runs against LIVE staging, which cannot hold 0129-0131 until this merges. It clears once they are applied. CARL'S NEXT STEPS IN ORDER: (1) apply migrations 0129, then 0130, then 0131 - 0127 and 0128 are already on staging; A36's new apply-staging-* tag applies schema without shipping an iOS build. (2) deploy the console with scripts/deploy-console.sh from a clean staging tip. (3) then run A-T27, A-T28, A-T30 and A-T31. A-T29 is stamped to WAIT for A45 - it describes the Apple default which is not built. LINKED HELP PR: myclick-help #96, head 147ac81, still OPEN - it carries the corrected Help for this wave including two published facts that had gone false.",
+          "notes": "BREAKER 2 MERGED 2026-08-17 as c5cae412 (merge commit, PR #1186) into integ/post-2217-wave. SCHEMA APPLIED to staging 2026-08-17 via tag apply-staging-2026-08-17-1, run 32020774940, CONCLUSION SUCCESS - migrations 0129/0130/0131 applied, edge functions deployed, TestFlight job correctly SKIPPED. That is A36's new tag working on its first real use: schema without an app ship, on ubuntu, no mac-mini needed. NOTE the documented recipe tags origin/staging, but these migrations were on the wave branch (staging was at 0128), so the tag went on the MERGE COMMIT instead - sound, because the job's three guards are the tag prefix checked twice plus --require-staging looking at the connection string, none of which care which branch the tag sits on. PROMOTION PR #1210 now OPEN: integ/post-2217-wave -> staging, 32 commits, 94 files, ~12.1k lines, carrying BOTH the Organisation breaker and the Light Table/capture work from other sessions. First full iOS suite run against this branch. THREE REDS UNDER TRIAGE: Build & test (iOS simulator) failed at 10m1s - the expected test wall, since integ merges are not CI-gated; Help contract failed because #1210 is a NEW PR needing its own help-pr line (added after that run, and the gate reads the stale event payload so it needs a fresh event); Portal E2E failed at 31s, which is now SUSPICIOUS rather than expected because the migrations it was waiting for have landed - either its run started before the apply finished, or it is a new finding. CONSOLE NOT YET DEPLOYED - deploy-console.sh runs from a clean staging tip, so the new console reaches Carl only after #1210 merges.",
           "onDeviceBuild": null,
           "branches": [
             {
@@ -4489,10 +4489,11 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
-          "pr": 1186,
+          "pr": 1210,
           "prs": [
             1103,
-            1186
+            1186,
+            1210
           ],
           "mergedAtSha": "22424660"
         }
@@ -4506,7 +4507,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5a0d5aa6",
+      "tip": "a34a452b",
       "deviceBuild": null
     }
   ],
