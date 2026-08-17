@@ -2985,7 +2985,11 @@ var body: some View {
                                           durationSeconds: $0.durationSeconds,
                                           movieTiming: $0.movieTiming)
             },
-            posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height))
+            posterPixelSize: CGSize(width: frame.displayRender.width, height: frame.displayRender.height),
+            // A92 — the smoother belongs to the SAME controller that supplied the clock above, so the
+            // filter can never be advanced by one playhead while being reset by another. `drivenBy` nil
+            // (a still, a Live Photo, a parked clip) carries nil through and draws the sealed boxes.
+            smoother: surface?.markerSmoother)
     }
 
     /// Is the EMBEDDED RENDER MOVIE eligible to paint this plate's picture? Hoisted out of `plate`'s body so

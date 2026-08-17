@@ -3,7 +3,8 @@
 -- CANONICAL DEFINITION (ADR-0050). Edit in place; never via a migration.
 
 -- ---------------------------------------------------------------------------
--- invite_organisation_members_by_email(organisation, addresses[], role, expiry, product)
+-- invite_organisation_members_by_email(organisation, addresses[], role, expiry,
+--                                      product, message)
 --   -> one row per input address, IN INPUT ORDER
 --
 -- PASTE A CLASS LIST, PRESS ONCE. This is the console's whole add-a-member path
@@ -13,10 +14,10 @@
 -- SEND THE GOOD ONES. A four-hundred-line paste with one typo in it must not roll
 -- back three hundred and ninety-nine good invitations, and it must not silently
 -- drop the typo either. So every PER-ADDRESS refusal is a RETURNED ROW carrying a
--- reason, never a raise, and the whole thing is one transaction. Only three things
--- raise, and all three are about the call rather than an address: the caller is not
--- an admin of an ACTIVE Organisation, the array is null or empty, or the array is
--- longer than the cap.
+-- reason, never a raise, and the whole thing is one transaction. Only FOUR things
+-- raise, and all four are about the call rather than an address: the caller is not
+-- an admin of an ACTIVE Organisation, the array is null or empty, the array is
+-- longer than the cap, or (A30) the batch's message carries a web address.
 --
 -- ===========================================================================
 -- A28 (founder decision 2026-08-14) — THE INVITATION CARRIES THE LICENCE IT PROMISES
@@ -73,6 +74,36 @@
 -- dressed as helpfulness. An administrator who decides somebody should be invited with
 -- no licence after all says so on the Members row — setting the licence to None
 -- releases the hold and sends the invitation.
+-- ===========================================================================
+--
+-- ===========================================================================
+-- A30 (founder decision 2026-08-15) — THE ADMINISTRATOR'S OWN MESSAGE
+-- ===========================================================================
+-- p_message IS PER BATCH, exactly as p_product is. This modal already commits to
+-- one-choice-for-the-whole-paste for the licence, and a message box per address would
+-- turn a pasted class list back into a form to fill in. It is written onto EVERY row of
+-- the batch rather than onto a batch entity, because there is no batch entity: the
+-- invitation row is the outbox (0125). That is also why re-send composes for free — the
+-- message is already on the row resend_organisation_invitation_email re-queues, and the
+-- claim reads it off there.
+--
+-- BLANK IS STORED AS NULL. An empty message and no message are one fact, and two
+-- spellings of one fact is how a renderer ends up drawing a "Message from Greenfield
+-- Preparatory" heading over nothing. 0130's CHECK makes the normalisation the only
+-- representable outcome rather than merely the usual one.
+--
+-- A MESSAGE CONTAINING A WEB ADDRESS RAISES, AND IT RAISES FOR THE WHOLE CALL. It joins
+-- the three existing raises — not an admin, no addresses, over the cap — because all
+-- four are facts about the CALL rather than about any one address, and the per-address
+-- rule (send the good ones, never roll back three hundred and ninety-nine) does not
+-- apply to a message that is the same for all of them. There is nothing to salvage: a
+-- batch minted with the link stripped out would be a batch the administrator did not
+-- ask for. The rule and its sentence live in _organisation_invitation_message_refusal;
+-- see that function's header for what counts as a web address and what deliberately
+-- does not.
+--
+-- IT IS CHECKED BEFORE THE ORGANISATION ROW IS LOCKED, so a refused message never takes
+-- the lock and never blocks a colleague mid-paste.
 -- ===========================================================================
 --
 -- THE OUTCOME VOCABULARY IS CLOSED AND SERVER-SIDE, the same instinct 0112 applied
@@ -176,7 +207,8 @@ create or replace function public.invite_organisation_members_by_email(
     p_addresses       text[],
     p_role            public.organisation_role default 'member',
     p_expiry          timestamptz default (now() + interval '14 days'),
-    p_product         public.licence_product default null
+    p_product         public.licence_product default null,
+    p_message         text default null
 )
 returns table (
     address       text,
@@ -203,6 +235,7 @@ declare
     v_awaiting  integer := 0;
     v_refusal   text;
     v_spare     uuid;
+    v_message   text;
 begin
     if not public.is_organisation_admin(p_organisation_id) then
         raise exception 'invite_organisation_members_by_email: caller is not an admin of %', p_organisation_id
@@ -215,6 +248,26 @@ begin
         raise exception 'invite_organisation_members_by_email: % addresses in one request; the limit is 200. Paste them in smaller batches.',
             array_length(p_addresses, 1);
     end if;
+
+    -- A30 — THE MESSAGE. Normalised to NULL-or-something first, so the length check and
+    -- the CHECK on the column are both looking at what will actually be stored.
+    v_message := nullif(btrim(coalesce(p_message, '')), '');
+
+    -- The cap is the column's, restated here only so the administrator gets a sentence
+    -- with a number in it instead of a constraint name. 0130's CHECK is the enforcement.
+    if length(v_message) > 500 then
+        raise exception 'invite_organisation_members_by_email: your message is % characters; the limit is 500. Nothing was invited.',
+            length(v_message);
+    end if;
+
+    -- A30 — a web address in the message raises for the WHOLE call. See the header:
+    -- this is a fact about the call, not about any one address, so it joins the three
+    -- refusals above rather than becoming a per-address outcome word.
+    v_refusal := public._organisation_invitation_message_refusal(v_message);
+    if v_refusal is not null then
+        raise exception 'invite_organisation_members_by_email: %  Nothing was invited.', v_refusal;
+    end if;
+    v_refusal := null;
 
     -- LOCK ORDER STEP 1 — ORGANISATION. Serialises the whole batch's
     -- check-then-insert against another admin inviting the same people at the same
@@ -296,12 +349,16 @@ begin
             continue;
         end if;
 
+        -- A30: invitation_message is the SAME value on every row of the batch. It is a
+        -- copy per row rather than a pointer to one because the invitation row is the
+        -- outbox and has to be self-sufficient — the claim reads one row and composes
+        -- the whole mail from it, and re-send re-queues one row a week later.
         insert into public.organisation_invitation
             (organisation_id, created_by, role, expiry, max_uses, addressee_email,
-             email_state, email_available_at, email_occurred_at)
+             email_state, email_available_at, email_occurred_at, invitation_message)
         values
             (p_organisation_id, auth.uid(), v_role, v_expiry, 1, v_norm,
-             'pending', now(), now())
+             'pending', now(), now(), v_message)
         returning id into v_new;
 
         v_invited     := v_invited + 1;
@@ -391,7 +448,14 @@ begin
                            'role', v_role,
                            'product', p_product,
                            'seats_reserved', v_reserved,
-                           'awaiting_seat', v_awaiting)
+                           'awaiting_seat', v_awaiting,
+                           -- A30: WHETHER there was a message, never WHAT it said.
+                           -- audit_log is not erasable through any RPC, so the
+                           -- administrator's own words written here would outlive
+                           -- every erasure ADR-0057 promises, exactly as an address
+                           -- would. A boolean answers "was one attached" and stores
+                           -- nothing a person wrote.
+                           'message', v_message is not null)
     );
 
     -- Organisation audit (A24): counts only — never addresses (ADR-0057).
@@ -403,7 +467,14 @@ begin
                            'role', v_role,
                            'product', p_product,
                            'seats_reserved', v_reserved,
-                           'awaiting_seat', v_awaiting)
+                           'awaiting_seat', v_awaiting,
+                           -- A30: WHETHER there was a message, never WHAT it said.
+                           -- audit_log is not erasable through any RPC, so the
+                           -- administrator's own words written here would outlive
+                           -- every erasure ADR-0057 promises, exactly as an address
+                           -- would. A boolean answers "was one attached" and stores
+                           -- nothing a person wrote.
+                           'message', v_message is not null)
     );
 
     -- Kick the Resend drain in the same transaction as the mint. Cron remains the
@@ -423,8 +494,8 @@ begin
 end;
 $$;
 
-comment on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product) is
-    'Register decision 3 / A20 / A28 / A29 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time, AND reserves the licence seat each one promises in the SAME TRANSACTION. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / invited_awaiting_seat / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address. previously_removed is VESTIGIAL since A29: removal deletes the membership row, so a previously removed person has no membership state here at all, takes the ordinary invited path - which now also reserves their seat - and re-inviting them is the whole of the way back. A bad address is never a raise and never a silent drop. A28 (founder decision 2026-08-14) fixed the defect that made the invitation email licence-less by construction: the seat could previously only be reserved from the Members row AFTER the mail had already been queued. Mint and reserve are now one transaction, so there is no ordering window and deliberately no timing workaround. p_product is NULL-able and the console never sends null - the invite modal offers Streaming or Photographer only, because inviting somebody with no licence is meaningless; NULL is the members-table control''s None, kept reachable here because that control did not change. SHORTFALL IS MINT-AND-WAIT: forty addresses against twelve spare seats mints forty, reserves twelve, and holds twenty-eight at email_state = ''awaiting_seat'' with the promised product and the reason on the row - never a failed batch, and never a mail promising a licence that was not reserved. The drain claims only pending, so it skips them with no special case, and they go the moment a seat is reserved. Shares _take_spare_seat_if_any and _organisation_seat_reservation_refusal with the two console licence controls, so the pool cannot be counted one way for a member, another for an invitation and a third at mint. Locks the organisation row so a concurrent admin cannot create a duplicate or hand out the same seat. Writes ONE audit row for the batch, carrying no address, plus one per reservation, because "who gave this person a seat" must be answerable whether it was allocated here or from the Members row a week later.';
+comment on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product, text) is
+    'Register decision 3 / A20 / A28 / A29 — mints one ADDRESSED, single-use invitation per address, admin-gated, up to 200 at a time, AND reserves the licence seat each one promises in the SAME TRANSACTION. Returns one row per input address in INPUT ORDER with a closed outcome word: invited / invited_awaiting_seat / already_a_member / previously_removed / already_invited / duplicate_in_request / not_an_address. previously_removed is VESTIGIAL since A29: removal deletes the membership row, so a previously removed person has no membership state here at all, takes the ordinary invited path - which now also reserves their seat - and re-inviting them is the whole of the way back. A bad address is never a raise and never a silent drop. A28 (founder decision 2026-08-14) fixed the defect that made the invitation email licence-less by construction: the seat could previously only be reserved from the Members row AFTER the mail had already been queued. Mint and reserve are now one transaction, so there is no ordering window and deliberately no timing workaround. p_product is NULL-able and the console never sends null - the invite modal offers Streaming or Photographer only, because inviting somebody with no licence is meaningless; NULL is the members-table control''s None, kept reachable here because that control did not change. SHORTFALL IS MINT-AND-WAIT: forty addresses against twelve spare seats mints forty, reserves twelve, and holds twenty-eight at email_state = ''awaiting_seat'' with the promised product and the reason on the row - never a failed batch, and never a mail promising a licence that was not reserved. The drain claims only pending, so it skips them with no special case, and they go the moment a seat is reserved. Shares _take_spare_seat_if_any and _organisation_seat_reservation_refusal with the two console licence controls, so the pool cannot be counted one way for a member, another for an invitation and a third at mint. Locks the organisation row so a concurrent admin cannot create a duplicate or hand out the same seat. Writes ONE audit row for the batch, carrying no address, plus one per reservation, because "who gave this person a seat" must be answerable whether it was allocated here or from the Members row a week later. A30 (founder decision 2026-08-15) adds p_message, the administrator''s own words carried into the invitation email as a block headed "Message from <Organisation>" above our own description of what myClick is. It is PER BATCH, exactly as p_product is, and is written onto every row of the batch because the invitation row is the outbox and re-send re-queues one row - which is why re-send composes the message for free. Blank is stored as NULL so there is one spelling of "no message". A MESSAGE CONTAINING A WEB ADDRESS RAISES FOR THE WHOLE CALL, joining the three refusals that were already about the call rather than about an address: this is admin free text leaving our DKIM-signed domain to a stranger, and a batch minted with the link quietly stripped out would be a batch nobody asked for. The rule, and the sentence naming the offending text back, live in _organisation_invitation_message_refusal. The batch audit row records WHETHER a message was attached and never what it said, for the same reason it carries no address.';
 
-revoke execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product) from public, anon;
-grant  execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product) to authenticated;
+revoke execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product, text) from public, anon;
+grant  execute on function public.invite_organisation_members_by_email(uuid, text[], public.organisation_role, timestamptz, public.licence_product, text) to authenticated;

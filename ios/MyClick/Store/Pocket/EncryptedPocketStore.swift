@@ -623,6 +623,88 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try journal.upsert(record)
     }
 
+    /// A89 — what one launch reconcile did, so the caller can log it and a test can assert on it rather than
+    /// on the journal's insides.
+    struct RuleEpochReconcile: Equatable {
+        /// Developed clips the current rule would render differently, journaled as owed. These flow into the
+        /// EXISTING A91 drain (`LightTableSession.reRendersOwedOnLaunch`) — A89 decides who is owed a
+        /// re-development; A91 already knows how to deliver one.
+        var enqueued: [UUID] = []
+        /// Stale-stamped clips proven untouched by the current rule and re-stamped without re-rendering.
+        var confirmedUnchanged: [UUID] = []
+        /// Developed clips carrying no sealed Pass-1 timeline, so there is nothing to evaluate and nothing a
+        /// re-render could replay. Left exactly as they are — NOT stamped, so a later build that can read them
+        /// still gets its chance. Counted rather than silently dropped.
+        var unevaluable: [UUID] = []
+    }
+
+    /// A89 — RE-ENQUEUE ONLY THE CLIPS A RULE CHANGE WOULD ACTUALLY CHANGE. Run once at launch.
+    ///
+    /// The defect: a verdict rule ships, and every clip already developed keeps its old pixels forever, because
+    /// nothing re-examines a finished render. The naive repair — re-develop everything — costs four to five
+    /// minutes per ten-second clip and is unusable on a real strip.
+    ///
+    /// SO THE SELECTOR IS THE CLIP'S OWN SEALED RECORD, ASKED WITH TODAY'S RULE. `clearanceStats` walks the
+    /// sealed timeline and reports what the current floor and bridge decide on it: any demotion or any bridged
+    /// observation means the rule reaches this clip's pixels somewhere, so it must be re-developed; both zero
+    /// means the rule cannot move a single frame of it, whatever its dials say, so re-rendering it would burn
+    /// minutes to produce identical bytes. On Carl's strip that is about two clips out of ten.
+    ///
+    /// COSTS NO DECRYPTION. Every field read here is journal sidecar metadata — the timeline, the stamp, the
+    /// state — so a full strip reconciles without opening one sealed blob or touching a content key.
+    ///
+    /// A CLIP WITH A RECORDED FAILURE IS LEFT ALONE (A69/A13). An automatic re-run of something that already
+    /// failed is the loop that rule exists to stop; the way back is the photographer's Retry.
+    @discardableResult
+    func reconcileRuleEpoch() throws -> RuleEpochReconcile {
+        let current = VideoVerdictRuleEpoch.current
+        var result = RuleEpochReconcile()
+        for var record in try journal.load() {
+            // Developed video only. A `.rendering` clip has no render to be stale — the FIRST-render drain owns
+            // it, and its render will stamp the current epoch when it lands.
+            guard record.originalVideoBlob != nil, record.renderVideoBlob != nil, record.state != .rendering,
+                  record.renderFailure == nil, record.renderRuleEpoch != current else { continue }
+            guard let timeline = record.videoTracks else {
+                result.unevaluable.append(record.id)
+                continue
+            }
+            let clearance = timeline.clearanceStats()
+            if clearance.floorDemotedObservations > 0 || clearance.bridgeHeldObservations > 0 {
+                // Owed. The epoch stamp is deliberately NOT advanced here — `setVideoRender` stamps it when the
+                // re-render actually lands, so a kill between this journal write and that render leaves the clip
+                // still stale and still owed rather than falsely marked current.
+                result.enqueued.append(record.id)
+                // AN ALREADY-OWED CLIP IS NOT REWRITTEN. This runs on every Light Table open, not only at
+                // launch, and an owed clip stays stale-stamped until its re-render lands — so without this the
+                // same records would be re-upserted on every single open until they rendered.
+                guard record.reRenderOwed != true else { continue }
+                record.reRenderOwed = true
+            } else {
+                record.renderRuleEpoch = current
+                result.confirmedUnchanged.append(record.id)
+            }
+            try journal.upsert(record)
+        }
+        return result
+    }
+
+    /// A89 — the verdict-rule epoch a render is recorded as consistent with (`PocketRecord.renderRuleEpoch`).
+    /// O(1) sidecar read. Nil means a render sealed before the stamp existed.
+    func renderRuleEpoch(for id: UUID) throws -> String? {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        return record.renderRuleEpoch
+    }
+
+    /// A89 TEST SEAM — force a record's rule-epoch stamp, to stand up the one state the tests cannot otherwise
+    /// reach: a render sealed under an EARLIER rule. Nothing in the app calls this. It exists because every
+    /// real write path stamps the CURRENT epoch by construction, which is the property under test and so
+    /// cannot also be the way the fixture is built.
+    func forceRuleEpochForTesting(id: UUID, epoch: String?) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        record.renderRuleEpoch = epoch
+        try journal.upsert(record)
+    }
+
     /// A69/A13 — forget a recorded render failure. Called when a render SUCCEEDS, so a clip that failed once and
     /// then worked is not carrying a history that would make its next unrelated failure look terminal.
     ///
@@ -695,6 +777,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // A91 — this render answers any journaled re-development ask, so the ask is no longer owed. Cleared in
         // the SAME upsert as the render it answers: the two facts cannot tear across a crash.
         record.reRenderOwed = nil
+        // A89 — stamp the verdict rule these pixels were decided by, in that same upsert and for the same
+        // reason. A render whose stamp could tear away from it is a render the reconciler would either re-run
+        // for nothing or, worse, leave stale believing it current.
+        record.renderRuleEpoch = VideoVerdictRuleEpoch.current
         try journal.upsert(record)
     }
 

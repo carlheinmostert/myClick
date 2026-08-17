@@ -155,11 +155,16 @@ implemented:
       - ios/MyClick/MyClickApp.swift
       tests: []
   - id: organisation-invitation-link-opens-in-the-app
-    statement: An Organisation invitation link opens in the app when tapped, from an email or a browser alike,
-      and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its
-      own once you are signed in. It keeps for fourteen days, and it is forgotten when you sign out, because an
-      invitation belongs to the account it was sent to, not to the phone it was tapped on.
-    load_bearing: false
+    statement: >-
+      An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and
+      brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its
+      own once you are signed in. It keeps for fourteen days, and signing out forgets it, because an
+      invitation belongs to the account it was sent to and not to the phone it was tapped on. There is one
+      exception and you have to ask for it — if you take the app's offer to sign out and come back on the
+      address an invitation was sent to, that one invitation is carried across that one sign-out and comes
+      back up when you return. Nothing else survives a sign-out, a second sign-out carries nothing, and the
+      carried invitation lapses after about an hour.
+    load_bearing: true
     roles:
     - new
     - member
@@ -173,7 +178,11 @@ implemented:
       - ios/MyClick/Backend/AuthSessionModel.swift
       tests:
       - ios/MyClickTests/Clicks/OrganisationInviteLinksTests.swift
+      - ios/MyClickTests/Clicks/OrganisationInviteHandoverTests.swift
   honest_limits:
+  - One invitation can outlive a sign-out, which is a deliberate exception to the rule that nothing belonging
+    to one account is left sitting in front of the next. It only happens when the person asks for it, it
+    carries one invitation once, and it lapses after about an hour.
   - A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone
     mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than
     letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in

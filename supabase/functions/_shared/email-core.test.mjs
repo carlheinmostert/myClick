@@ -25,6 +25,7 @@ import {
   isRetryableEmailStatus,
   NOTICE_FROM_ADDRESS,
   NOTICE_FROM_MAILBOX,
+  organisationInviteAcceptLine,
   organisationInviteLicenceSentence,
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,
@@ -110,27 +111,43 @@ const inviteDelivery = {
   undeliverable_reason: null,
 };
 
+// A phrase that may straddle a line break in the plain-text half.
+//
+// The step details hang under a numbered heading and are hard-wrapped at around seventy
+// columns so a client cannot re-wrap them to column zero and end the list early. That
+// wrap is COMPUTED — the organisation name and the accept line are both variable length
+// — so its position is not a thing a test can or should pin. Matching on \s+ asserts the
+// sentence and leaves the wrap alone. It is used for `doesNotMatch` as well as `match`:
+// a negative assertion pinned to single spaces would pass on a wrapped copy of the very
+// phrase it exists to forbid.
+const loose = (phrase) => new RegExp(phrase.trim().split(/\s+/).map(
+  (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+).join("\\s+"));
+
+// A30 CONVERTED THE BUILDER TO AN OPTIONS OBJECT, so every call below names what it
+// passes. This helper carries the two fields that are the same in almost every case —
+// the organisation and the address the mail is going to — so a test that is about the
+// licence, or about the steps, reads as being about that and nothing else.
+const invite = (over = {}) =>
+  buildOrganisationInvitationEmail({
+    organisationName: "Greenfield Preparatory",
+    invitationId: inviteDelivery.invitation_id,
+    recipientEmail: inviteDelivery.recipient_email,
+    ...over,
+  });
+
 test("organisation invite subject reads as an org message, not a product blast", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-  );
+  const email = invite();
   assert.equal(email.subject, "Invitation from Greenfield Preparatory");
   // Double brand stacking ("myClick Organisation invited you to myClick") is a
   // common spam-filter cue when the org display name already contains myClick.
-  const stacked = buildOrganisationInvitationEmail(
-    "myClick Organisation",
-    inviteDelivery.invitation_id,
-  );
+  const stacked = invite({ organisationName: "myClick Organisation" });
   assert.equal(stacked.subject, "Invitation from myClick Organisation");
   assert.doesNotMatch(stacked.subject, /invited you to myClick/i);
 });
 
 test("organisation invite carries plain text and simple HTML with the same link", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-  );
+  const email = invite();
   assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
   assert.match(email.html, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
   assert.match(email.html, /<a href=/);
@@ -143,29 +160,22 @@ test("organisation invite carries plain text and simple HTML with the same link"
 });
 
 test("organisation invite HTML escapes a hostile organisation name", () => {
-  const email = buildOrganisationInvitationEmail(
-    '<script>alert(1)</script> Prep',
-    inviteDelivery.invitation_id,
-  );
+  const email = invite({ organisationName: "<script>alert(1)</script> Prep" });
   assert.doesNotMatch(email.html, /<script>/);
   assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep/);
 });
 
 test("organisation invite link is the org-invite page, not /join or console", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-  );
+  const email = invite();
   assert.match(email.text, /https:\/\/myclick\.camera\/org-invite\?invite=77777777-7777-4777-8777-777777777777/);
   assert.doesNotMatch(email.text, /\/join\?/);
   assert.doesNotMatch(email.text, /\/console\?invite=/);
 });
 
 test("organisation invite email carries no one-tap sign-in credential", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-  );
+  const email = invite();
+  // "Sign in as <address>" is an INSTRUCTION, not a credential: A30 names the account
+  // the invitation works from and still hands over nothing that signs anybody in.
   assert.doesNotMatch(email.text + email.html, /magic.?link|one-tap|sign-in link|password/i);
   assert.doesNotMatch(email.subject + email.text + email.html, /\p{Extended_Pictographic}/u);
 });
@@ -219,17 +229,16 @@ test("organisation invite Resend request uses the invitation id for idempotency"
 // ---------------------------------------------------------------------------
 
 test("A28: the invite names the licence and says who is paying, in text and HTML alike", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-    undefined,
-    "photographer",
-  );
+  const email = invite({ heldProduct: "photographer" });
   for (const [part, body] of [["text", email.text], ["html", email.html]]) {
     assert.match(body, /Photographer licence/, `${part} does not name the licence`);
+    // A30 FOLDED THIS INTO THE LEDE. It used to be its own paragraph reading
+    // "Greenfield Preparatory is covering a Photographer licence for you"; the
+    // invitation and the licence are one fact, so they are now one sentence. What is
+    // asserted is unchanged: the Organisation is named as the one covering it.
     assert.match(
       body,
-      /Greenfield Preparatory is covering a Photographer licence for you/,
+      /Greenfield Preparatory has invited you to join them on myClick, and they are covering a Photographer licence for you/,
       `${part} does not say the Organisation is covering it`,
     );
     assert.match(body, /nothing is billed to you/, `${part} does not say the reader is not billed`);
@@ -239,12 +248,7 @@ test("A28: the invite names the licence and says who is paying, in text and HTML
 });
 
 test("A28: a streaming invite names streaming, and never the other product", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-    undefined,
-    "streaming",
-  );
+  const email = invite({ heldProduct: "streaming" });
   assert.match(email.text, /Streaming licence/);
   assert.match(email.text, /receive the photos they send/);
   assert.doesNotMatch(email.text, /Photographer/);
@@ -254,14 +258,10 @@ test("A28: a streaming invite names streaming, and never the other product", () 
 test("A28: the licence paragraph NEVER carries a price", () => {
   // Founder decision, 2026-08-14: name the product, never the rand price. The reader
   // is not paying, and a number invites exactly the arithmetic the paragraph exists
-  // to make unnecessary.
+  // to make unnecessary. A30 moved the sentence into the lede and re-states the licence
+  // at the foot of step 3, so this now guards TWO places rather than one.
   for (const product of ["photographer", "streaming", null]) {
-    const email = buildOrganisationInvitationEmail(
-      "Greenfield Preparatory",
-      inviteDelivery.invitation_id,
-      undefined,
-      product,
-    );
+    const email = invite({ heldProduct: product });
     for (const body of [email.subject, email.text, email.html]) {
       assert.doesNotMatch(body, /\bR\s?\d/, `a rand figure reached the reader for ${product}`);
       assert.doesNotMatch(body, /[$€£]\s?\d/, `a currency figure reached the reader for ${product}`);
@@ -272,12 +272,7 @@ test("A28: the licence paragraph NEVER carries a price", () => {
 });
 
 test("A28: no licence says so plainly rather than promising one", () => {
-  const email = buildOrganisationInvitationEmail(
-    "Greenfield Preparatory",
-    inviteDelivery.invitation_id,
-    undefined,
-    null,
-  );
+  const email = invite({ heldProduct: null });
   assert.match(email.text, /No licence comes with this invitation/);
   assert.match(email.html, /No licence comes with this invitation/);
   assert.doesNotMatch(email.text, /Photographer licence|Streaming licence/);
@@ -288,19 +283,20 @@ test("A28: no licence says so plainly rather than promising one", () => {
 
 test("A28: an unknown product fails loud rather than telling a stranger the wrong thing", () => {
   assert.throws(
-    () =>
-      buildOrganisationInvitationEmail(
-        "Greenfield Preparatory",
-        inviteDelivery.invitation_id,
-        undefined,
-        "concierge",
-      ),
+    () => invite({ heldProduct: "concierge" }),
     /unsupported organisation licence product concierge/,
   );
   // The sentence builder is exported so the console-side copy and this can be checked
   // against one source, and it refuses the same way on its own.
   assert.throws(
     () => organisationInviteLicenceSentence("Greenfield Preparatory", "concierge"),
+    /unsupported organisation licence product/,
+  );
+  // A30 added a SECOND place the product is spelled out — the last line of step 3 —
+  // and it must refuse a stranger product too. A builder that threw in one place and
+  // guessed in the other would be a half-guard.
+  assert.throws(
+    () => organisationInviteAcceptLine("Greenfield Preparatory", "concierge"),
     /unsupported organisation licence product/,
   );
 });
@@ -326,30 +322,283 @@ test("A28: a delivery with no held_product at all reads as no licence, never as 
 });
 
 test("A28: the licence paragraph escapes a hostile organisation name in the HTML", () => {
-  const email = buildOrganisationInvitationEmail(
-    "<script>alert(1)</script> Prep",
-    inviteDelivery.invitation_id,
-    undefined,
-    "streaming",
-  );
+  const email = invite({
+    organisationName: "<script>alert(1)</script> Prep",
+    heldProduct: "streaming",
+  });
   assert.doesNotMatch(email.html, /<script>/);
-  // The name appears in the licence sentence too, so escaping has to hold there and
-  // not only in the greeting line above it.
-  assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep is covering a Streaming licence/);
+  // THE ASSERTION MOVED WITH THE COPY, and this is the one that was not obvious.
+  // It used to read "... Prep is covering a Streaming licence", a phrase that stopped
+  // existing when A30 folded the licence into the lede. The PROPERTY is unchanged and
+  // is the whole point of the test: the organisation name is escaped in the sentence
+  // that names the licence, not only in a greeting line above it. So the phrase is
+  // re-pointed at where that sentence now is, rather than the test being softened to
+  // something that would pass without proving it.
+  assert.match(
+    email.html,
+    /&lt;script&gt;alert\(1\)&lt;\/script&gt; Prep has invited you to join them on myClick, and they are covering a Streaming licence/,
+  );
+  // A30 puts the name in TWO more places — step 1's install-link line and, when there
+  // is no licence, the accept line. Escaping has to hold in all of them.
+  assert.match(
+    email.html,
+    loose("&lt;script&gt;alert(1)&lt;/script&gt; Prep will send you an install link"),
+  );
+  const noLicence = invite({
+    organisationName: "<script>alert(1)</script> Prep",
+    heldProduct: null,
+  });
+  assert.doesNotMatch(noLicence.html, /<script>/);
+  assert.match(
+    noLicence.html,
+    loose("Accepting puts you in &lt;script&gt;alert(1)&lt;/script&gt; Prep"),
+  );
 });
 
 test("A28: the licence copy carries no emoji and still names no person", () => {
   for (const product of ["photographer", "streaming", null]) {
-    const email = buildOrganisationInvitationEmail(
-      "Greenfield Preparatory",
-      inviteDelivery.invitation_id,
-      undefined,
-      product,
-    );
+    const email = invite({ heldProduct: product });
     assert.doesNotMatch(email.subject + email.text + email.html, /\p{Extended_Pictographic}/u);
     // ADR-0056: the email names the ORGANISATION and never a person at it.
     assert.doesNotMatch(email.text, /administrator|admin |staff member|on behalf of [A-Z]/);
   }
+});
+
+// ---------------------------------------------------------------------------
+// A30 — THREE STEPS, AND THE ADDRESS SAID OUT LOUD.
+//
+// The defect these tests guard is not hypothetical and did not come from a code review.
+// The founder tapped a real invitation link while signed in as a different account and
+// the app reported success. An addressed invitation is not a bearer token — accept
+// refuses any caller whose confirmed address does not match — and the mail never said
+// which address it worked from. Step 2 is that fix, and it is the reason the rest of
+// this rewrite happened at all.
+// ---------------------------------------------------------------------------
+
+test("A30: the mail is three numbered steps, in order, in both halves", () => {
+  const email = invite({ heldProduct: "photographer" });
+
+  assert.match(email.text, /\n1\. GET THE APP\n/);
+  assert.match(email.text, /\n2\. SIGN IN AS newparent@example\.test\n/);
+  assert.match(email.text, /\n3\. OPEN YOUR INVITATION\n/);
+  assert.ok(
+    email.text.indexOf("1. GET THE APP") < email.text.indexOf("2. SIGN IN AS") &&
+      email.text.indexOf("2. SIGN IN AS") < email.text.indexOf("3. OPEN YOUR INVITATION"),
+    "the plain-text steps are out of order",
+  );
+
+  // An ordered list, so a client that strips the styling still numbers them.
+  assert.match(email.html, /<ol[ >]/);
+  assert.equal((email.html.match(/<li[ >]/g) ?? []).length, 3);
+  assert.match(email.html, /<strong>Get the app<\/strong>/);
+  assert.match(email.html, /<strong>Sign in as newparent@example\.test<\/strong>/);
+  assert.match(email.html, /<strong>Open your invitation<\/strong>/);
+});
+
+test("A30: STEP 2 NAMES THE ADDRESS THE INVITATION WORKS FROM", () => {
+  // The whole change. Naming it costs nothing, because the mail is already sitting in
+  // that inbox — and not naming it is what let somebody accept while signed in as
+  // somebody else and be told it worked.
+  const email = invite({ recipientEmail: "someone.else@example.test", heldProduct: "streaming" });
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    assert.match(body, /someone\.else@example\.test/, `${part} never names the address`);
+    // \s+ rather than a literal space: the plain-text half hard-wraps the step details
+    // at around seventy columns so the hanging indent survives a client that would
+    // otherwise re-wrap them to column zero, and the sentence straddles a break.
+    assert.match(
+      body,
+      /only works from that\s+account/,
+      `${part} does not say the invitation is bound to that account`,
+    );
+  }
+});
+
+test("A30: a mail with no address to name is refused rather than sent with a gap", () => {
+  // No silent fallback. "Sign in as " followed by nothing is worse than no email: it
+  // reads as a broken message from a product whose entire pitch is that it is careful.
+  for (const bad of [undefined, null, "", "   "]) {
+    assert.throws(
+      () => invite({ recipientEmail: bad, heldProduct: "photographer" }),
+      /requires the address it was sent to/,
+      `a recipient of ${JSON.stringify(bad)} was allowed through`,
+    );
+  }
+});
+
+test("A30: step 1 promises no link it cannot keep, and agrees with the landing page", () => {
+  const email = invite({ heldProduct: "photographer" });
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    assert.match(body, loose("not on the App Store yet"), `${part} does not say there is no listing`);
+    assert.match(
+      body,
+      loose("Greenfield Preparatory will send you an install link"),
+      `${part} does not say who sends the install link`,
+    );
+    // The two claims the old copy made and could not keep. web/org-invite/index.html
+    // offers NO download by deliberate decision, and a public TestFlight link was
+    // declined because anybody ever forwarded one could install the app.
+    assert.doesNotMatch(
+      body,
+      /the page will offer the app download/i,
+      `${part} still promises a download the landing page does not offer`,
+    );
+    assert.doesNotMatch(body, /testflight/i, `${part} leaks a TestFlight link`);
+  }
+});
+
+test("A30: the licence is named again at the foot of step 3, where the thumb is", () => {
+  assert.match(
+    invite({ heldProduct: "photographer" }).text,
+    loose("Your Photographer licence starts working the moment you accept."),
+  );
+  assert.match(
+    invite({ heldProduct: "streaming" }).html,
+    loose("Your Streaming licence starts working the moment you accept."),
+  );
+});
+
+test("A30: with no licence, step 3 promises nothing and still says accepting is worth it", () => {
+  const email = invite({ heldProduct: null });
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    assert.match(
+      body,
+      loose("Accepting puts you in Greenfield Preparatory"),
+      `${part} does not say what accepting does`,
+    );
+    assert.match(
+      body,
+      loose("If they add a licence for you later it starts working on its own"),
+      `${part} does not say a later licence needs nothing from them`,
+    );
+    // It must not invent one. "starts working the moment you accept" is a promise
+    // about a seat that was never reserved.
+    assert.doesNotMatch(
+      body,
+      loose("licence starts working the moment you accept"),
+      `${part} promises a licence nobody reserved`,
+    );
+  }
+  assert.equal(
+    organisationInviteAcceptLine("Greenfield Preparatory", null),
+    organisationInviteAcceptLine("Greenfield Preparatory", ""),
+    "an empty product and a null product are the same state",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// A30 — THE ADMINISTRATOR'S OWN MESSAGE
+// ---------------------------------------------------------------------------
+
+const MESSAGE = "Sports day is on Friday.\nBring a hat.";
+
+test("A30: the message is a block headed with the ORGANISATION, never a person", () => {
+  const email = invite({ heldProduct: "photographer", adminMessage: MESSAGE });
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    assert.match(body, /Message from Greenfield Preparatory/, `${part} has no heading`);
+    assert.match(body, /Sports day is on Friday/, `${part} does not carry the message`);
+    assert.match(body, /Bring a hat/, `${part} lost the second line`);
+    // ADR-0056. Staff display names are E2EE and organisation_membership has no name
+    // column, so the acting administrator is architecturally unnameable — the heading
+    // says the school and could not say anything else even if we wanted it to.
+    assert.doesNotMatch(
+      body,
+      /Message from [a-z0-9._%+-]+@/i,
+      `${part} headed the block with an address`,
+    );
+  }
+});
+
+test("A30: the message sits under the lede and above our own description of myClick", () => {
+  // The Organisation's words come before ours. A school's sentence about which shoot
+  // this is beats our sentence about what a camera does, for a reader deciding in two
+  // seconds whether the mail is for them.
+  const email = invite({ heldProduct: "streaming", adminMessage: MESSAGE });
+  for (const [part, body] of [["text", email.text], ["html", email.html]]) {
+    const lede = body.indexOf("has invited you to join them on myClick");
+    const block = body.indexOf("Message from Greenfield Preparatory");
+    const ours = body.indexOf("myClick is a camera that keeps your people");
+    assert.ok(lede >= 0 && block >= 0 && ours >= 0, `${part} is missing one of the three blocks`);
+    assert.ok(lede < block, `${part} puts the message above the lede`);
+    assert.ok(block < ours, `${part} puts our description above the Organisation's words`);
+  }
+});
+
+test("A30: A HOSTILE MESSAGE IS ESCAPED, AND THE NEWLINES SURVIVE THE ESCAPING", () => {
+  // THE ORDER OF THE TWO TRANSFORMS IS THE SAFETY PROPERTY. The message is multi-line
+  // where the organisation name is not, so this is the one place in the mail where
+  // escaping is not a single call: newline -> <br> must happen AFTER escaping, or a
+  // writer doing it the other way round escapes their own <br> tags and then "fixes"
+  // that by exempting them, which reopens the hole.
+  const email = invite({
+    heldProduct: "photographer",
+    adminMessage: "<script>alert(1)</script>\n<b>bold</b> & \"quoted\"",
+  });
+  assert.doesNotMatch(email.html, /<script>/);
+  assert.doesNotMatch(email.html, /<b>bold<\/b>/);
+  assert.match(email.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;<br>&lt;b&gt;bold&lt;\/b&gt;/);
+  assert.match(email.html, /&amp; &quot;quoted&quot;/);
+  // And the <br> we inserted is a real tag, not an escaped one.
+  assert.doesNotMatch(email.html, /&lt;br&gt;/);
+  // The plain-text half keeps the break as a break.
+  assert.match(email.text, /<script>alert\(1\)<\/script>\n<b>bold<\/b>/);
+});
+
+test("A30: a CRLF message does not smuggle a carriage return into the HTML", () => {
+  const email = invite({ heldProduct: "photographer", adminMessage: "one\r\ntwo\rthree" });
+  assert.doesNotMatch(email.html, /\r/);
+  assert.match(email.html, /one<br>two<br>three/);
+  assert.match(email.text, /one\ntwo\nthree/);
+});
+
+test("A30: no message, or a blank one, draws no heading at all", () => {
+  // An empty "Message from Greenfield Preparatory" over nothing is exactly the sort of
+  // thing that reaches an inbox once and is remembered for a year.
+  for (const value of [undefined, null, "", "   ", "\n\n", 42]) {
+    const email = invite({ heldProduct: "photographer", adminMessage: value });
+    assert.doesNotMatch(
+      email.text,
+      /Message from/,
+      `a message of ${JSON.stringify(value)} drew a plain-text heading`,
+    );
+    assert.doesNotMatch(
+      email.html,
+      /Message from/,
+      `a message of ${JSON.stringify(value)} drew an HTML heading`,
+    );
+  }
+});
+
+test("A30: the plain-text heading is ruled to its own length, whatever the org is called", () => {
+  const email = invite({ organisationName: "St Ann's", heldProduct: "streaming", adminMessage: "Hi." });
+  assert.match(email.text, /Message from St Ann's\n---------------------\nHi\./);
+});
+
+test("A30: the Resend request carries the address in the body AND the envelope", () => {
+  const request = buildOrganisationInvitationResendRequest(
+    { ...inviteDelivery, held_product: "photographer", invitation_message: MESSAGE },
+    "re_test",
+  );
+  const body = JSON.parse(request.init.body);
+  assert.deepEqual(body.to, ["newparent@example.test"]);
+  // The envelope alone was the old state of affairs, and it is what somebody signed in
+  // as a different account never saw.
+  assert.match(body.text, /2\. SIGN IN AS newparent@example\.test/);
+  assert.match(body.html, /<strong>Sign in as newparent@example\.test<\/strong>/);
+  assert.match(body.text, /Message from Greenfield Preparatory/);
+  assert.match(body.html, /Message from Greenfield Preparatory/);
+});
+
+test("A30: a delivery with no invitation_message at all is the ordinary case", () => {
+  // The pre-A30 delivery shape carries no such field, and most invitations after A30
+  // still carry no message. `undefined` must draw no block and must not reach the copy.
+  const request = buildOrganisationInvitationResendRequest(
+    { ...inviteDelivery, held_product: "streaming" },
+    "re_test",
+  );
+  const body = JSON.parse(request.init.body);
+  assert.doesNotMatch(body.text, /Message from/);
+  assert.doesNotMatch(body.html, /Message from/);
+  assert.doesNotMatch(body.text + body.html, /undefined/);
 });
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ import {
   roleLabel,
   auditActionLabel,
 } from "../../web/console/views.js";
-import { MEMBER, PHOTOGRAPHER, INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
+import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
 test("escapeHtml neutralises the five dangerous characters", () => {
   assert.equal(escapeHtml(`<script>&"'`), "&lt;script&gt;&amp;&quot;&#39;");
@@ -168,6 +168,46 @@ test("an address CONFIRMED by invitation is not described as one we merely read 
 
 test("an unrecognised address status renders verbatim rather than blank", () => {
   assert.equal(contactNote({ address_status: "some_future_state" }), "some_future_state");
+});
+
+// ---------------------------------------------------------------------------
+// A30 — THE ROW WHOSE ADDRESS THE RETENTION SWEEP LET GO
+// ---------------------------------------------------------------------------
+
+test("a swept invitation still appears, and says what happened to its address", () => {
+  // THE WHOLE POINT OF address_status ON AN INVITATION ROW. The sweep nulls
+  // addressee_email thirty days after the invitation died. Rendering `row.address`
+  // straight would print an empty cell -- and list_organisation_member_rows selecting
+  // on the address alone would have removed the row entirely, silently, from the table
+  // an administrator reads to answer "did we ever invite this person".
+  const html = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(html.includes("Address removed"), "the swept row renders no address and no reason");
+  assert.ok(
+    html.includes("30 days after this invitation ended"),
+    "the row never says WHY the address is gone",
+  );
+  // And the row is still a cancelled invitation, which is a separate fact from its
+  // address being gone.
+  assert.ok(html.includes("Cancelled"));
+});
+
+test("a swept invitation does NOT claim it never had an address", () => {
+  // "No address on the invitation" already exists on this table for a cohort link,
+  // which genuinely never named anybody. A swept row is the opposite: it named
+  // somebody and we let the name go on purpose. One sentence for both would tell an
+  // administrator their addressed invitation was never addressed.
+  const swept = renderMemberRows([SWEPT_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(!swept.includes("No address on the invitation"));
+
+  // The other half of the pair, so this test cannot pass by the sentence having been
+  // deleted outright: a row that really never had an address still says so.
+  const cohort = renderMemberRows(
+    [{ ...INVITATION, address: null, address_status: "addressed" }],
+    null,
+    { canAdmin: true, dash: DASH },
+  );
+  assert.ok(cohort.includes("No address on the invitation"));
+  assert.ok(!cohort.includes("Address removed"));
 });
 
 test("your own row still reads You, and carries your recorded address so drift is visible", () => {
@@ -847,22 +887,65 @@ test("the comment stripper actually strips, so these guards are measuring the pa
   // pass for the wrong reason.
   assert.ok(readFileSync(consoleDir("views.js"), "utf8").includes("// Pure rendering."));
   assert.ok(!views.includes("// Pure rendering."));
-  assert.ok(views.includes("Request these changes"), "the stripper ate the code as well");
+  assert.ok(views.includes("Update licences"), "the stripper ate the code as well");
 });
 
-test("nothing on this console offers to buy, pay for or purchase anything", () => {
-  // There is no payment rail for an Organisation and no invoice behind any button.
-  // The commit control records a REQUEST, and a word that implies otherwise would
-  // be the console lying about what the press does.
+test("nothing on this console reads as a card checkout, because it is not one", () => {
+  // THIS GUARD USED TO SAY SOMETHING ELSE, and the change is the change. It read
+  // "nothing offers to buy, pay for or purchase anything", because the commit control
+  // recorded a REQUEST over a function that minted nothing, and a word implying
+  // otherwise would have been the console lying about what the press does.
+  //
+  // The control now places an ORDER: the seats go live, and an invoice follows on
+  // terms. So the rule is no longer "never imply a purchase" -- it is "never imply the
+  // WRONG KIND of purchase". Buy, Purchase and Checkout all describe a card at a till:
+  // money first, goods after, and a receipt in between. What actually happens here is
+  // the opposite and is what schools recognise -- seats first, invoice after, payable
+  // in thirty days through a finance office. A button reading Checkout would send an
+  // administrator looking for a card field that does not exist, and would misdescribe
+  // the one thing about this page that is commercially unusual.
   for (const [name, source] of [["index.html", html], ["views.js", views]]) {
     for (const word of [/\bbuy\b/i, /\bpurchase/i, /\bcheckout\b/i, /\bpay now\b/i]) {
-      assert.ok(!word.test(source), `${name} uses ${word} on a surface that charges nobody`);
+      assert.ok(!word.test(source), `${name} uses ${word} on a surface that is invoiced, not charged`);
     }
   }
 });
 
-test("the commit control is labelled as a request", () => {
-  assert.ok(views.includes("Request these changes"));
+test("the commit control is labelled as an order, and the terms are beside it", () => {
+  // "Request these changes" is gone with the framing it described. The words the
+  // button may now use are only true because place_organisation_seat_order
+  // provisions -- the copy change and the provisioning change shipped together,
+  // because either alone would be a lie.
+  assert.ok(views.includes("Update licences"));
+  assert.ok(!views.includes("Request these changes"), "the rejected framing is still on the page");
+  assert.ok(views.includes("Seats go live at once."));
+  assert.ok(views.includes("We invoice afterwards, payable in 30 days."));
+  assert.ok(
+    !views.includes("Nothing is charged until we settle with you"),
+    "the page still says nothing is charged, over a control that now provisions",
+  );
+});
+
+test("THE MONEY IS RENDERED AND NEVER COMPUTED", () => {
+  // Every rand on the Licences page arrives from get_organisation_billing,
+  // quote_organisation_seat_order or list_organisation_flow_topups, already rounded by
+  // a server that rounds in a CHAIN. A renderer that multiplied a seat count by a unit
+  // price would get each line individually right and the total out by a cent at some
+  // discounts -- and the page would then quote one figure while the order recorded
+  // another, on the one screen in the product built for somebody spending money.
+  //
+  // The guard is deliberately about the SHAPE rather than about any one expression:
+  // no price literal may appear in this file at all, in any form.
+  for (const literal of [/\b99\.00\b/, /\b49\.00\b/, /\b0\.50\b/, /\bvat_rate\b/i]) {
+    assert.ok(!literal.test(views), `views.js carries a price literal (${literal})`);
+  }
+  // And nothing multiplies a seat count by anything. The one arithmetic operator this
+  // file is allowed near money is the percentage width of the Flow bar, which is a
+  // drawing rather than a figure.
+  assert.ok(
+    !/_unit_ex_vat\s*\*/.test(views),
+    "views.js multiplies a unit price, which is the server's job",
+  );
 });
 
 test("no rule anywhere carries a dashed or dotted underline", () => {

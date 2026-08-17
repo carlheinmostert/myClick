@@ -47,9 +47,9 @@
           "statement": "The three places the app shows its own name as a mark — the sign-in screen, the What's New header, and the cover the app switcher shows in place of your last screen — now draw the same mark, so they cannot drift apart. It reads my in the surrounding colour and Click in the app's accent colour, and VoiceOver still reads it as one word, myClick. The treatment belongs to the mark only. The word myClick inside an ordinary sentence is left alone, because colouring half a word mid-sentence reads as a mistake rather than as branding."
         },
         {
-          "hash": "fbf74dce1e46f23a43708eef600d4120d0a791398b50ffc3cc330ca2ce951138",
+          "hash": "941d0cb7a691854b7bcecbf4e9be9791a3dd56d1df77aa5cdc784697fcbb8f78",
           "id": "organisation-invitation-link-opens-in-the-app",
-          "load_bearing": false,
+          "load_bearing": true,
           "roles": [
             "member",
             "new"
@@ -58,7 +58,7 @@
             "home",
             "join"
           ],
-          "statement": "An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its own once you are signed in. It keeps for fourteen days, and it is forgotten when you sign out, because an invitation belongs to the account it was sent to, not to the phone it was tapped on."
+          "statement": "An Organisation invitation link opens in the app when tapped, from an email or a browser alike, and brings up the invitation itself. Tapped while signed out, the invitation is kept and comes up on its own once you are signed in. It keeps for fourteen days, and signing out forgets it, because an invitation belongs to the account it was sent to and not to the phone it was tapped on. There is one exception and you have to ask for it — if you take the app's offer to sign out and come back on the address an invitation was sent to, that one invitation is carried across that one sign-out and comes back up when you return. Nothing else survives a sign-out, a second sign-out carries nothing, and the carried invitation lapses after about an hour."
         },
         {
           "hash": "9086193bf9e1543524d0b3dc086ebef1c3f5a9e3eac1584fe58901e015e67e0d",
@@ -138,6 +138,7 @@
         "icons": []
       },
       "honest_limits": [
+        "One invitation can outlive a sign-out, which is a deliberate exception to the rule that nothing belonging to one account is left sitting in front of the next. It only happens when the person asks for it, it carries one invitation once, and it lapses after about an hour.",
         "A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in about a second and a half and have no recording HUD to explain a hold.",
         "Some development-only diagnostics are intentionally outside the user contract.",
         "The shell's steadiness depends on which camera state each view observes. A view that observes the whole viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather than one the structure guarantees on its own."
@@ -196,7 +197,7 @@
           "statement": "My Clicks Hub shows the account's Clicks and routes pending membership, photographer, guardian and opt-in work to the relevant detail surface."
         },
         {
-          "hash": "84ce551ed7c392c0fba4939631ee8ef7246e12a556feb44bfcf9fd5a7bcb28f8",
+          "hash": "41b437037b93be85fa267ec0aa12829d98a5b9b697630b090f0f42f9eab37760",
           "id": "organisation-invitation-accept",
           "load_bearing": true,
           "roles": [
@@ -206,7 +207,47 @@
           "screens": [
             "join"
           ],
-          "statement": "An Organisation invitation names the Organisation and the role it offers before asking anything of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under your own account, and a licence held for you becomes active at the same moment. An invitation that has expired, been cancelled or already been used reads as not available — the app deliberately does not say which, because the link may be in hands it was never meant for."
+          "statement": "An Organisation invitation names the Organisation and the role it offers before asking anything of you, and joining happens only when you accept. Accepting makes you a member of that Organisation under your own account. If your invitation email named a licence, the Organisation that invited you is paying for it — nothing is billed to you, and it starts working the moment you accept. An invitation that has expired, been cancelled or already been used reads as not available — the app deliberately does not say which, because the link may be in hands it was never meant for."
+        },
+        {
+          "hash": "9549308e6d672bdf95a81800257078492268154c3ae258d4f589270238da2b67",
+          "id": "organisation-invitation-invited-address-decides",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "An Organisation invitation that was sent to a named address can only be accepted by that address. Already being a member of the Organisation, or one of its admins, does not change the answer. Tap one while signed in on a different account and the app tells you so plainly instead of appearing to work. It names the address you are signed in as, and never the address the invitation was sent to — the person it was meant for already knows that, so printing it could only tell the wrong person something new. A refused tap costs the invitation nothing. It is still there for whoever it was sent to."
+        },
+        {
+          "hash": "3c904f129ced103eeb920b06fa208152b9f4ad5f056f7ef8be5d43b5b3ffc80a",
+          "id": "organisation-invitation-sheet-reads-in-full",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "The Organisation invitation sheet is as tall as its own words. It used to open at a fixed height that cut its explanation to a single truncated line, so the part a reader most needed was the part they could not see. Its buttons now sit side by side on one row, the action for the state you are in beside Close, except just after you have joined, where Done stands alone rather than next to a Close that would mean the same thing."
+        },
+        {
+          "hash": "dd7a0c6d502567d09d3a69b65c3b83c85cd9de4747b553b79d0788e4e8f99edf",
+          "id": "organisation-invitation-switch-account-offer",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "When an invitation is refused because you are on the wrong account, the app offers to sign you out so you can come back on the invited address. It is an offer and never happens on its own — signing out costs you a re-authentication, and the account you are on may well be the one you want. The card says what it will do before you agree to it. Take it and your invitation is held while you sign back in with your passkey, and it comes straight back up when you return. Signing back in proves you control the invited address rather than simply claiming it."
         },
         {
           "hash": "7b11fa50af276cf22a8de3ff3eb511666521002a31c1e4f360c0c09329c5a0dd",
@@ -267,7 +308,9 @@
         "icons": []
       },
       "honest_limits": [
-        "Member removal and opt-out are forward-only for copies already exported."
+        "Member removal and opt-out are forward-only for copies already exported.",
+        "An invitation carried across a sign-out is held for that one sign-out and for about an hour. That is deliberately short — it is a journey in progress, not storage. A second sign-out carries nothing, and if it lapses nothing is lost, because the invitation is still in the invitee's inbox and the link still works.",
+        "If the address on your account has changed since you joined an Organisation, an invitation addressed to your old address is refused. Nothing is damaged, but the app cannot tell that apart from a forwarded link and does not try to."
       ],
       "id": "clicks-membership-premises",
       "mental_model": "Membership, photographer permission, administration and recognised-person opt-in are separate relationships.",
@@ -279,6 +322,18 @@
     {
       "build": "current",
       "facts": [
+        {
+          "hash": "2e235a596bbbeb72d4466aa268610aa56c78732e40349af72b69d36ce337ff10",
+          "id": "a-tightened-rule-reaches-clips-already-developed",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review"
+          ],
+          "statement": "When the rule that decides which faces stay clear is tightened, the clips you have already developed are not left behind on the old one. The next time the app opens it reads each finished clip's own frame-by-frame record and asks whether the new rule would actually change it. A clip it would change is marked as owing a fresh develop — the same ask you could have made yourself, and you still choose when to take it. A clip the new rule provably would not change is left exactly as it is and recorded as already current, so it is not re-examined on every launch for the rest of its life. Nothing is re-rendered behind your back and nothing you already have is taken away."
+        },
         {
           "hash": "9d1f7d50e56232b0647dd4b32ffee9a4d7eadb3bd52da4aaddb3ae85da5923a2",
           "id": "diagnostic-files-carry-the-scratch-posture",
@@ -353,7 +408,9 @@
         "icons": []
       },
       "honest_limits": [
-        "Encrypted working items persist until their lifecycle completes or the user discards them."
+        "Encrypted working items persist until their lifecycle completes or the user discards them.",
+        "A finished clip whose frame-by-frame record cannot be read is left untouched when the rule tightens, and looked at again the next time the app opens, rather than being guessed about either way.",
+        "A clip finished before clips began recording which rule they were made under counts as unknown rather than as current, so it is examined exactly as a stale one would be. That is deliberate, because the safe reading of not knowing is to look."
       ],
       "id": "encrypted-pocket",
       "mental_model": "Pocket items are encrypted local working copies with a durable journal and explicit shredding lifecycle.",
@@ -667,6 +724,32 @@
             "import-review"
           ],
           "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
+        },
+        {
+          "hash": "b6f151e06fa1ed6291608bc99713f9819f2556f836a976f311ddc67578e36377",
+          "id": "video-face-markers-follow-smoothly",
+          "load_bearing": false,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it. The marker also does not blink out on the frames where the camera's detector briefly lost the face - wherever the picture holds a blur, a marker describes it, so a blurred person is always there to tap."
+        },
+        {
+          "hash": "f3e2ee5a3f142e786fc4f1afff841820e41ffe9af3c663556ec1fd16d6fb93a3",
+          "id": "video-renders-catch-up-with-a-tightened-rule",
+          "load_bearing": true,
+          "roles": [
+            "photographer"
+          ],
+          "screens": [
+            "capture-review",
+            "import-review"
+          ],
+          "statement": "When an app update tightens the rule that decides which faces in a clip are shown clear, clips you already developed are brought up to date rather than left as they were. Opening the Light Table re-develops only the clips the new rule would actually change; the rest are left alone because their pictures would come out identical. A clip being brought up to date shows its developing treatment while it works."
         }
       ],
       "failures": [
@@ -745,7 +828,7 @@
           "statement": "myClick stops following a face once it has not seen it for a set number of frames — about a second and a half of video at Good or Best, and about three quarters of a second at Better, which records twice as many frames a second. A face that turns up after that, even in the same spot, is treated as somebody new and judged on its own. This is why a decision the app made about one person cannot quietly carry over to whoever stands there next — without it, a stranger who walked out of shot and a recognised person who walked into the same spot a minute later would be followed as one person, and recognising the second one would have uncovered the first."
         },
         {
-          "hash": "491b7f6803915feb61082c87bb1c5f997413a3fcf73e98b00eb4664467f48222",
+          "hash": "e050b2dd75acb2cd83f2a9bad120c9a5db389eaeacc59971a5b5821d6a196dd5",
           "id": "camera-comes-back-once-and-says-so",
           "load_bearing": false,
           "roles": [
@@ -754,7 +837,7 @@
           "screens": [
             "camera"
           ],
-          "statement": "If the camera stops working part-way through, myClick starts it again for you and tells you it did. The message is headed Camera restarted rather than Capture failed, because nothing you had already taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that is the part that costs you something. It never does this quietly. A camera that fixed itself in silence would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only does it once. If the camera stops again after that, myClick stops trying and tells you the camera is unavailable, rather than looping behind a reassuring sentence."
+          "statement": "If the camera stops working part-way through, myClick starts it again for you and tells you it did. The message is headed Camera restarted rather than Capture failed, because nothing you had already taken was lost, and it says plainly that a clip you were recording ended where the camera stopped — that is the part that costs you something. It never does this quietly. A camera that fixed itself in silence would leave you thinking it had merely glitched, and would hide the fault from us as well. It also only does it once. If the camera stops again after that, myClick stops trying and tells you the camera is unavailable, rather than looping behind a reassuring sentence. Tapping record checks one more thing — that the camera is actually sending pictures, not merely claiming to run. If it has gone quiet, myClick restarts it there and then, says so, and your recording carries on; and if a recording somehow still gets no pictures at all, it stops itself within a few seconds and tells you plainly, instead of letting you film nothing until you give up."
         },
         {
           "hash": "340b42d998a9a9183808018f98f649f843b4af64b67b261bcdee18d377ac65ab",
@@ -865,7 +948,7 @@
         "Leaving myClick for more than a short while with a clip still finishing will still stop the work. The extra time is a grace window iOS grants, not an open-ended one, and myClick does not carry on working in the background past it. The clip is set aside rather than lost, and it starts again from where the app can pick it up rather than from the exact frame it stopped on, so a long clip left for a long while can take a while to finish once you are back.",
         "Asking every frame to prove itself costs a little the other way - someone the clip correctly recognises can blur for a stretch where the match genuinely drops, a long look away from the camera being the usual case. On those frames the score cannot tell them from a stranger, and myClick covers what it cannot back rather than extending trust across it. That trade is deliberate.",
         "Clips finished before frame-by-frame checking existed carry decision records written under the old rule, and the new check can only read what those records kept. Some overwrote the very scores the check reads. All of them scored each frame against the whole circle at once rather than against the one person being shown, so on an old clip a stranger who merely resembles someone - anyone in the circle, or their sunglasses photo - can still pass. Neither can be repaired after the fact, because the measurements that would tell the difference were deliberately never kept. Old clips only live on the Light Table until you develop or discard them, which bounds how long this lasts. New recordings do not have any of it - what the app measured, for the right person, is what is kept, untouched.",
-        "The restart only catches a camera that has actually stopped. A camera that keeps running but misbehaves is a different fault and this does not fire for it, so not every camera problem ends in a Camera restarted message.",
+        "Away from the record button, the restart only catches a camera that has actually stopped. A camera that claims to run while sending no pictures is caught at the moment you tap record — that is where it would cost you a clip — but a silently frozen preview you are only looking at is not detected until you either tap record or the camera admits it has stopped. So not every camera problem ends in a Camera restarted message.",
         "Restarting the camera does not recover the recording that was interrupted. The clip ends where the camera stopped; there is no way to pick it up again from there."
       ],
       "id": "mode-a-capture",
@@ -1489,6 +1572,20 @@
           "statement": "Settings has a Viewfinder section with one switch, \"Show zoom pill\". It is on by default so the zoom factor stays on the camera. Turn it off to hide the pill when you are not zooming — it can still appear while you drag."
         },
         {
+          "hash": "4432746c44e14330df69054e9a6f0c5353212767e6c58058e58f2cb20817b164",
+          "id": "sign-in-gate-names-a-held-organisation-invitation",
+          "load_bearing": true,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "join",
+            "settings"
+          ],
+          "statement": "If you signed out on purpose to come back on the address an Organisation invitation was sent to, the sign-in screen says so instead of meeting you with a bare prompt. It names the Organisation you are part-way through joining and tells you the invitation is held until you are done, so giving up a session does not read as having lost it. It never prints the address the invitation was sent to. This is an unauthenticated screen on a phone that has just been signed out, which is exactly where a forwarded link ends up — the real recipient already knows which address it went to, so showing it here could only tell the wrong person something new. When the Organisation's name is not known, the screen says the same thing without it rather than leaving a gap."
+        },
+        {
           "hash": "a21a050748bd4c40da83c7138e8547c112479c7f0cda3f319edef87b22b32fc3",
           "id": "sign-in-screen-shows-the-mark",
           "load_bearing": false,
@@ -1526,6 +1623,7 @@
       },
       "honest_limits": [
         "Some support information is technical and does not change product behavior.",
+        "The sign-in screen shows one held invitation at a time. If a Click invitation and an Organisation invitation are somehow both waiting, the Click one is the one you see.",
         "myClick's signature colour has not been chosen yet. The mark follows whatever accent colour the app is currently using, so the Click half will change colour when the real one is picked.",
         "Your own account name is one free-text field. It is not split into a first name and a surname, because we will not guess where someone's surname starts in their own name."
       ],
@@ -1868,6 +1966,30 @@
             "join"
           ],
           "statement": "The join page presents a myClick invitation handoff without exposing private Click contents."
+        },
+        {
+          "hash": "9b77d6907b3e014851b7f03f057e2419b4dc249f85e92998334620ff089b233f",
+          "id": "join-no-install-route",
+          "load_bearing": false,
+          "roles": [
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "While myClick is in closed testing the join page offers no way to install the app. It says so plainly instead of showing a button that goes nowhere, and it does not point the reader at the person who invited them, because another parent cannot add a tester."
+        },
+        {
+          "hash": "552f2f89574f9cf483e371c3ef80d267ce449934dd7a15df6ccfb4c926cefe00",
+          "id": "join-open-per-build-flavour",
+          "load_bearing": false,
+          "roles": [
+            "new"
+          ],
+          "screens": [
+            "join"
+          ],
+          "statement": "The page offers two labelled open-in-the-app links, one for the public build and one for the test build, because the custom URL scheme differs per build flavour and a web page cannot detect which flavour is installed."
         }
       ],
       "failures": [],
@@ -1879,7 +2001,9 @@
         "icons": []
       },
       "honest_limits": [
-        "The web handoff cannot complete membership without the app and account flow."
+        "The web handoff cannot complete membership without the app and account flow.",
+        "There is no install route from this page during closed testing, and the person who sent the invitation cannot create one either — only the myClick team can add a tester.",
+        "The page cannot tell which build flavour is installed, so it asks the reader to pick the link matching the app on their phone rather than guessing for them."
       ],
       "id": "web-join",
       "mental_model": "The web page validates the visible link shape and directs the person to continue in myClick.",

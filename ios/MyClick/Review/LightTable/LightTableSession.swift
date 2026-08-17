@@ -621,6 +621,29 @@ final class LightTableSession: ObservableObject {
         store: EncryptedPocketStore,
         roster: [(id: UUID, name: String)]
     ) throws -> [LightTableFrame] {
+        // A89 — RECONCILE THE VERDICT RULE BEFORE READING THE FRAMES, so a clip the current rule would render
+        // differently is already journaled as owed by the time `loadAll` reads it, and rides out on the SAME
+        // load through `applyLoadedFrames` into A91's existing drain. Reconciling after the read would leave the
+        // asks invisible until the next open.
+        //
+        // ON EVERY OPEN, NOT ONLY AT LAUNCH, AND DELIBERATELY. This is the one path both the UI open and the
+        // test/harness `load()` share, it costs sidecar reads with no decryption, and it is idempotent — a
+        // stamped clip is skipped and an already-owed one is not rewritten. Hanging it off a launch-once hook
+        // would buy nothing and add a second thing to keep true.
+        //
+        // NOT FAIL-LOUD. A reconcile that throws must not cost the photographer the Light Table itself: the
+        // failure mode it guards is stale pixels, which is exactly what happens if it does nothing, so it
+        // degrades to today's behaviour rather than to a dead surface. It is reported, never swallowed.
+        do {
+            let reconciled = try store.reconcileRuleEpoch()
+            if !reconciled.enqueued.isEmpty || !reconciled.unevaluable.isEmpty {
+                print("[LightTable] A89 rule-epoch reconcile: \(reconciled.enqueued.count) owed a re-development, "
+                      + "\(reconciled.confirmedUnchanged.count) confirmed unchanged, "
+                      + "\(reconciled.unevaluable.count) had no sealed timeline to judge")
+            }
+        } catch {
+            print("[LightTable] A89 rule-epoch reconcile failed, clips may hold pixels from an older rule: \(error)")
+        }
         var loaded = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
         // IDENTITY HEAL (build-1518 lens ledger fix). A recognised face that persisted with a name but NO
         // `personID` — a legacy pre-c7ae3a5a sidecar, or a face re-labelled by an identify path before those

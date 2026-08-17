@@ -89,8 +89,32 @@ implemented:
       - ios/MyClick/Store/Pocket/PocketJournal.swift
       tests:
       - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
+  - id: a-tightened-rule-reaches-clips-already-developed
+    statement: When the rule that decides which faces stay clear is tightened, the clips you have already
+      developed are not left behind on the old one. The next time the app opens it reads each finished clip's
+      own frame-by-frame record and asks whether the new rule would actually change it. A clip it would change
+      is marked as owing a fresh develop — the same ask you could have made yourself, and you still choose when
+      to take it. A clip the new rule provably would not change is left exactly as it is and recorded as already
+      current, so it is not re-examined on every launch for the rest of its life. Nothing is re-rendered behind
+      your back and nothing you already have is taken away.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    evidence:
+      code:
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      tests:
+      - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
   honest_limits:
   - Encrypted working items persist until their lifecycle completes or the user discards them.
+  - A finished clip whose frame-by-frame record cannot be read is left untouched when the rule tightens, and
+    looked at again the next time the app opens, rather than being guessed about either way.
+  - A clip finished before clips began recording which rule they were made under counts as unknown rather than
+    as current, so it is examined exactly as a stale one would be. That is deliberate, because the safe reading
+    of not knowing is to look.
   failures: []
 planned:
   status: none

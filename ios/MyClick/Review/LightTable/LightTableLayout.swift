@@ -1370,8 +1370,17 @@ enum LoupeTapSafety {
 /// leaves the whole result in a SINGLE space, which is what makes the `extras` below safe to concatenate.
 ///
 /// VANISH, NOT FREEZE. `faces(onFrame:)` is empty for a frame no track was observed on, so a marker disappears
-/// when its subject is occluded and returns when the tracker re-acquires it — no freeze, no interpolation (a
-/// marker that lags its own blur defeats the purpose).
+/// when its subject is occluded and returns when the tracker re-acquires it. Nothing here invents a box for a
+/// frame that has none — the smoothing below moves an EXISTING box, it never manufactures one, so an occluded
+/// subject still has no marker rather than a stale one drifting where they used to be.
+///
+/// SMOOTHED, SINCE A92 (device build 2410, Carl: the markers sit on the faces now but are "still very
+/// jittery"). The sealed per-frame boxes shimmer — measured across the whole device dump, the raw centre
+/// reverses direction by 0.05 face widths between consecutive frames, and the raw WIDTH breathes by 0.027
+/// on top of that — so the drawn rect goes through `TrackMarkerSmoother` before it is scaled into poster space.
+/// The smoother is the caller's, one per playhead; `TrackMarkerSmoothing` carries the measurements and the
+/// reasoning, and the filter itself is the viewfinder's `RectOneEuro` rather than a second one. Passing nil
+/// is the honest "this surface has no continuous playhead" and draws the sealed boxes verbatim.
 ///
 /// DISPLAY ONLY. A track face is a per-frame PROJECTION of the sealed Pass-1 timeline, recomputed every tick;
 /// the strip markers are `.allowsHitTesting(false)` and nothing here is ever written back to the persisted
@@ -1413,11 +1422,16 @@ enum StripTrackMarkers {
     ///     is drawn. The caller mirrors the loupe's `trackingSurface` ladder to pick it.
     ///   - posterPixelSize: the pixel size of the image the plate draws (`frame.displayRender`) — the space
     ///     `StripMarkerLayer` projects against.
+    ///   - smoother: this surface's A92 display-side box filter (`EmbeddedRenderMovieController.markerSmoother`),
+    ///     or nil to draw the sealed boxes verbatim. Never share one between surfaces: it carries per-track
+    ///     state keyed to ONE playhead.
     /// - Returns: the faces to draw, ALL in poster pixel space.
+    @MainActor
     static func faces(posterFaces: [FaceRecord],
                       timeline: VideoTrackTimeline?,
                       surface: Surface?,
-                      posterPixelSize: CGSize) -> [FaceRecord] {
+                      posterPixelSize: CGSize,
+                      smoother: TrackMarkerSmoother?) -> [FaceRecord] {
         // FALLS BACK TO THE POSTER SET, NEVER TO A GUESS, in the honest gaps: a still or a legacy clip sealed
         // before the timeline existed, the static-poster moments, and the handful of ticks before the
         // controller's async track load lands (`nativeVideoSize` still zero). All draw today's poster markers
@@ -1438,9 +1452,14 @@ enum StripTrackMarkers {
         else { return posterFaces }
         let sx = posterPixelSize.width / movieExtent.width
         let sy = posterPixelSize.height / movieExtent.height
-        let tracked = timeline.faces(onFrame: frameIndex,
-                                     nativeSize: surface.nativeVideoSize,
-                                     transform: surface.preferredTransform)
+        let raw = timeline.faces(onFrame: frameIndex,
+                                 nativeSize: surface.nativeVideoSize,
+                                 transform: surface.preferredTransform)
+        // A92 — smooth in MOVIE space, BEFORE the poster scale, so the loupe and this surface share one set
+        // of filter constants instead of each inheriting its own extent's units. Driven by the playhead in
+        // SECONDS, not by `frameIndex`: the filter adapts per second and a frame index cannot express the
+        // interval between two ticks on a clip that is not 30 fps.
+        let tracked = (smoother?.smoothed(raw, seconds: surface.currentSeconds) ?? raw)
             .map { record -> FaceRecord in
                 var face = record
                 // `record.rect` is already upright MOVIE space; carry it the rest of the way into POSTER space.

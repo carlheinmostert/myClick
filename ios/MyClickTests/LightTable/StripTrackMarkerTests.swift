@@ -29,6 +29,7 @@ import CoreGraphics
 ///
 /// What is genuinely still device-only: a real Live Photo cannot be produced on a simulator at all. Same honest
 /// limit `TrackMarkerTapRouterTests` documents for the loupe's tap routing.
+@MainActor
 final class StripTrackMarkerTests: XCTestCase {
 
     // MARK: - fixtures
@@ -80,9 +81,11 @@ final class StripTrackMarkerTests: XCTestCase {
         let size = CGSize(width: 200, height: 200)   // poster == movie extent: isolate time from geometry
 
         let atStart = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
-                                              surface: surface(at: 0), posterPixelSize: size)
+                                              surface: surface(at: 0), posterPixelSize: size,
+                                              smoother: nil)
         let atEnd = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
-                                            surface: surface(at: 2), posterPixelSize: size)
+                                            surface: surface(at: 2), posterPixelSize: size,
+                                            smoother: nil)
 
         XCTAssertEqual(atStart.count, 1)
         XCTAssertEqual(atEnd.count, 1)
@@ -93,15 +96,24 @@ final class StripTrackMarkerTests: XCTestCase {
                           "a marker that reads the same at t=0 and t=end is pinned to the poster — the defect")
     }
 
-    /// VANISH, NOT FREEZE. A frame no track was observed on draws no track marker, rather than freezing the
-    /// last known box over pixels the subject has left.
-    func test_trackMarkerVanishes_onAFrameWithNoObservation() {
-        let (timeline, _) = movingTrack()
-        // Frame 5 sits between the two observations — no box there.
+    /// A MARKER DRAWS WHEREVER THE BLUR DOES (A93 — this replaced "vanish, not freeze"). Frame 5 sits
+    /// inside an obscure track's interior gap: the render has HELD a blur there since A67, so the marker
+    /// holds with it — the blink on real clips (detection cadence + gaps to ~11 frames) made markers
+    /// invisible for most of a clip's timeline and untappable in practice, while the blur they describe
+    /// was on screen the whole time. The held marker rides the strip seam end to end here: hidden,
+    /// identity-less, carrying the track id the tap menus resolve by.
+    func test_trackMarkerHoldsWithTheBlur_onAFrameWithNoObservation() {
+        let (timeline, id) = movingTrack()
+        // Frame 5 sits between the two observations — the blur is held there, so the marker is too.
         let mid = StripTrackMarkers.faces(posterFaces: [], timeline: timeline,
                                           surface: surface(at: 1),
-                                          posterPixelSize: CGSize(width: 200, height: 200))
-        XCTAssertTrue(mid.isEmpty, "no observation on this frame — honest empty, not a frozen box")
+                                          posterPixelSize: CGSize(width: 200, height: 200),
+                                          smoother: nil)
+        XCTAssertEqual(mid.count, 1, "the blur is held on this frame — its marker must be drawn with it")
+        XCTAssertEqual(mid[0].id, id, "held markers keep the track id, which is what makes them tappable")
+        XCTAssertTrue(mid[0].isHidden, "a held marker exists because something is obscured")
+        XCTAssertEqual(mid[0].rect, CGRect(x: 0, y: 0, width: 40, height: 40),
+                       "the held rect is the previous observation's box verbatim, as the blur's own law states")
     }
 
     // MARK: - the movie -> poster rescale (the Live Photo case)
@@ -115,7 +127,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let (timeline, _) = movingTrack()
         let faces = StripTrackMarkers.faces(posterFaces: [], timeline: timeline,
                                             surface: surface(at: 2),
-                                            posterPixelSize: CGSize(width: 400, height: 400))
+                                            posterPixelSize: CGSize(width: 400, height: 400),
+                                            smoother: nil)
         XCTAssertEqual(faces.count, 1)
         XCTAssertEqual(faces[0].rect, CGRect(x: 200, y: 120, width: 80, height: 80),
                        "movie-space (100,60,40,40) at a 2x poster must land at (200,120,80,80)")
@@ -126,7 +139,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let (timeline, _) = movingTrack()
         let faces = StripTrackMarkers.faces(posterFaces: [], timeline: timeline,
                                             surface: surface(at: 2),
-                                            posterPixelSize: CGSize(width: 400, height: 200))
+                                            posterPixelSize: CGSize(width: 400, height: 200),
+                                            smoother: nil)
         XCTAssertEqual(faces.count, 1)
         // sx = 2, sy = 1.
         XCTAssertEqual(faces[0].rect, CGRect(x: 200, y: 60, width: 80, height: 40))
@@ -150,7 +164,8 @@ final class StripTrackMarkerTests: XCTestCase {
 
         let faces = StripTrackMarkers.faces(posterFaces: [], timeline: timeline,
                                             surface: surface(at: 0, native: native, transform: rotate),
-                                            posterPixelSize: upright)
+                                            posterPixelSize: upright,
+                                            smoother: nil)
         let expected = timeline.faces(onFrame: 0, nativeSize: native, transform: rotate)
         XCTAssertEqual(faces.count, 1)
         XCTAssertEqual(faces[0].rect.minX, expected[0].rect.minX, accuracy: 0.001)
@@ -174,7 +189,8 @@ final class StripTrackMarkerTests: XCTestCase {
         ]
         let faces = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
                                             surface: surface(at: 2),
-                                            posterPixelSize: CGSize(width: 400, height: 400))
+                                            posterPixelSize: CGSize(width: 400, height: 400),
+                                            smoother: nil)
         XCTAssertEqual(faces.count, 2, "the track box for this frame, plus the manual mask")
         let manual = faces.first { $0.id == manualID }
         XCTAssertNotNil(manual, "a manual mask must not disappear while the movie plays")
@@ -194,7 +210,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let faces = StripTrackMarkers.faces(
             posterFaces: [posterFace(id: nil, rect: CGRect(x: 5, y: 5, width: 10, height: 10))],
             timeline: timeline, surface: surface(at: 2),
-            posterPixelSize: CGSize(width: 200, height: 200))
+            posterPixelSize: CGSize(width: 200, height: 200),
+            smoother: nil)
         XCTAssertEqual(faces.count, 2)
         XCTAssertTrue(faces.contains { $0.rect == CGRect(x: 5, y: 5, width: 10, height: 10) })
     }
@@ -207,7 +224,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let (timeline, trackID) = movingTrack()
         let poster = [posterFace(id: trackID, rect: CGRect(x: 7, y: 7, width: 11, height: 11))]
         let faces = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline, surface: nil,
-                                            posterPixelSize: CGSize(width: 200, height: 200))
+                                            posterPixelSize: CGSize(width: 200, height: 200),
+                                            smoother: nil)
         XCTAssertEqual(faces, poster)
     }
 
@@ -216,7 +234,8 @@ final class StripTrackMarkerTests: XCTestCase {
     func test_noTimeline_drawsThePosterSet() {
         let poster = [posterFace(id: UUID(), rect: CGRect(x: 7, y: 7, width: 11, height: 11))]
         let faces = StripTrackMarkers.faces(posterFaces: poster, timeline: nil, surface: surface(at: 1),
-                                            posterPixelSize: CGSize(width: 200, height: 200))
+                                            posterPixelSize: CGSize(width: 200, height: 200),
+                                            smoother: nil)
         XCTAssertEqual(faces, poster)
     }
 
@@ -230,7 +249,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let faces = StripTrackMarkers.faces(
             posterFaces: poster, timeline: timeline,
             surface: surface(at: 1, native: .zero, duration: 1),
-            posterPixelSize: CGSize(width: 200, height: 200))
+            posterPixelSize: CGSize(width: 200, height: 200),
+            smoother: nil)
         XCTAssertEqual(faces, poster)
     }
 
@@ -239,7 +259,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let (timeline, trackID) = movingTrack()
         let poster = [posterFace(id: trackID, rect: CGRect(x: 7, y: 7, width: 11, height: 11))]
         let faces = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline,
-                                            surface: surface(at: 1), posterPixelSize: .zero)
+                                            surface: surface(at: 1), posterPixelSize: .zero,
+                                            smoother: nil)
         XCTAssertEqual(faces, poster)
     }
 
@@ -249,7 +270,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let poster = [posterFace(id: UUID(), rect: CGRect(x: 7, y: 7, width: 11, height: 11))]
         let faces = StripTrackMarkers.faces(posterFaces: poster, timeline: VideoTrackTimeline(tracks: []),
                                             surface: surface(at: 1),
-                                            posterPixelSize: CGSize(width: 200, height: 200))
+                                            posterPixelSize: CGSize(width: 200, height: 200),
+                                            smoother: nil)
         XCTAssertEqual(faces, poster)
     }
 
@@ -259,7 +281,8 @@ final class StripTrackMarkerTests: XCTestCase {
         let (timeline, trackID) = movingTrack()
         let poster = [posterFace(id: trackID, rect: CGRect(x: 0, y: 0, width: 40, height: 40))]
         _ = StripTrackMarkers.faces(posterFaces: poster, timeline: timeline, surface: surface(at: 2),
-                                    posterPixelSize: CGSize(width: 400, height: 400))
+                                    posterPixelSize: CGSize(width: 400, height: 400),
+                                    smoother: nil)
         XCTAssertEqual(poster[0].rect, CGRect(x: 0, y: 0, width: 40, height: 40))
     }
 }

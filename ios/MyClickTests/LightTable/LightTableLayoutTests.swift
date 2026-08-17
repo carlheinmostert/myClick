@@ -991,6 +991,69 @@ final class LightTableLayoutTests: XCTestCase {
                        "the reel lands on the geo centre — the physical screen centre under the width-scalar hypothesis")
     }
 
+    // MARK: - A66: the 546-vs-375 phantom, at the seam that reconciles it
+
+    func test_loupeScreenSize_reconcilesThe546Phantom_fromTheBuild2412Dump() {
+        // THE SECOND DEVICE, AND THE SECOND SOURCE (A66, Carl 2026-08-13 on build 2412). The `-LoupeDiagnostic`
+        // dump on an iPhone 12 mini recorded `screen 546 x 820` against `resolvedScreen 375 x 812` — the same
+        // phantom the 17 Pro showed at 583.5, on a narrower glass. 546 is not arbitrary: it is 728 * 3/4, an
+        // un-pinned `scaledToFill` of a 3:4 camera frame reporting its overflow as its layout size, which is
+        // what `FrostedViewfinderBackdrop` did before it was contained.
+        //
+        // This resolver is the CATCH, and it held: handed the lie it still returns the real glass. What it could
+        // not do is stop the lie reaching everything that does NOT consult it.
+        let host = CGSize(width: 375, height: 812)
+        let nested = CGSize(width: 546, height: 820)
+        let chosen = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: nested)
+        XCTAssertEqual(chosen.width, 375, accuracy: 0.0001, "the resolver must reject the 546 phantom")
+        XCTAssertEqual(chosen.height, 812, accuracy: 0.0001)
+    }
+
+    func test_loupeScreenSize_withTheBackdropContained_theTwoReadersAgree_andTheAnswerIsUnchanged() {
+        // THE STATE A66 PUTS THE APP IN. With the backdrop's fill pinned + clipped
+        // (`FrostedBackdropContainmentTests`), the nested reader is no longer fed an inflated container, so it
+        // reports the same glass the host captured. The resolver then takes its agreement path — and must land
+        // on the SAME answer it reached by correcting the lie. This is what makes the containment monotone: the
+        // loupe's geometry is identical whether the phantom is corrected downstream or never created upstream.
+        let host = CGSize(width: 375, height: 812)
+        let contained = CGSize(width: 375, height: 812)
+        let chosen = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: contained)
+        XCTAssertEqual(chosen.width, 375, accuracy: 0.0001)
+        XCTAssertEqual(chosen.height, 812, accuracy: 0.0001)
+
+        let corrected = LoupeFrame.loupeScreenSize(hostSize: host, nestedSize: CGSize(width: 546, height: 820))
+        XCTAssertEqual(chosen.width, corrected.width, accuracy: 0.0001,
+                       "contained and corrected must resolve to one geometry")
+        XCTAssertEqual(chosen.height, corrected.height, accuracy: 0.0001)
+    }
+
+    func test_thePhantomGeo_slidesTheTrueGlassContainerOffTheRealGlass_bothOfCarlsSymptoms() {
+        // WHY THE RESOLVER ALONE WAS NOT ENOUGH — the mechanism behind the two photographs. The loupe sizes its
+        // true-glass container correctly (375, via the resolver above) and then pins its CENTRE at the ENCLOSING
+        // geo's centre (`.position(x: geo.size.width / 2, …)`). That `.position` reads the phantom, which the
+        // resolver never gets to touch: with geo 546 the centre lands at 273 instead of 187.5, so the whole
+        // correctly-sized frame slides 85.5pt right.
+        let trueWidth: CGFloat = 375
+        let phantomWidth: CGFloat = 546
+
+        let containerCentre = phantomWidth / 2
+        let frameLeft = containerCentre - trueWidth / 2
+        let frameRight = containerCentre + trueWidth / 2
+
+        XCTAssertEqual(frameLeft, 85.5, accuracy: 0.0001,
+                       "symptom 1: the frame is inset from the left edge instead of flush")
+        XCTAssertGreaterThan(frameRight, trueWidth,
+                             "symptom 2: the right edge — and the render-progress ring's vertical segments that "
+                             + "ride it — hang off the glass")
+        XCTAssertEqual(frameRight - trueWidth, 85.5, accuracy: 0.0001, "by exactly half the inflation")
+
+        // And with the phantom gone the same arithmetic seats the frame flush on the glass, which is the
+        // acceptance Carl reads off the device: frame edges at 0 and 375, nothing off-glass either side.
+        let honestCentre = trueWidth / 2
+        XCTAssertEqual(honestCentre - trueWidth / 2, 0, accuracy: 0.0001, "flush left")
+        XCTAssertEqual(honestCentre + trueWidth / 2, trueWidth, accuracy: 0.0001, "flush right")
+    }
+
     // MARK: - the loupe BOTTOM CHROME (the SCREEN-BOTTOM STACK — two overlays, zero reserve)
 
     /// The picture's aspect-fit RECT in screen space, computed exactly as

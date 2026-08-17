@@ -9,6 +9,13 @@
 // reduced motion, a missing IntersectionObserver, a row scrolled away -- which is
 // exactly why createRain takes its window as an argument instead of reaching for
 // globals. The FRAME ITSELF is arithmetic and is checked against the app's own law.
+//
+// A40 -- THIS FILE STILL OWNS THE RAIN, AND THE CLOCK NOW DRIVES TWO SHAPES. The iris
+// in the Photographer toggle rides the same requestAnimationFrame, the same
+// IntersectionObserver and the same reduced-motion gate. What is asserted HERE is that
+// none of that changed for the rain, and that the sharing is real rather than two
+// clocks in one file -- the mixed-table cases at the bottom. The iris's own arithmetic
+// (its swing, its easing, its six blades) is tests/console/iris.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,8 +40,41 @@ function fakeGlyph({ start = -24.32, travel = 33.58 } = {}) {
   };
 }
 
-function fakeRoot(glyphs) {
-  return { querySelectorAll: (selector) => (selector === "svg[data-rain]" ? glyphs : []) };
+// An iris as views.js emits one: six blades, the pivot on the <svg>. Enough of one for
+// the mixed-table cases here; iris.test.mjs drives the shape properly.
+function fakeIris() {
+  const blades = [0, 1, 2, 3, 4, 5, 6].map((blade) => ({
+    blade,
+    transform: null,
+    setAttribute(name, value) {
+      if (name === "transform") this.transform = value;
+    },
+  }));
+  const seam = {
+    opacity: null,
+    setAttribute(name, value) {
+      if (name === "opacity") this.opacity = value;
+    },
+  };
+  return {
+    blades,
+    seam,
+    getAttribute: (name) => (name === "data-pivot" ? "9.6" : null),
+    querySelectorAll: (selector) => (selector === "g[data-blade]" ? blades : []),
+    querySelector: (selector) => (selector === "g[data-seam]" ? seam : null),
+  };
+}
+
+// TWO SELECTORS, BECAUSE THE MODULE MAKES TWO SCANS. A root answering the same list to
+// both would let a stream-only clock pass the mixed cases by drawing the rain twice.
+function fakeRoot(glyphs, irises = []) {
+  return {
+    querySelectorAll: (selector) => {
+      if (selector === "svg[data-rain]") return glyphs;
+      if (selector === "svg[data-iris]") return irises;
+      return [];
+    },
+  };
 }
 
 // A window with only what createRain asks of it. `frames` collects the pending
@@ -227,10 +267,98 @@ test("A REPAINT RE-POINTS THE CLOCK, or the rain stops dead on the first write",
   assert.ok(second.columns[0].transform, "the new paint was never drawn");
 });
 
-test("a table with no streaming marks in it starts nothing at all", () => {
+test("a table with no marks of EITHER shape in it starts nothing at all", () => {
   const env = fakeWindow();
   const rain = createRain(env);
-  rain.mount(fakeRoot([]));
+  rain.mount(fakeRoot([], []));
   assert.equal(env.frames.length, 0);
   assert.deepEqual(rain.tracked, []);
+});
+
+// ---------------------------------------------------------------------------
+// A40 -- ONE CLOCK, TWO SHAPES.
+//
+// The Licence column draws both marks on every row it can write, so the realistic table
+// is a mixed one: forty rains and forty irises. These cases assert the SHARING, which is
+// the whole reason the iris landed in this module rather than in one of its own -- a
+// second requestAnimationFrame loop beside this one would have doubled exactly the cost
+// this file exists to keep down.
+// ---------------------------------------------------------------------------
+
+test("BOTH SHAPES RIDE ONE CLOCK, not one loop each", () => {
+  const env = fakeWindow();
+  const glyphs = [fakeGlyph(), fakeGlyph()];
+  const irises = [fakeIris(), fakeIris()];
+  const rain = createRain(env);
+  rain.mount(fakeRoot(glyphs, irises));
+
+  assert.equal(env.frames.length, 1, "the shapes started separate loops");
+  assert.equal(rain.tracked.length, 4, "the clock is not tracking every painted mark");
+  advance(env, 1);
+  assert.equal(env.frames.length, 1, "the re-arm forked the loop");
+  for (const glyph of glyphs) assert.ok(glyph.columns[0].transform, "a rain glyph was never drawn");
+  for (const iris of irises) assert.ok(iris.blades[0].transform, "an iris glyph was never drawn");
+});
+
+test("AND ONE FRAME DRAWS THEM BOTH, so a mixed table costs one callback", () => {
+  // The count is the only honest way to say it: four marks, one pending callback, and
+  // every one of them moved by the same advance.
+  const env = fakeWindow();
+  const glyph = fakeGlyph();
+  const iris = fakeIris();
+  const rain = createRain(env);
+  rain.mount(fakeRoot([glyph], [iris]));
+
+  const drawn = advance(env, 1);
+  assert.equal(drawn, 1, "a mixed table cost more than one frame callback");
+  assert.ok(glyph.columns[0].transform);
+  assert.ok(iris.blades[0].transform);
+});
+
+test("an iris scrolled away stops being drawn, exactly as a rain does", () => {
+  // The observer is shared, so the `active` flag reaches the iris without the iris
+  // knowing anything about it.
+  const env = fakeWindow();
+  const glyph = fakeGlyph();
+  const iris = fakeIris();
+  const rain = createRain(env);
+  rain.mount(fakeRoot([glyph], [iris]));
+  assert.deepEqual(env.observed, [glyph, iris], "both shapes were not observed");
+
+  env.fire([{ target: iris, isIntersecting: false }]);
+  advance(env, 1);
+  const frozen = iris.blades.map((b) => b.transform);
+  advance(env, 2);
+  assert.deepEqual(iris.blades.map((b) => b.transform), frozen, "an off-screen iris kept drawing");
+  assert.ok(glyph.columns[0].transform, "the rain stopped with the hidden iris");
+});
+
+test("reduced motion stops BOTH shapes, and leaves both markups where they were", () => {
+  const env = fakeWindow({ reduced: true });
+  const glyph = fakeGlyph();
+  const iris = fakeIris();
+  const rain = createRain(env);
+  rain.mount(fakeRoot([glyph], [iris]));
+
+  assert.equal(env.frames.length, 0, "a clock started under reduced motion");
+  assert.deepEqual(
+    iris.blades.map((b) => b.transform),
+    Array(7).fill(null),
+    "reduced motion moved the iris off the still frame the markup already carried",
+  );
+  assert.equal(iris.seam.opacity, null, "reduced motion still faded the seam layer");
+  assert.deepEqual(glyph.columns.map((c) => c.transform), [null, null, null]);
+});
+
+test("a table of irises and NO rain still runs, which a stream-only scan would not", () => {
+  // The narrow case that catches a half-applied change: an early return on an empty
+  // rain list would leave every iris in the table frozen and nothing else would say so.
+  const env = fakeWindow();
+  const iris = fakeIris();
+  const rain = createRain(env);
+  rain.mount(fakeRoot([], [iris]));
+
+  assert.equal(env.frames.length, 1, "a table with only irises started no clock");
+  advance(env, 1);
+  assert.ok(iris.blades[0].transform, "the iris was registered and never drawn");
 });

@@ -325,6 +325,37 @@ final class CameraSession: NSObject {
     static let cameraRestartedAfterFaultMessage =
         "The camera stopped and myClick restarted it. If you were recording, that clip ended where it stopped."
 
+    /// A-T81 — the record gate's sentence, same channel as A28's. Different words because it is a different
+    /// fact: the session still claimed to be running, it just was not sending pictures, and the recording the
+    /// user asked for is what goes ahead once the restart lands.
+    static let cameraRestartedSilentDeliveryMessage =
+        "The camera wasn't sending pictures, so myClick restarted it. Your recording carries on."
+
+    /// A-T81 — how stale the newest video arrival may be before a record tap treats the pipeline as silent.
+    /// The camera delivers ~30 fps when healthy (33 ms spacing; the diag's worst healthy arrival gaps run well
+    /// under 200 ms), so half a second of nothing is not jitter — it is a pipeline that has stopped.
+    static let recordDeliveryStaleThreshold: CFTimeInterval = 0.5
+
+    /// A-T81 — how long a rolling recording may sit with ZERO video arrivals before the watchdog stops it and
+    /// lets the honest zero-frame error surface. Long enough for the gate's restart to bring frames (a bounce
+    /// lands well under a second); short enough that the user is told in seconds, not whenever they give up.
+    static let recordFramelessDeadline: TimeInterval = 2.5
+
+    /// A-T81 — the record gate's decision, pure so a test can pin it. `lastArrival == 0` means no frame has
+    /// been stamped since the session (re)started — treat as silent: in a healthy open the first frame lands
+    /// in tens of milliseconds, so a genuine race here is vanishingly rare and a restart is merely slow, while
+    /// the wounded session it exists for delivers nothing forever.
+    static func recordNeedsDeliveryRestart(lastArrival: CFTimeInterval, ageSeconds: CFTimeInterval) -> Bool {
+        lastArrival <= 0 || ageSeconds > recordDeliveryStaleThreshold
+    }
+
+    /// A-T81 — the gate's diag line, fixed field order like its siblings so two device runs diff. `staleMs=-1`
+    /// means "no arrival ever stamped" (distinct from a measured staleness); `restarted` is the session's own
+    /// `isRunning` after the bounce, not a hope.
+    static func recordGateDiagLine(staleMs: Double, restarted: Bool) -> String {
+        String(format: "record-gate: staleMs=%.0f restarted=%@\n", staleMs, restarted ? "1" : "0")
+    }
+
 
     /// Variant G zoom: notified on the MAIN thread whenever the attached video device (and thus optical
     /// stops / zoom range) changes — cold start, flip, recovery. `deviceFactor` is the hardware's live
@@ -2479,6 +2510,28 @@ final class CameraSession: NSObject {
                 self.log.error("camera: startVideoRecording with no active video connection — ignoring (session not video-capable)")
                 return
             }
+            // A-T81 — THE RECORD GATE. `connection.isActive` is a statement about the GRAPH; it said yes on a
+            // session whose video side was delivering nothing (device 2026-08-15, capture-audio-diag:
+            // `videoArrivals=0 previewFrames=0 recordCapable=1` on a real failed clip — running-but-dead after
+            // the photo->video reconfigure, the same seam whose mic-add the AN4 probe caught faulting -11800).
+            // The A28 restart net deliberately skips `running == 1`, so nothing healed it and the writer sat a
+            // whole clip waiting for a first buffer that never came. So ask the only witness that cannot lie
+            // about delivery: the arrival stamp the video lane writes on every buffer, read HERE, before the
+            // per-clip reset below zeroes it. Stale (or never stamped) means the pipeline is not delivering —
+            // bounce the session ONCE, announced, and then start exactly as normal: the writer already waits
+            // lazily for the first buffer, so a restarted pipeline feeds it with no further machinery.
+            let arrivalAge = CACurrentMediaTime() - self.lastVideoArrival
+            if Self.recordNeedsDeliveryRestart(lastArrival: self.lastVideoArrival, ageSeconds: arrivalAge) {
+                self.log.error("camera: record tapped while video delivery is silent — restarting the session first")
+                self.session.stopRunning()
+                self.session.startRunning()
+                self.appendDiagFileLine(Self.recordGateDiagLine(
+                    staleMs: self.lastVideoArrival > 0 ? arrivalAge * 1000 : -1,
+                    restarted: self.session.isRunning))
+                DispatchQueue.main.async {
+                    self.onCameraRestartedAfterFault?(Self.cameraRestartedSilentDeliveryMessage)
+                }
+            }
             // Close the race between a mic toggle and the shutter. `setMicrophoneEnabled` hops the graph attach onto
             // THIS queue, so a flip from a moment ago may still be queued in front of us; running the sync here
             // means `audioInput` describes the live hardware graph rather than a stale nil a few milliseconds old.
@@ -2614,6 +2667,20 @@ final class CameraSession: NSObject {
                 // Fail LOUD (project rule: no silent fallbacks). The recorder logs the specific reason; we do not
                 // fire the finished callback, so the owner never seals a non-existent clip.
                 self.log.error("camera: video recorder failed to start writing to \(url.lastPathComponent, privacy: .public) — not recording")
+                return
+            }
+            // A-T81 — THE FRAMELESS WATCHDOG. Before this, a recording on a silent pipeline ran until the USER
+            // stopped it and only then produced the zero-frame error — the failure was discovered, not reported.
+            // `videoArrivals` is this clip's own arrival count (reset above, stamped by the video lane on this
+            // same queue), so "still recording with zero arrivals at the deadline" is precisely the harm
+            // condition, whichever clip is rolling by then: stop it through the ordinary stop path and let the
+            // recorder's honest zero-frame error surface in seconds. On any healthy clip the counter is dozens
+            // deep by now and this block is a no-op.
+            self.queue.asyncAfter(deadline: .now() + Self.recordFramelessDeadline) { [weak self] in
+                guard let self, self.recorder.isRecording, self.videoArrivals == 0 else { return }
+                self.log.error("camera: record watchdog — recording has zero video arrivals at the deadline, stopping it")
+                self.appendDiagFileLine("record-watchdog: fired\n")
+                self.stopVideoRecording()
             }
         }
     }

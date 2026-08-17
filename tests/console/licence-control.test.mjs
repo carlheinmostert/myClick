@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   licenceControl,
+  licenceLadderTarget,
   licenceWords,
   licenceAvailability,
   heldSeatNote,
@@ -194,19 +195,57 @@ test("NEITHER PRESSED IS NO LICENCE, which is what a member with no seat shows",
   assert.equal(nothingHeld(html), true, "a member holding nothing showed something held");
 });
 
-test("THE ONE THEY HOLD IS PRESSED, AND ONLY THAT ONE -- both-held is not a state", () => {
-  // A paid Photographer licence already includes Streaming (ADR-0042), so two
-  // independent checkboxes would let this screen show something the database cannot
-  // be. Mutual exclusion is the model, not the widget.
+// A40 REVERSED THIS CASE, AND THE REVERSAL IS THE FEATURE.
+//
+// It used to read "THE ONE THEY HOLD IS PRESSED, AND ONLY THAT ONE -- both-held is not
+// a state", and its reasoning was that a paid Photographer licence already includes
+// Streaming (ADR-0042), so lighting both would show something the database cannot be.
+//
+// The premise was right and the conclusion was backwards. The inclusion is REAL -- the
+// R99 seat contains the R49 one -- so a photographer genuinely does have streaming, and
+// the screen showing Streaming dark on their row was the thing denying it. What the
+// database cannot hold is two licence ROWS, and nothing here writes one: the second
+// mark is lit off the same single `licence_product`, and licenceControl is pure render.
+//
+// The distinction the old test was reaching for survives, one concept over: lit-because-
+// included costs nothing, and lit-because-stepped-down is a real streaming seat. That is
+// a fact about the PRESS, so it is asserted on licenceLadderTarget and on the barred
+// gate below, not here -- here there is nothing to see but two marks.
+test("A PHOTOGRAPHER ROW LIGHTS BOTH MARKS, because the seat contains the other one", () => {
   const html = licenceControl(PHOTOGRAPHER, BOTH_SPARE);
   assert.equal(optionHeld(html, "photographer"), true);
-  assert.equal(optionHeld(html, "streaming"), false);
+  assert.equal(
+    optionHeld(html, "streaming"),
+    true,
+    "a photographer's row showed Streaming dark, which denies the inclusion the price rests on",
+  );
+});
+
+test("and a streaming row lights ONLY streaming, because the containment runs one way", () => {
+  // The ladder is an order, not two independent switches: streaming does not contain
+  // photographer, so this row lights one mark and the rung above it stays dark.
   const streaming = licenceControl(
     { ...MEMBER, licence_id: "lic-9", licence_product: "streaming" },
     BOTH_SPARE,
   );
   assert.equal(optionHeld(streaming, "streaming"), true);
   assert.equal(optionHeld(streaming, "photographer"), false);
+});
+
+// THE LADDER'S PRESSES, ON THE FUNCTION THAT DECIDES THEM. main.js reads this and
+// nothing else to work out what to send, so these lines are the whole contract between
+// what is lit and what is written.
+test("EVERY PRESS IS ONE RUNG -- up from below, down from at", () => {
+  assert.equal(licenceLadderTarget(null, "streaming"), "streaming");
+  assert.equal(licenceLadderTarget(null, "photographer"), "photographer");
+  assert.equal(licenceLadderTarget("streaming", "photographer"), "photographer");
+  // The two that INVERTED what these buttons used to send, deliberately. Photographer
+  // while held steps DOWN to a real streaming seat rather than releasing; Streaming
+  // while lit -- at either rung, including lit by inclusion under photographer -- goes
+  // dark altogether.
+  assert.equal(licenceLadderTarget("photographer", "photographer"), "streaming");
+  assert.equal(licenceLadderTarget("photographer", "streaming"), null);
+  assert.equal(licenceLadderTarget("streaming", "streaming"), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -237,31 +276,67 @@ test("with neither spare, a row holding nothing has both barred", () => {
   assert.equal(optionBarred(html, "streaming"), true);
 });
 
-test("A SEAT CAN ALWAYS BE HANDED BACK, however exhausted that type is", () => {
-  // What the None option used to guarantee, and the reason the pair is deselectable
-  // rather than a two-way switch: releasing costs no spare seat, so the toggle a row
-  // holds is NEVER barred -- pressing it is how a seat goes back to the pool.
+// A SEAT CAN STILL ALWAYS BE HANDED BACK, AND A40 MOVED WHICH BUTTON DOES IT.
+//
+// The guarantee is unchanged and is what the None option used to carry: an Organisation
+// that has run out of everything can still take a seat back, because releasing consumes
+// nothing. What changed is that on a photographer row the release is the STREAMING
+// toggle -- pressing it darkens both marks -- rather than the Photographer one.
+//
+// The Photographer toggle on that row no longer releases anything. It steps DOWN, which
+// assigns a streaming seat, which needs one spare. With none spare it is barred, and
+// that is not a seat being trapped: the way out is one button to the left and free.
+test("THE RELEASE IS ALWAYS AVAILABLE, however exhausted both types are", () => {
   const html = licenceControl(PHOTOGRAPHER, NEITHER);
-  assert.equal(optionBarred(html, "photographer"), false, "a held seat could not be handed back");
+  assert.equal(
+    optionBarred(html, "streaming"),
+    false,
+    "a seat could not be handed back at all -- Streaming is the release on a photographer row",
+  );
+  assert.equal(licenceLadderTarget("photographer", "streaming"), null, "and it releases outright");
+  // Both marks are lit, so the row still reads as "holds photographer, streaming
+  // included" while one of the two is barred.
   assert.equal(optionHeld(html, "photographer"), true);
-  assert.equal(optionBarred(html, "streaming"), true, "the type they do NOT hold is still gone");
+  assert.equal(optionHeld(html, "streaming"), true);
 });
 
-// A21 gap (2026-08-14): photographer → streaming is a downgrade/replace, not
-// "add streaming on top". Streaming must stay choosable when spare; the Members
-// write drops photographer then assigns streaming in one transaction. Greying it
-// as "already included" was the live console bug that blocked the picker.
-test("a photographer row can choose Streaming when streaming is spare (downgrade replace)", () => {
-  const html = licenceControl(PHOTOGRAPHER, BOTH_SPARE);
-  assert.equal(optionBarred(html, "streaming"), false);
-  assert.ok(!/already included in Photographer/.test(html));
-  assert.equal(optionBarred(html, "photographer"), false);
-});
-
-test("a photographer row still greys Streaming only when no streaming seat is spare", () => {
+test("BUT STEPPING DOWN NEEDS A STREAMING SEAT, so Photographer greys when none is spare", () => {
+  // The gate the ladder added. Photographer-off means "assign streaming", and this
+  // Organisation has no streaming seat to assign -- so the press is refused BEFORE it
+  // happens rather than sent and rejected, which is this column's rule everywhere.
   const html = licenceControl(PHOTOGRAPHER, NO_STREAMING);
-  assert.equal(optionBarred(html, "streaming"), true);
-  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /Streaming cannot be chosen/);
+  assert.equal(
+    optionBarred(html, "photographer"),
+    true,
+    "the step down was offered with no streaming seat behind it",
+  );
+  // And the reason names the STREAMING seat, not a photographer one -- there are five
+  // photographer seats spare on this fixture, so "no seat of that kind" would be false.
+  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /no streaming seat is spare/);
+  assert.match(toggleTag(html, "photographer"), /data-unavailable="[^"]*no streaming seat is spare/);
+  assert.match(
+    toggleTag(html, "photographer"),
+    /aria-label="Photographer for [^"]*no streaming seat is spare to step down to"/,
+  );
+  // The way out is named, or an administrator concludes the seat is stuck.
+  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /Press Streaming to take the seat back/);
+  // Which is true: the release is still open.
+  assert.equal(optionBarred(html, "streaming"), false);
+});
+
+// A21 gap (2026-08-14), and still the rule under the ladder: photographer -> streaming
+// is a downgrade/replace, not "add streaming on top". The Members write drops
+// photographer then assigns streaming in one transaction. Greying it as "already
+// included" was the live console bug that blocked the picker.
+//
+// A40 moved which BUTTON performs it -- the step down is now the Photographer toggle
+// going off -- so this case asserts the same act through its new control.
+test("a photographer row can step down to Streaming when streaming is spare", () => {
+  const html = licenceControl(PHOTOGRAPHER, BOTH_SPARE);
+  assert.equal(optionBarred(html, "photographer"), false);
+  assert.equal(licenceLadderTarget("photographer", "photographer"), "streaming");
+  assert.ok(!/already included in Photographer/.test(html));
+  assert.equal(optionBarred(html, "streaming"), false);
 });
 
 test("a member holding a streaming seat keeps streaming pressable when streaming is exhausted", () => {
@@ -409,12 +484,20 @@ test("a held STREAMING seat says it goes live on arrival, and claims no Flow bun
   assert.ok(!/200 GB/.test(words), "a streaming seat was credited with a Flow bundle");
 });
 
-test("the held product stays pressable even when that type is exhausted", () => {
-  // Releasing the seat already held for them consumes no further spare, exactly as on
-  // a member's row -- and it is the only way to give it back.
+test("the invited row's held seat can always be given back, on the same button a member's is", () => {
+  // The ladder reaches the invited row unchanged, so the release is Streaming here too:
+  // giving a reservation back consumes no spare, and stepping it down to a streaming
+  // reservation consumes one this Organisation does not have.
   const html = licenceControl(HELD_INVITATION, NEITHER);
-  assert.equal(optionBarred(html, "photographer"), false);
-  assert.equal(optionBarred(html, "streaming"), true);
+  assert.equal(optionBarred(html, "streaming"), false, "the reservation could not be given back");
+  assert.equal(
+    optionBarred(html, "photographer"),
+    true,
+    "a step down to a streaming reservation was offered with no streaming seat spare",
+  );
+  // And it still reads as a held photographer seat, both marks lit.
+  assert.equal(optionHeld(html, "photographer"), true);
+  assert.equal(optionHeld(html, "streaming"), true);
 });
 
 test("A DEAD INVITATION GETS NO CONTROL, because the write would always refuse it", () => {
@@ -559,15 +642,31 @@ test("a plain member sees the licence as a word, not as a control they cannot us
 // told. Getting either one wrong points a paid seat at the wrong part of the product.
 // ---------------------------------------------------------------------------
 
-test("PHOTOGRAPHER IS THE CAMERA DESTINATION'S MARK, and not the Clicks hub's viewfinder", () => {
-  // `Destination.symbol` returns "camera" for `.camera`. The viewfinder this column
-  // used to wear belongs to the Clicks hub, which is a different destination
-  // entirely -- so the old drawing is gone rather than kept beside the new one.
-  const camera = toggleTag(licenceControl(MEMBER, BOTH_SPARE), "photographer");
+// A40: PHOTOGRAPHER IS THE IRIS THE CAMERA DESTINATION ACTUALLY WEARS.
+//
+// The column has now worn three marks, and each replacement was the same mistake
+// corrected one step further. `viewfinder` was the Clicks hub's, which pointed a paid
+// seat at the wrong destination. The SF Symbol `camera` pointed at the right
+// destination with the wrong drawing -- a generic symbol standing in for a mark the app
+// draws itself. The iris IS that mark: six blades on fixed pins, breathing on a 3s
+// loop, the same geometry CameraFocusGlyph re-clocks in the app.
+//
+// EACH SUPERSEDED MARK IS DELETED, NOT LEFT BESIDE THE NEW ONE. That is the discipline
+// the bean commit set when it removed viewfinderGlyph, and this pins both.
+test("PHOTOGRAPHER IS THE CAMERA DESTINATION'S IRIS, not a stand-in symbol", () => {
   const html = licenceControl(MEMBER, BOTH_SPARE);
-  assert.match(camera, /aria-label="Photographer for/);
-  // A camera body with a lens: one closed path and one circle.
-  assert.match(html, /<circle cx="12" cy="12\.8" r="3\.6"\/>/);
+  const iris = toggleTag(html, "photographer");
+  assert.match(iris, /aria-label="Photographer for/);
+  // Six blades on six 60-degree pins, plus the seam repaint riding blade 0's, each swung
+  // about the pivot at (9.6, 0).
+  assert.equal((html.match(/<g data-blade="\d"/g) ?? []).length, 7, "the iris is not seven blades");
+  for (const pin of [0, 60, 120, 180, 240, 300]) {
+    assert.ok(html.includes(`<g transform="rotate(${pin})">`), `no blade on the ${pin} degree pin`);
+  }
+  // The mechanism transform: the canonical's 2.6x and 30-degree turn, which puts every
+  // pin outside the frame so the blades enter from the edges, on the app's own centre
+  // (shifted 1.8pt left of optical centre -- see CameraFocusGlyph.mechanismCenterOffsetX).
+  assert.match(html, /<g transform="translate\(9\.2 19\) rotate\(30\) scale\(2\.6\)">/);
   const views = readFileSync(
     fileURLToPath(new URL("../../web/console/views.js", import.meta.url)),
     "utf8",
@@ -576,6 +675,55 @@ test("PHOTOGRAPHER IS THE CAMERA DESTINATION'S MARK, and not the Clicks hub's vi
     !/export function viewfinderGlyph/.test(views),
     "the viewfinder mark is still exported, so a later row can pick the wrong one again",
   );
+  assert.ok(
+    !/function cameraGlyph/.test(views),
+    "the stand-in camera symbol is still in the file, so a later row can pick it again",
+  );
+});
+
+test("THE IRIS INHERITS THE BUTTON'S COLOUR, so the held state inverts it like the rain", () => {
+  // The canonical asset is full colour -- a white flood behind dark gradient blades --
+  // and could not live in this column: `aria-pressed="true"` fills the button and sets
+  // `color: var(--bg)`, so a mark carrying its own colours would sit unchanged on an
+  // inverted button while the rain beside it flipped. Flattened to currentColor, both
+  // marks invert by the same one rule.
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  const iris = html.slice(html.indexOf("data-iris"));
+  assert.ok(!/#[0-9a-f]{3,6}/i.test(iris), "the iris still carries a hard-coded colour");
+  // A gradient reference, specifically. The seam wedge is a `url(#...)` too and is a
+  // clip rather than a paint, so it neither carries colour nor blocks the inversion.
+  assert.ok(
+    !/(fill|stroke)="url\(#/.test(iris),
+    "the iris is still painted from a gradient, which cannot invert",
+  );
+  assert.match(iris, /fill="currentColor"/);
+  assert.match(iris, /stroke="currentColor"/);
+});
+
+test("EVERY IRIS IN THE TABLE OWNS ITS DEFS, or one row's blades reference another's", () => {
+  // The blade is drawn once and <use>d six times, and a <use> resolves against the
+  // WHOLE DOCUMENT -- so forty rows sharing one id would have thirty-nine rows pointing
+  // at the first row's path. The id is derived from the row's own key.
+  const html = renderMemberRows([MEMBER, PHOTOGRAPHER], null, { canAdmin: true, dash: BOTH_SPARE });
+  const ids = [...html.matchAll(/<g id="([^"]+)-blade"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2, "the fixture stopped drawing two irises");
+  assert.equal(new Set(ids).size, 2, "two rows share one blade id");
+  for (const id of ids) {
+    assert.equal((html.match(new RegExp(`href="#${id}-blade"`, "g")) ?? []).length, 7);
+  }
+  // The seam wedge is a second document-wide name and collides the same way.
+  const clips = [...html.matchAll(/<clipPath id="([^"]+)-seam"/g)].map((m) => m[1]);
+  assert.equal(new Set(clips).size, 2, "two rows share one seam clip id");
+});
+
+test("a hostile account id cannot break out of the iris defs either", () => {
+  // The id is built from a database id, so it is REDUCED to the characters an id may
+  // hold rather than escaped -- an attribute-escaped id would still be a broken
+  // `url(#...)` reference, and a raw one would be an injection.
+  const html = licenceControl({ ...MEMBER, account_id: HOSTILE }, BOTH_SPARE);
+  assert.ok(!html.includes(`onclick="alert(1)"`));
+  assert.match(html, /<g id="iris-[A-Za-z0-9_-]+-blade"/);
+  assert.match(html, /<clipPath id="iris-[A-Za-z0-9_-]+-seam"/);
 });
 
 test("STREAMING IS StreamMatrixGlyph, which is why .stream has no SF Symbol at all", () => {
@@ -584,7 +732,9 @@ test("STREAMING IS StreamMatrixGlyph, which is why .stream has no SF Symbol at a
   // columns of twelve, on the app's own 22x38 canvas.
   const html = licenceControl(MEMBER, BOTH_SPARE);
   assert.equal((html.match(/<g data-col="\d"/g) ?? []).length, 3, "the rain is not three columns");
-  assert.equal((html.match(/<circle/g) ?? []).length, 3 * 12 + 1, "36 rain dots and one camera lens");
+  // A40: 36 and not 37. The camera's lens was the odd circle out; the iris is six
+  // blade paths and no circle at all, so this count is now the rain's alone.
+  assert.equal((html.match(/<circle/g) ?? []).length, 3 * 12, "36 rain dots and nothing else");
 });
 
 test("THE MARKUP IS THE STILL FRAME AT t = 0, which is what the app draws when inactive", () => {

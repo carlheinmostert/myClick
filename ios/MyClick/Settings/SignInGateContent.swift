@@ -53,6 +53,17 @@ struct SignInGateContent: View {
     /// have never heard the word. `nil` is the ordinary gate.
     var invite: PendingInviteStore.PendingInvite?
 
+    /// An ORGANISATION invitation the user is part-way through, when they are. Drives the second invite
+    /// variant (A39): somebody who was signed in on the wrong account, was refused because the address
+    /// did not match, and took the offer to sign out and come back on the invited address. Without it
+    /// they land on a gate that says nothing about the journey they are in the middle of, and the
+    /// sign-out looks like it lost their invitation.
+    ///
+    /// The Click invite takes precedence when both are held, which keeps the existing variant
+    /// byte-unchanged; in practice the two do not co-occur, because this one is only ever written by
+    /// the A39 offer.
+    var organisationInvite: PendingOrganisationInviteStore.Pending?
+
     @State private var email = ""
     @State private var isWorking = false
     @State private var status: StatusLine?
@@ -96,6 +107,9 @@ struct SignInGateContent: View {
                         .padding(.bottom, 28)
                     if let invite {
                         inviteBlock(invite)
+                            .padding(.bottom, 28)
+                    } else if let organisationInvite {
+                        organisationInviteBlock(organisationInvite)
                             .padding(.bottom, 28)
                     } else {
                         pitch
@@ -177,6 +191,50 @@ struct SignInGateContent: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// The ORGANISATION-invitation variant (A39). Reached by exactly one route: the user tapped an
+    /// Organisation invitation on the wrong account, was refused because the address did not match, and
+    /// chose to sign out and come back on the invited address. They arrive here mid-journey, having just
+    /// given up a session on purpose, so the gate has to confirm that the thing they did it for is still
+    /// waiting — otherwise the sign-out reads as having lost it.
+    ///
+    /// IT MAY NAME THE ORGANISATION AND MUST NEVER NAME THE ADDRESS. The Organisation name comes from
+    /// the peek, which any link-holder can already run. The invited ADDRESS is the one fact an addressed
+    /// invitation keeps back: naming it here would print it on an unauthenticated screen, on a device
+    /// that has just been signed out — the exact place a forwarded link ends up. The real recipient
+    /// already knows which address it went to, so the line below tells them nothing they need and would
+    /// tell the wrong person something they should not have.
+    @ViewBuilder
+    private func organisationInviteBlock(_ invite: PendingOrganisationInviteStore.Pending) -> some View {
+        VStack(spacing: 14) {
+            Text(Self.organisationInviteHeadline(organisationName: invite.organisationName))
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            Text("Sign in with the address the invitation was sent to, and we'll take you straight back to it.")
+                .font(.body)
+                .foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Your invitation is held until you're done.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The Organisation headline. Trimmed and emptiness-guarded like its Click sibling, so a blank
+    /// stored name can never render "Finish joining ." — it fails back to the name-free form.
+    static func organisationInviteHeadline(organisationName: String?) -> String {
+        let name = organisationName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name, !name.isEmpty else { return "Finish joining the Organisation that invited you." }
+        return "Finish joining \(name)."
     }
 
     /// The invite headline, naming as much as the LINK carried — never more.

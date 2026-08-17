@@ -257,11 +257,15 @@
      is for the eye and is not the notice. */
   .licence button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
   .licence button[aria-disabled="true"]:hover { border-color: var(--line); color: var(--muted); }
-  /* THE RAIN IS CLIPPED BY ITS OWN BOX. streamGlyph emits all twelve cells of each
-     column, including the ones above the canvas at t = 0, because a column with only
-     its visible cells has nothing to bring down from above once it moves. Browsers
-     apply overflow:hidden to an outermost <svg> already; it is written down because
-     the drawing now DEPENDS on it rather than merely tolerating it. */
+  /* BOTH MARKS ARE CLIPPED BY THEIR OWN BOX, and both DEPEND on it rather than merely
+     tolerating it. streamGlyph emits all twelve cells of each column, including the
+     ones above the canvas at t = 0, because a column carrying only its visible cells
+     has nothing to bring down from above once it moves. irisGlyph (A40) is a 22x38 crop
+     over a mechanism drawn 2.6x larger and turned 30 degrees: every pivot pin sits
+     outside the frame and the closed-pose blades tile well past its corners, so what
+     the crop hides is most of the drawing. Browsers apply overflow:hidden to an
+     outermost <svg> already; it is written down because removing it would not degrade
+     either mark, it would scatter blades across the table. */
   .licence .glyph { overflow: hidden; }
 
   /* The licence cell: the control, its hint, the Flow strip under it, and the
@@ -473,15 +477,10 @@
     font-size: 13px;
     color: var(--muted);
   }
-  .basket .note { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-  .basket .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 14px;
-    align-items: center;
-  }
-  .card .meta { margin: 4px 0 12px; color: var(--muted); font-size: 13px; }
+  /* .basket, .card, .dash and .stat are gone with the room they described. The
+     Licences page is a table, a bar and a bordered adder; the overview keeps its
+     own .nav-card rules below. Leaving orphan selectors behind is how a stylesheet
+     stops being readable as a description of the page. */
 
   /* A23 overview cards — visual language from the locked mock. */
   .nav-cards {
@@ -545,36 +544,99 @@
   }
   .minted p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
 
-  /* ---- The dashboard -----------------------------------------------------
-     Built entirely from the tokens above. No new palette, nothing red, nothing
-     green, and the only --accent on this whole block is the one button you press
-     to send a request. */
+  /* ---- The Licences page -------------------------------------------------
+     Built entirely from the tokens above. No new palette, and the only --accent on
+     this whole block is on the controls: the steppers, the pack buttons and the one
+     button that places the order. Every figure is data, so every figure is fg or
+     muted -- a total that carried the action colour would be a number that looked
+     pressable. */
 
-  .dash { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 22px; margin-top: 6px; }
-  /* The shared pack is the hero: it is the only thing the Organisation pools. */
-  .stat.hero { grid-column: 1 / -1; }
-  .stat .big { font-size: 26px; color: var(--fg); letter-spacing: -0.02em; line-height: 1.25; }
-  .stat p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  /* The owned table can be wider than a phone. It scrolls inside its own box rather
+     than putting a scrollbar under the whole page. */
+  .lic-table { overflow-x: auto; margin-top: 14px; }
+  .lic-table th.num, .lic-table td.num,
+  .topups th.num, .topups td.num,
+  .orders th.num, .orders td.num {
+    text-align: right; padding-right: 0; font-variant-numeric: tabular-nums;
+  }
+  .lic-table td.name { font-weight: 500; white-space: nowrap; }
 
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; margin-top: 26px; }
-  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
-  .card strong { font-weight: 500; display: block; }
-  .card p { margin: 6px 0 14px; color: var(--muted); font-size: 13px; }
+  /* The invoice block: subtotal, discount, tax, total. Borderless until the total,
+     which takes a rule above it, because that is the shape every person who has read
+     an invoice already knows. A row that does not apply is not rendered at all --
+     "Discount R0.00" invites "how do I get one?", which is a sales conversation. */
+  tr.foot td { border-bottom: none; padding: 4px 0; color: var(--muted); }
+  tr.foot.first td { padding-top: 16px; }
+  tr.foot.total td {
+    color: var(--fg); font-weight: 600; font-size: 17px;
+    padding-top: 10px; border-top: 1px solid var(--line);
+  }
+
+  /* Flow: one bar, one balance, one date. Monochrome, and the same material as the
+     per-photographer bar below -- solid fill on a hairline track. */
+  .packbar {
+    height: 6px; background: var(--line); border-radius: 3px;
+    overflow: hidden; margin: 16px 0 8px; max-width: 420px;
+  }
+  .packbar > i { display: block; height: 100%; background: var(--fill); }
+  .packline b { font-weight: 500; }
+  .packline .runway { color: var(--muted); font-size: 14px; }
+  .topups, .orders { margin-top: 18px; font-size: 14px; max-width: 640px; overflow-x: auto; }
+  .topups td, .topups th, .orders td, .orders th { padding: 7px 12px 7px 0; }
+
+  /* Add to it. A bordered block rather than three separate cards, because the three
+     rows are one decision. */
+  .adder { border: 1px solid var(--line); border-radius: 10px; padding: 4px 20px 20px; margin-top: 14px; }
+  .addrow {
+    display: flex; align-items: center; gap: 16px;
+    padding: 16px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap;
+    position: relative;
+  }
+  .addrow .what { flex: 1 1 220px; min-width: 0; }
+  .addrow .what b { font-weight: 500; }
+  .addrow .each { color: var(--muted); font-size: 14px; }
+  .packs { display: flex; gap: 8px; flex-wrap: wrap; }
+  .packs .btn[aria-pressed="true"] {
+    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
+  }
 
   .stepper { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
   .stepper .btn { margin-top: 0; padding: 2px 11px; font-size: 15px; line-height: 1.4; border-radius: 6px; }
   .stepper .figure { min-width: 74px; text-align: center; font-variant-numeric: tabular-nums; font-size: 15px; }
+  /* The standing fact, always visible, under the number it constrains. The floor
+     MESSAGE is the explanation and only the explanation is on demand. */
+  .stepper .figure small { display: block; font-size: 12px; color: var(--muted); line-height: 1.2; }
 
-  /* The basket reads like every other attention block on this console: something
-     to read before you press, not something that is itself pressed. */
-  .basket {
-    background: var(--tint); border: 1px solid var(--tint-edge);
-    border-radius: 10px; padding: 16px 18px; margin-top: 26px;
+  /* The floor sentence. It is a .transient, so it inherits the fade and the timer;
+     what this adds is where it sits -- across the row, under the control, rather
+     than anchored to the right of a table cell. */
+  .addrow .floor {
+    position: static; flex: 1 1 100%; margin: 0; padding-top: 8px;
+    max-width: none; text-align: left;
   }
-  .basket strong { font-weight: 500; display: block; }
-  .basket ul { margin: 8px 0 0; padding-left: 20px; font-size: 14px; }
-  .basket p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
-  .basket .btn.small { margin-left: 10px; }
+
+  /* The pending order. Not tinted: it is the consequence of what you have just
+     chosen, sitting in the same block as the controls that chose it, rather than a
+     separate thing to read. */
+  .pending { padding: 16px 0 0; font-size: 15px; }
+  .pending .lines { margin: 0 0 10px; padding: 0; list-style: none; color: var(--muted); }
+  .pending .lines li { padding: 2px 0; }
+  .pending .newtotal { font-weight: 600; }
+  .pending .newtotal.muted { font-weight: 400; }
+  .pending .newtotal span { font-variant-numeric: tabular-nums; }
+  .pending .capnote { margin: 10px 0 0; color: var(--muted); font-size: 13px; max-width: 52ch; }
+  .pending .actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-top: 14px; }
+  .pending .terms { margin: 0; color: var(--muted); font-size: 13px; flex: 1 1 240px; }
+
+  /* The placed order. Two facts, deliberately separated: the seats are live NOW, and
+     the invoice is a later, slower thing. */
+  .placed {
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 14px 18px; margin-top: 26px; font-size: 15px;
+  }
+  .placed strong { font-weight: 500; display: block; }
+  .placed p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  .placed .state { color: var(--muted); font-size: 13px; margin-top: 8px; }
 
   /* ---- The per-photographer Flow bar -------------------------------------
      Their own 200 GB, a HARD DIVIDER, then their draw on the shared pack past

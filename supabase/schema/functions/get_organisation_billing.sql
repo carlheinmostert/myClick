@@ -113,13 +113,21 @@
 -- on this row that is a total in the sense a bursar means, and it is the only one
 -- whose name says "incl". There is no column called `total`.
 --
--- The order is DISCOUNT FIRST, THEN VAT ON THE DISCOUNTED AMOUNT. VAT is charged on
--- the consideration actually payable, so a 10% discount reduces the VAT with it.
--- Taxing the list price and then discounting the tax-inclusive figure gives a
--- different, wrong number, and gives it quietly.
+-- THE ARITHMETIC IS NO LONGER HERE. It moved, verbatim, into
+-- _quote_organisation_seat_money, which this function now calls with the seat counts
+-- it has just counted. That is not tidying: the Licences page also has to print what
+-- the Organisation WOULD pay if a pending order were placed, and nothing in this
+-- schema had ever computed a hypothetical. Two functions each holding this rounding
+-- is a page that quotes one figure while the order records another -- the exact
+-- disagreement about money, between two pieces of code, that the paragraph below
+-- exists to prevent. There is now one copy, and every reader of it is a caller.
 --
--- THE ROUNDING IS CHAINED, NOT PARALLEL, and this is the one piece of arithmetic
--- here worth reading twice. Each figure is derived from the ROUNDED figure above it:
+-- What that shared function does, restated here because it is the property this
+-- header has always been about. The order is DISCOUNT FIRST, THEN VAT ON THE
+-- DISCOUNTED AMOUNT: VAT is charged on the consideration actually payable, so a 10%
+-- discount reduces the VAT with it, and taxing the list price then discounting the
+-- tax-inclusive figure gives a different, wrong number quietly. And the rounding is
+-- CHAINED, NOT PARALLEL -- each figure derived from the ROUNDED figure above it:
 --
 --     subtotal = photographer_line + streaming_line        (exact; seats x 2dp price)
 --     discount = round(subtotal x discount_percent / 100, 2)
@@ -132,7 +140,12 @@
 -- computes each figure independently from the subtotal at full precision and rounds
 -- them all at the end; that version produces invoices whose columns are each
 -- individually correct and which are out by a cent when a human adds them, and the
--- human is always right in that argument. The test asserts both identities.
+-- human is always right in that argument. The test asserts both identities, and
+-- asserts that this function and the quote agree at the current counts.
+--
+-- THE PACK ARGUMENT IS ZERO, DELIBERATELY. A Flow Expansion Pack is a one-off and
+-- this row is a monthly commitment; passing anything else would put a purchase that
+-- happens once into a figure a bursar puts in an annual budget.
 --
 -- ONE-OFF PURCHASES ARE NOT ON THIS ROW. A Flow Expansion Pack is a consumable
 -- charged once (ADR-0042 §2.6); the monthly commitment is seats and nothing else.
@@ -181,7 +194,9 @@ security definer
 set search_path = ''
 as $$
     with org as (
-        select o.id, o.name, o.state, o.discount_percent
+        -- The discount is deliberately NOT read here any more: the quote reads it,
+        -- once, from the same row, so there is no second place it could be applied.
+        select o.id, o.name, o.state
           from public.organisation o
          where o.id = p_organisation_id
            and public.is_organisation_admin(p_organisation_id)
@@ -212,58 +227,24 @@ as $$
             coalesce((select s.held     from seats s where s.product = 'photographer'), 0) as p_held,
             coalesce((select s.owned    from seats s where s.product = 'streaming'), 0)    as s_owned,
             coalesce((select s.assigned from seats s where s.product = 'streaming'), 0)    as s_assigned,
-            coalesce((select s.held     from seats s where s.product = 'streaming'), 0)    as s_held,
-            -- The prices come from the rate card through the server-side accessor,
-            -- never from a literal here. Two copies of R99 is a price change that
-            -- has to land twice.
-            public._list_price('photographer') as p_unit,
-            public._list_price('streaming')    as s_unit,
-            public._vat_rate_percent()         as vat_rate
-    ),
-    -- Line totals are on OWNED seats: a school pays for the seat it bought whether
-    -- or not somebody is sitting in it.
-    lines as (
-        select c.*,
-               c.p_owned * c.p_unit as p_line,
-               c.s_owned * c.s_unit as s_line
-          from counted c
-    ),
-    -- The chained rounding. Each figure derives from the ROUNDED one above it, so
-    -- the printed lines add up exactly at two decimals.
-    money as (
-        select l.*,
-               o.discount_percent,
-               (l.p_line + l.s_line) as subtotal,
-               round((l.p_line + l.s_line) * o.discount_percent / 100, 2) as discount
-          from lines l
-          cross join org o
-    ),
-    netted as (
-        select m.*,
-               m.subtotal - m.discount as net
-          from money m
-    ),
-    taxed as (
-        select n.*,
-               round(n.net * n.vat_rate / 100, 2) as vat
-          from netted n
+            coalesce((select s.held     from seats s where s.product = 'streaming'), 0)    as s_held
     )
     select
         o.id,
         o.name,
         o.state,
-        'ZAR'::text,
+        q.currency,
         -- The posture, restated on the organisation's own row rather than left to be
         -- looked up on the rate card. A screen that renders this row and never calls
         -- list_product_prices must still be unable to print an ex-VAT figure as a
         -- total by accident.
-        'exclusive'::text,
-        t.vat_rate,
+        q.vat_treatment,
+        q.vat_rate_percent,
 
-        t.p_unit,
-        t.p_owned,
-        t.p_assigned,
-        t.p_held,
+        q.photographer_unit_ex_vat,
+        c.p_owned,
+        c.p_assigned,
+        c.p_held,
         -- Available is owned minus assigned minus HELD. greatest(...,0) is a floor
         -- against a state that should be impossible rather than a fudge over one: a
         -- seat is either assigned or held, never both (0117's
@@ -271,33 +252,36 @@ as $$
         -- that constraint has been defeated. A negative "Available" on a screen is
         -- worse than a zero, and the honest zero is what the seat-change floor also
         -- reads.
-        greatest(t.p_owned - t.p_assigned - t.p_held, 0),
-        t.p_line,
+        greatest(c.p_owned - c.p_assigned - c.p_held, 0),
+        -- THE LINE IS ON OWNED SEATS: a school pays for the seat it bought whether or
+        -- not somebody is sitting in it. That is what the quote was handed.
+        q.photographer_monthly_ex_vat,
 
-        t.s_unit,
-        t.s_owned,
-        t.s_assigned,
-        t.s_held,
-        greatest(t.s_owned - t.s_assigned - t.s_held, 0),
-        t.s_line,
+        q.streaming_unit_ex_vat,
+        c.s_owned,
+        c.s_assigned,
+        c.s_held,
+        greatest(c.s_owned - c.s_assigned - c.s_held, 0),
+        q.streaming_monthly_ex_vat,
 
-        t.subtotal,
-        t.discount_percent,
+        q.monthly_subtotal_ex_vat,
+        q.discount_percent,
         -- The page renders no discount line at all when this is false (design §4.2).
-        -- It is `> 0` and not `is not null`: the column is NOT NULL DEFAULT 0, so
-        -- "never negotiated" and "negotiated at zero" are one state and this
-        -- function does not invent a second.
-        (t.discount_percent > 0),
-        t.discount,
-        t.net,
-        t.vat,
-        t.net + t.vat
+        -- Decided in the quote, once, rather than in whichever renderers grow later.
+        q.discount_applies,
+        q.monthly_discount_ex_vat,
+        q.monthly_net_ex_vat,
+        q.monthly_vat_amount,
+        q.monthly_total_incl_vat
       from org o
-      cross join taxed t;
+      cross join counted c
+      -- ONE COPY OF THE ARITHMETIC. The pack argument is zero: this row is a MONTHLY
+      -- commitment and a Flow Expansion Pack is a one-off.
+      cross join lateral public._quote_organisation_seat_money(o.id, c.p_owned, c.s_owned, 0) q;
 $$;
 
 comment on function public.get_organisation_billing(uuid) is
-    'The Licences page''s money read: what an Organisation owns per product, how much of it is genuinely spare, and what it costs a month. EXACTLY ONE row for an admin of an ACTIVE Organisation including before anything has been bought, ZERO for everybody else, admin-gated inside the query rather than by raising. A NEW function rather than a widened get_organisation_dashboard: widening is a RETURNS TABLE change, which is a drop-and-recreate, which scripts/sql_functions.py refuses inside a canonical file quoting the 0018 ACL scar -- a new function has no ACL to lose. AVAILABLE IS OWNED MINUS ASSIGNED MINUS HELD (0117): a seat reserved for somebody invited is out of the pool exactly as an assigned one is, so counting only assignees would offer a seat that cannot be handed to anybody; held applies the liveness predicate, unlike list_organisation_seats, because this is pool arithmetic and that is an inventory. THE MONEY IS ON WHAT IS OWNED, not what is handed out -- a school pays for the seat it bought whether or not somebody sits in it. THE ADMIN SEES THE DISCOUNT AND CANNOT SET IT (new decision 2026-08-14): ADR-0055 §3 constrains who may SET discount_percent and is silent on who may SEE it, and a negotiated discount the customer cannot see is a secret rather than a discount; set_organisation_discount stays granted to nobody. Because the column is NOT NULL DEFAULT 0 with no set-at stamp, "never negotiated" and "agreed at zero" are ONE state and this function does not invent a second. VAT IS EXCLUSIVE, discount is applied BEFORE VAT (tax falls on the consideration actually payable), and the rounding is CHAINED -- each figure derives from the rounded one above it -- so subtotal minus discount equals net and net plus VAT equals total exactly at two decimals, which is what makes the printed page add up. Every money column is prefixed monthly_ because a Flow Expansion Pack is a one-off and must never enter a figure a bursar puts in an annual budget; pack prices are on list_product_prices.';
+    'The Licences page''s money read: what an Organisation owns per product, how much of it is genuinely spare, and what it costs a month. EXACTLY ONE row for an admin of an ACTIVE Organisation including before anything has been bought, ZERO for everybody else, admin-gated inside the query rather than by raising. A NEW function rather than a widened get_organisation_dashboard: widening is a RETURNS TABLE change, which is a drop-and-recreate, which scripts/sql_functions.py refuses inside a canonical file quoting the 0018 ACL scar -- a new function has no ACL to lose. AVAILABLE IS OWNED MINUS ASSIGNED MINUS HELD (0117): a seat reserved for somebody invited is out of the pool exactly as an assigned one is, so counting only assignees would offer a seat that cannot be handed to anybody; held applies the liveness predicate, unlike list_organisation_seats, because this is pool arithmetic and that is an inventory. THE MONEY IS ON WHAT IS OWNED, not what is handed out -- a school pays for the seat it bought whether or not somebody sits in it. THE ADMIN SEES THE DISCOUNT AND CANNOT SET IT (new decision 2026-08-14): ADR-0055 §3 constrains who may SET discount_percent and is silent on who may SEE it, and a negotiated discount the customer cannot see is a secret rather than a discount; set_organisation_discount stays granted to nobody. Because the column is NOT NULL DEFAULT 0 with no set-at stamp, "never negotiated" and "agreed at zero" are ONE state and this function does not invent a second. VAT IS EXCLUSIVE, discount is applied BEFORE VAT (tax falls on the consideration actually payable), and the rounding is CHAINED -- each figure derives from the rounded one above it -- so subtotal minus discount equals net and net plus VAT equals total exactly at two decimals, which is what makes the printed page add up. THE ARITHMETIC ITSELF LIVES IN _quote_organisation_seat_money, which this function calls with the seat counts it has just counted: the page also has to print what the Organisation WOULD pay under a pending order, and two copies of that chained rounding is a page quoting one figure while the order records another. Every money column is prefixed monthly_ because a Flow Expansion Pack is a one-off and must never enter a figure a bursar puts in an annual budget; pack prices are on list_product_prices.';
 
 revoke execute on function public.get_organisation_billing(uuid) from public, anon;
 grant  execute on function public.get_organisation_billing(uuid)  to authenticated;

@@ -56,7 +56,33 @@
     <div class="stack">
       <button class="btn" id="accept" type="button" hidden>Accept invitation</button>
     </div>
-    <span class="secondary">Already have myClick? <a id="open" href="#">Open in the app</a></span>
+    <!-- TWO OPEN-IN-THE-APP LINKS, ONE PER FLAVOUR, BECAUSE THE URL SCHEME IS A
+         PER-CONFIG BUILD SETTING AND THIS PAGE CANNOT KNOW WHICH BUILD IS INSTALLED
+         (founder decision, 2026-08-15). `ios/project.yml` gives Debug and ReleaseDev
+         the scheme `myclickdev` and only Release the scheme `myclick`, so on a
+         tester's phone the single `myclick://` link this page used to serve was owned
+         by nothing at all and Safari answered "the address is invalid". Confirmed on
+         a device, 2026-08-15. The apple-app-site-association file is not at fault: it
+         lists both app ids and declares this path.
+
+         The page cannot detect the flavour. The READER can, because they installed
+         it — the test build is called "myClick dev" on the Home Screen. So we ask.
+
+         THE SECOND LINK IS DELETABLE IN ONE PIECE. On the day there is one public app
+         and no dev flavour in anyone's hands, delete the `open-dev` span below and the
+         single line in the script that sets its href. Nothing else refers to it.
+
+         TWO ALTERNATIVES WERE CONSIDERED AND REJECTED.
+           1. Try `myclick://` and fall back to `myclickdev://` on a timer. Not honest,
+              and not even quiet: on modern iOS an unregistered scheme raises the
+              invalid-address alert IMMEDIATELY, so the probe fires the very error we
+              are here to remove, and the fallback then adds a second one on top.
+           2. Serve the right scheme from config. It has nowhere to live — no
+              framework and no build step (README §1), and ONE Vercel project serves
+              both flavours from the same origin, so there is no per-flavour deploy
+              for a config value to vary across. -->
+    <span class="secondary">Already have myClick? <a id="open" href="#">Open in myClick</a></span>
+    <span class="secondary">Is yours called myClick dev? <a id="open-dev" href="#">Open in the test build</a></span>
     <span class="secondary">Have a console passkey? <a id="console" href="#">Accept in the Organisation console</a></span>
     <p class="err" id="err" hidden></p>
     <!-- A28. This paragraph moves WITH the invitation email (CLAUDE.md: the triggering
@@ -104,9 +130,12 @@
     if (!invite) {
       inviteEl.textContent = "This invitation link looks incomplete.";
       document.getElementById("open").removeAttribute("href");
+      document.getElementById("open-dev").removeAttribute("href");
       document.getElementById("console").removeAttribute("href");
     } else {
       document.getElementById("open").href = "myclick://org-invite?invite=" + encodeURIComponent(invite);
+      // Closed testing only. Goes at public launch, with the `open-dev` span it fills.
+      document.getElementById("open-dev").href = "myclickdev://org-invite?invite=" + encodeURIComponent(invite);
       document.getElementById("console").href = "/console?invite=" + encodeURIComponent(invite);
 
       client.rpc("peek_organisation_invitation", { p_invitation_token: invite })

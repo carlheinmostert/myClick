@@ -97,6 +97,7 @@ declare
     v_joined0 timestamptz;
     v_removed timestamptz;
     v_used    integer;
+    v_addr    text;
     v_audit   int;
     v_n       int;
     v_raised  boolean;
@@ -164,6 +165,30 @@ begin
     --    lie. The existing-membership short-circuit runs FIRST, so an account
     --    that is already active gets its organisation id back regardless of the
     --    token's liveness, and used_count is not touched.
+    --
+    --    A39 PUT ONE GUARD IN FRONT OF THAT SHORT-CIRCUIT, and this case is the
+    --    reason it is not simply "addressed tokens always refuse". v_staff IS the
+    --    addressee of v_token, so the addressee guard passes and the no-op below is
+    --    reached exactly as before. This is the ONE case the short-circuit survives
+    --    for — the right person re-tapping their own link — and without it a
+    --    double-tap would burn a single-use invitation. Case H is the other side of
+    --    the same coin: a member who is NOT the addressee is refused here.
+    --
+    --    AND THE GUARD IS ONLY REACHED IF THE ADDRESS SURVIVED CASE C'S REDEMPTION,
+    --    which is why that is asserted here rather than assumed. `addressee_email is
+    --    not null` is the only thing arming the guard, so a redemption that nulled the
+    --    column would make this row read as an unaddressed cohort link: the guard block
+    --    would be skipped entirely and the no-op below would return over a check that
+    --    never ran — green, for the wrong reason. And the same skipped guard hands a
+    --    silent success to any MEMBER of this Organisation who presents that spent link
+    --    without being its addressee, which is what 0112 case B.2 caught. A30 did
+    --    exactly that; the founder reversed it on 2026-08-17.
+    select i.addressee_email into v_addr
+      from public.organisation_invitation i where i.id = v_token::uuid;
+    assert v_addr = 'i-staff@test.local',
+        'D: the redemption in case C forgot the addressee, so the no-op below is reached over an '
+        || 'addressee guard that never runs. Got ' || coalesce(v_addr, '<null>');
+
     v_back := public.accept_organisation_invitation(v_token);
     assert v_back = v_org, 'D: idempotent re-accept did not return the organisation id';
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_token::uuid;
@@ -269,14 +294,48 @@ begin
     end;
     assert v_raised, 'G: a plain member revoked an invitation';
 
-    -- H. Accepting does not silently change an existing member's role.
+    -- H. A39 — AN ADMIN IS REFUSED SOMEBODY ELSE'S ADDRESSED INVITATION.
+    --
+    --    THIS CASE USED TO PIN THE DEFECT. It asserted that an existing ADMIN could
+    --    present an invitation addressed to i-other and be answered successfully, so
+    --    long as their role survived — because the already-active short-circuit
+    --    returned before the addressee guard could run. That is precisely the traced
+    --    bug: no exception, no redemption, used_count still 0, and the app reporting
+    --    SUCCESS to the one class of caller most likely to be testing whether the
+    --    link works. Founder decision: being a member — or an admin — must not change
+    --    the answer, so this now asserts the refusal.
+    --
+    --    WHAT THE OLD CASE WAS FOR IS KEPT, not dropped: an existing member's role
+    --    must not be rewritten by presenting a token, and a redemption must not be
+    --    counted. Both are still asserted below — they are simply now true because
+    --    the accept was refused rather than because the bind declined to touch them.
     perform pg_temp.become(v_admin);
-    perform public.accept_organisation_invitation(v_token2);
+    v_raised := false; v_msg := '';
+    begin
+        perform public.accept_organisation_invitation(v_token2);
+    exception when others then v_raised := true; v_msg := sqlerrm;
+    end;
+    assert v_raised,
+        'H: AN ACTIVE ADMIN ACCEPTED AN INVITATION ADDRESSED TO SOMEBODY ELSE. The membership '
+        || 'short-circuit is running ahead of the addressee guard again, which is the whole defect A39 closed';
+    --    Keyed on the STABLE TOKEN, not the sentence. The app routes its "sign out
+    --    and come back on the invited address" offer off this word, so it is contract
+    --    in a way the prose around it is not.
+    assert v_msg like '%wrong_address%',
+        'H: the refusal lost the stable wrong_address token the client keys on: ' || v_msg;
+    assert v_msg like '%i-admin@test.local%',
+        'H: the refusal did not name the CALLER''s own address, so they cannot act on it: ' || v_msg;
+    assert v_msg not like '%i-other%',
+        'H: THE REFUSAL ECHOED THE ADDRESSEE. Any link-holder could now learn who was invited, which is '
+        || 'exactly the forwarding-resistance an addressed invitation is bought for: ' || v_msg;
+
+    --    AND IT CHANGED NOTHING. Role intact, no redemption counted, still a member.
     select m.role into v_role from public.organisation_membership m
       where m.organisation_id = v_org and m.account_id = v_admin;
-    assert v_role = 'admin', 'H: accepting a member invitation demoted an existing admin';
+    assert v_role = 'admin', 'H: a refused accept demoted an existing admin';
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_token2::uuid;
-    assert v_used = 0, 'H: an already-active member counted a redemption, used_count = ' || v_used;
+    assert v_used = 0, 'H: a refused accept consumed a use, used_count = ' || v_used
+        || ' — one wrong tap would burn the invitation the right person is still waiting for';
 
     -- Genuine new join on the addressed invite (v_other), then promote staff
     -- (already a member from C) as the second admin for later cases.

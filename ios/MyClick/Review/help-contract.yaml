@@ -386,6 +386,52 @@ implemented:
       - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
       - ios/MyClickTests/Pill/RenderAgainPillTests.swift
       - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+  - id: video-face-markers-follow-smoothly
+    statement: While a clip is playing on the Light Table, a face marker travels with its subject rather than
+      sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame.
+      On fast movement the outline trails its subject very slightly; the blur underneath it does not, because
+      the blur is already in the picture and the marker only describes it. The marker also does not blink out
+      on the frames where the camera's detector briefly lost the face - wherever the picture holds a blur, a
+      marker describes it, so a blurred person is always there to tap.
+    load_bearing: false
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Review/LightTable/TrackMarkerSmoothing.swift
+      - ios/MyClick/Review/LightTable/EmbeddedRenderMovieSurface.swift
+      - ios/MyClick/Review/LightTable/LightTableLayout.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Viewfinder/FaceStabilizer.swift
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      tests:
+      - ios/MyClickTests/LightTable/TrackMarkerSmoothingTests.swift
+      - ios/MyClickTests/LightTable/StripTrackMarkerTests.swift
+      - ios/MyClickTests/Video/VideoMarkerMovieTruthTests.swift
+      - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
+  - id: video-renders-catch-up-with-a-tightened-rule
+    statement: When an app update tightens the rule that decides which faces in a clip are shown clear, clips you
+      already developed are brought up to date rather than left as they were. Opening the Light Table re-develops
+      only the clips the new rule would actually change; the rest are left alone because their pictures would come
+      out identical. A clip being brought up to date shows its developing treatment while it works.
+    load_bearing: true
+    roles:
+    - photographer
+    screens:
+    - capture-review
+    - import-review
+    evidence:
+      code:
+      - ios/MyClick/Camera/VideoVerdictRuleEpoch.swift
+      - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
+      - ios/MyClick/Store/Pocket/PocketJournal.swift
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      tests:
+      - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
   honest_limits:
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame

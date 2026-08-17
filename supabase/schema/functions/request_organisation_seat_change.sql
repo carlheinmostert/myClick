@@ -6,14 +6,44 @@
 -- request_organisation_seat_change(organisation, photographer, streaming, topup, note)
 --   -> the request id
 --
--- THE DASHBOARD'S COMMIT BUTTON. IT RECORDS A REQUEST. IT CHARGES NOBODY.
+-- IT RECORDS A REQUEST. IT CHARGES NOBODY, AND IT IS NO LONGER THE LICENCES PAGE'S
+-- BUTTON.
 --
--- There is no payment rail for an Organisation, no invoice behind this, and no RPC
--- in this wave mints or retires a seat because of it — sync_organisation_subscription
--- is still granted to nobody. The console button therefore reads "Request these
--- changes" and must never read Buy, Pay, Purchase or Checkout. A button that says
--- Buy over a function that records an intention is a lie told to somebody spending
--- money, which is the worst place in the product to tell one.
+-- WHAT CHANGED, AND WHY THIS HEADER IS NOT THE ONE IT WAS. Until 2026-08-15 this
+-- paragraph read, in as many words: "The console button therefore reads 'Request
+-- these changes' and must never read Buy, Pay, Purchase or Checkout. A button that
+-- says Buy over a function that records an intention is a lie told to somebody
+-- spending money, which is the worst place in the product to tell one."
+--
+-- That reasoning was correct and it is kept, unchanged, about THIS function. What
+-- changed is which function the button presses.
+-- docs/organisation-licences-page-design.md rejects the request framing outright (§1):
+-- an administrator assembled a basket, pressed a button, and was told that nothing had
+-- been charged and nothing had changed and that we would come back to them -- an
+-- accurate description of what this does, and a gesture nobody buying anything
+-- anywhere else recognises. The page is now an ORDER, and the button calls
+-- place_organisation_seat_order, which PROVISIONS the seats and records a priced,
+-- immutable row to be invoiced on terms.
+--
+-- The instruction above is what made that a single piece of work rather than two. The
+-- new copy ("Update licences. Seats go live at once.") could not ship over this
+-- function without becoming exactly the lie the old paragraph named, so the
+-- provisioning and the words landed in the same commit -- and this header stopped
+-- mandating copy for a surface it no longer owns on the same day.
+--
+-- IT IS KEPT, NOT DELETED. Requests already recorded are real history; the withdraw
+-- path still reads them, get_organisation_dashboard still surfaces the newest open
+-- one, and 0115's contract test still exercises every rule below. What no longer
+-- calls it is web/console -- see the note in web/console/api.js. A school with an
+-- open request that then places an order has that request marked superseded in the
+-- same transaction, so the console never shows "we have not come back to you yet"
+-- about seats the school is already holding.
+--
+-- THE MONEY RULE STILL HOLDS FOR THIS TABLE. organisation_seat_change_request carries
+-- no price, no currency and no invoice reference, and 0115's test FAILS THE BUILD if
+-- one ever appears. That guard is not obsolete now that money exists: it is what kept
+-- a request from quietly becoming a purchase without anybody deciding to. The order
+-- is a NEW table beside it, with its own money and its own guarantees.
 --
 -- ABSOLUTE TARGETS, NOT DELTAS, for both seat products. A delta recorded against a
 -- moving inventory goes stale the moment anything else changes, and an operator
@@ -21,12 +51,15 @@
 -- the deliberate exception and is an AMOUNT: a prepaid pack rolls over and cannot be
 -- reduced, so there is nothing a lower target could mean.
 --
--- THE FLOOR IS SEATS HANDED OUT, NOT SEATS OWNED, and it is checked per product
--- because photographer and streaming run out separately. Asking for fewer seats than
--- there are people holding one is a request nobody could fulfil without taking a
--- seat off somebody, and choosing WHO is not something a stepper may decide. The
--- refusal names the number in words, so the administrator knows how many people to
--- take a seat back from first.
+-- THE FLOOR IS SEATS OUT OF THE POOL, NOT SEATS OWNED, and it is checked per product
+-- because photographer and streaming run out separately. Out of the pool means
+-- assigned OR held for somebody who has been invited (0117) -- this paragraph said
+-- "seats handed out" for twelve migrations after the code had stopped meaning that,
+-- and the design document caught it (§11.1) while the error text below had been
+-- correct all along. Asking for fewer seats than there are people holding one is a
+-- request nobody could fulfil without taking a seat off somebody, and choosing WHO is
+-- not something a stepper may decide. The refusal names the number in words, so the
+-- administrator knows how many people to take a seat back from first.
 --
 -- THE ORGANISATION ROW IS LOCKED FIRST, so the floor cannot move under the check —
 -- otherwise an admin assigning the last seat concurrently would leave a recorded
@@ -138,7 +171,7 @@ end;
 $$;
 
 comment on function public.request_organisation_seat_change(uuid, integer, integer, numeric, text) is
-    'Records an Organisation admin''s request to change their seat counts or top up their prepaid Flow pack. IT RECORDS A REQUEST AND CHARGES NOBODY: there is no payment rail for an Organisation, no invoice behind it, and nothing here mints or retires a seat. Seat figures are ABSOLUTE TARGETS, floored per product at the number currently handed out, because choosing whose seat to take away is not a stepper''s decision; the pack figure is a top-up AMOUNT, because a pack cannot go down. Locks the organisation row so the floor cannot move under the check, and supersedes any prior open request so "the newest open request" is unambiguous.';
+    'Records an Organisation admin''s request to change their seat counts or top up their prepaid Flow pack. IT RECORDS A REQUEST AND CHARGES NOBODY: nothing here mints or retires a seat. IT IS NO LONGER THE LICENCES PAGE''S BUTTON -- that page places an ORDER through place_organisation_seat_order, which provisions immediately and is invoiced on terms; this is kept because requests already recorded are real history, the withdraw path reads them, and the dashboard still surfaces the newest open one. A school that places an order has any open request marked superseded in the same transaction. Seat figures are ABSOLUTE TARGETS, floored per product at the seats OUT OF THE POOL -- assigned or held for somebody who has been invited (0117), which this comment described as merely "handed out" for twelve migrations after the code had stopped meaning that -- because choosing whose seat to take away is not a stepper''s decision; the pack figure is a top-up AMOUNT, because a pack cannot go down. Locks the organisation row so the floor cannot move under the check, and supersedes any prior open request so "the newest open request" is unambiguous.';
 
 revoke execute on function public.request_organisation_seat_change(uuid, integer, integer, numeric, text) from public, anon;
 grant  execute on function public.request_organisation_seat_change(uuid, integer, integer, numeric, text)  to authenticated;

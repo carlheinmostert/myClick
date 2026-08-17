@@ -686,9 +686,18 @@ struct LightTableInspectEditor: View {
     /// A track with no such entry (first observed mid-clip) only moves the SELECTION.
     ///
     /// VANISH, NOT FREEZE. `faces(onFrame:)` returns empty for a frame no track was observed on, so a marker
-    /// disappears when its subject is occluded and returns when the tracker re-acquires it — no freeze, no
-    /// interpolation (a marker that lags its own blur defeats the purpose). Selection survives the gap for
-    /// free: the ids are TRACK ids, stable across frames, so a reappearing track is still the selected one.
+    /// disappears when its subject is occluded and returns when the tracker re-acquires it. The A92 smoothing
+    /// below moves an EXISTING box and never manufactures one, so this is unchanged by it: an occluded subject
+    /// still has no marker rather than a stale one drifting where they used to be. Selection survives the gap
+    /// for free: the ids are TRACK ids, stable across frames, so a reappearing track is still the selected one
+    /// — and the same stability is what the smoother keys its per-track filters on.
+    ///
+    /// SMOOTHED, SINCE A92 (device build 2410, Carl: the markers sit on the faces now but are "still very
+    /// jittery"). The sealed per-frame boxes shimmer, so the DRAWN rect goes through this surface's own
+    /// `TrackMarkerSmoother` before the poster scale. Display only, like everything else on this property:
+    /// the filter output is never written back to `editFaces`, and the boxes the render actually obscured
+    /// with are the unsmoothed sealed ones. `TrackMarkerSmoothing` carries the measurements behind the choice
+    /// of filter and tunables; the filter is the viewfinder's own `RectOneEuro`, not a second one.
     ///
     /// TWO PIXEL SPACES, MEASURED — NEVER ASSUMED EQUAL. The marker projection measures against
     /// `displayedImageSize`, the POSTER's pixels; `faces(onFrame:)` maps into the MOVIE's upright extent
@@ -735,7 +744,14 @@ struct LightTableInspectEditor: View {
                                                     movie: surface.movieTiming) ?? 0
         let sx = poster.width / movieExtent.width
         let sy = poster.height / movieExtent.height
-        return timeline.faces(onFrame: frameIndex, nativeSize: native, transform: surface.preferredTransform)
+        let raw = timeline.faces(onFrame: frameIndex, nativeSize: native,
+                                 transform: surface.preferredTransform)
+        // A92 — smooth in MOVIE space, BEFORE the poster scale, so this surface and the strip's
+        // `StripTrackMarkers.faces` share one set of filter constants rather than each inheriting its own
+        // extent's units. The smoother is the tracking surface's own, which is what makes the reset events
+        // (seek, loop restart, new asset, teardown) reach the right filter state — see
+        // `EmbeddedRenderMovieController.markerSmoother`.
+        return surface.markerSmoother.smoothed(raw, seconds: surface.currentSeconds)
             .map { record in
                 var face = FaceBridge.face(from: record)
                 // `record.rect` is already upright movie-space; carry it the rest of the way into poster space.
@@ -786,12 +802,28 @@ struct LightTableInspectEditor: View {
             let screen = resolvedScreen(geo.size)
             let region = frameRegion(in: screen)
             ZStack {
-                // FROSTED BACKDROP — never opaque black. The ONLY thing that lays out in the phantom space: it
-                // fills edge-to-edge behind the inset frame (`geo.size` on device is the inflated width, but the
-                // backdrop is a plain fill, so a too-wide fill behind the centred container is harmless — it just
-                // over-paints into the off-glass margin the screen never shows). It shows AROUND the frame (the
-                // safe-edge margins + during the entry grow / exit / dismiss), dimming toward clear as a dismiss
-                // develops so the table behind reads as rising back up.
+                // FROSTED BACKDROP — never opaque black. It fills edge-to-edge behind the inset frame and shows
+                // AROUND it (the safe-edge margins + during the entry grow / exit / dismiss), dimming toward
+                // clear as a dismiss develops so the table behind reads as rising back up.
+                //
+                // IT IS THE ONE THING HERE THAT LAYS OUT IN THE PHANTOM SPACE — and that is now SAFE, which it
+                // was not. This comment used to argue that a too-wide fill behind the centred container was
+                // "harmless — it just over-paints into the off-glass margin the screen never shows". That was
+                // wrong twice over (A66, Carl's build-2412 photographs), and the correction is worth keeping
+                // because the reasoning is the trap:
+                //
+                //   1. The fill was never a plain fill. It was an un-pinned `scaledToFill`, which reports its
+                //      OVERFLOWED extent as its LAYOUT SIZE — so the backdrop did not merely paint too wide, it
+                //      MEASURED too wide, and the `ZStack`/overlay chain above carried that outward. It was a
+                //      source of the phantom, not just a resident of it.
+                //   2. The over-paint was not off-glass either. Handed the already-inflated `geo`, this instance
+                //      grew again (546 -> 615 on the 12 mini), so it spilled past BOTH real edges and painted to
+                //      the LEFT of the frame — the second thing Carl photographed.
+                //
+                // `FrostedViewfinderBackdrop` now contains its own fill (pinned + clipped), so its reported size
+                // is exactly what it is proposed and it can no longer feed the phantom. Mounting it out here at
+                // the phantom level is therefore a free choice again — it covers the whole inherited space with
+                // no layout consequence — rather than the load-bearing hazard it had quietly become.
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     .opacity(backdropOpacity)
 
@@ -1621,10 +1653,24 @@ struct LightTableInspectEditor: View {
         let imageSize = displayedImageSize
         ZStack(alignment: .topLeading) {
             // `displayFaces`, not `editFaces`: while a render movie drives the picture these are the CURRENT
-            // frame's track boxes, so the marker travels with its subject (and vanishes on a frame the track
-            // was not observed on). Everywhere else it IS `editFaces`, unchanged. Deliberately un-animated —
-            // the boxes step at the surface's 30Hz observer cadence, because smoothing would make the marker
-            // lag the blur it is describing.
+            // frame's track boxes, so the marker travels with its subject (and holds with the BLUR across
+            // frames the detector missed — A93; it vanishes only where the blur does, e.g. a frame the track
+            // was not observed on). Everywhere else it IS `editFaces`, unchanged.
+            //
+            // SMOOTHED SINCE A92 — this comment used to say the opposite, and the reversal is Carl's device
+            // report on build 2410: with the timebase fixed (A39) the markers finally sat on the faces, and
+            // were "still very jittery". The old note reasoned that any smoothing would make the marker lag
+            // the blur it describes. The premise was right and the conclusion was too broad: it is true of a
+            // fixed-strength filter, which has to pick one trade for the whole clip, and NOT true of one that
+            // reads the subject's own speed. Replaying the real sealed boxes off the device measured the
+            // difference — at an equal cut in shimmer, the adaptive filter costs about two-thirds of the
+            // fixed one's lag, and at the shipped setting it removes 67% of the centre shimmer and 79% of the
+            // outline's breathing for 0.062 face widths of mean trailing. So the boxes no longer step at the
+            // raw 30 Hz cadence; they are filtered per track by the SAME `RectOneEuro`, at the SAME tunables,
+            // that already calms the live viewfinder's outlines. `TrackMarkerSmoothing` carries the numbers.
+            //
+            // THE BLUR IS UNAFFECTED, which is why the trade is affordable at all. Only the DRAWN rect is
+            // filtered; `blurRects` and every sealed verdict still read the unsmoothed observation.
             ForEach(Array(displayFaces.enumerated()), id: \.element.id) { index, face in
                 // Erased faces are gone from the photo — never draw a marker over the inpainted hole.
                 if !face.isRemoved {
@@ -3395,7 +3441,14 @@ struct LightTableInspectEditor: View {
                         currentSeconds: seconds,
                         durationSeconds: max(liveScrubSurface.durationSeconds, playheadSeconds, 0.01),
                         movieTiming: liveScrubSurface.movieTiming),
-                    posterPixelSize: posterSize
+                    posterPixelSize: posterSize,
+                    // NO SMOOTHING ON THIS CALL, and it is the one place in the app where that is a
+                    // correctness requirement rather than a preference. Every other caller draws the result;
+                    // this one WRITES it into `editFaces`, the persisted working copy that `seedFingerprint`
+                    // is taken from on the next line. A92 smoothing is a per-tick display projection — a box
+                    // that was true of no frame in particular — and persisting one would bake a filter's
+                    // transient state into the face set the render and the pocket read back.
+                    smoother: nil
                 ).map(FaceBridge.face)
             } else {
                 editFaces = frame.faces.map(FaceBridge.face)
