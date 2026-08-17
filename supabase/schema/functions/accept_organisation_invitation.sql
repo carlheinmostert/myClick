@@ -129,15 +129,26 @@
 -- above says why it moved.
 --
 -- IT READS THE UNLOCKED FIRST COPY OF THE ROW, and that is safe rather than
--- convenient. organisation_invitation.addressee_email has NO UPDATE PATH anywhere
--- in the schema — it is written at insert by invite_organisation_members_by_email
--- and never again — so the unlocked value IS the locked value. The alternative,
--- taking the lock before the membership read, was rejected: the lock is deliberately
--- taken AFTER the short-circuit so an already-active member never blocks on the row,
--- and hoisting it would trade a real property for a theoretical one. A cheap
--- re-assertion against the LOCKED copy sits at the foot of the liveness block
--- anyway, so if somebody ever adds a write path this fails loud instead of binding
--- under an addressee nobody checked.
+-- convenient — but the reason is narrower than it used to be written. This block once
+-- claimed organisation_invitation.addressee_email had NO UPDATE PATH ANYWHERE in the
+-- schema. That stopped being true the day the retention sweep landed, and leaving the
+-- claim standing is what let a second lane null the column from inside this very
+-- function without anybody noticing the guard above had been disarmed.
+--
+-- THE HONEST STATEMENT: the column is written at insert by
+-- invite_organisation_members_by_email, and has exactly ONE other writer in the whole
+-- schema — _sweep_dead_organisation_invitation_addresses, which only ever touches rows
+-- that DIED at least thirty days ago. Accept does not write it at all. So for any row
+-- somebody can still present and actually redeem, the unlocked value IS the locked
+-- value: a row the sweep is willing to touch is one that is revoked or expired, which
+-- the liveness guards below refuse long before the addressee decides anything.
+--
+-- The alternative, taking the lock before the membership read, was rejected: the lock
+-- is deliberately taken AFTER the short-circuit so an already-active member never
+-- blocks on the row, and hoisting it would trade a real property for a theoretical
+-- one. A cheap re-assertion against the LOCKED copy sits at the foot of the liveness
+-- block anyway, so a value that moved underneath this read fails loud instead of
+-- binding under an addressee nobody checked.
 --
 -- REFUSING CONSUMES NO USE, and it does so structurally: every refusal here RAISES,
 -- which rolls the transaction back, so the increment at the foot can never have
@@ -190,18 +201,24 @@
 -- no seat is NOT an error: most invitations carry no reservation, and an admin may
 -- have taken one back between the invite and the accept.
 --
--- AND SINCE A30 THIS IS ALSO WHERE A REDEEMED INVITATION FORGETS ITS ADDRESSEE.
--- ADR-0058 §4 recorded the retention of addressee_email as unbounded and OWED; the
--- sweep that pays it (_sweep_dead_organisation_invitation_addresses) waits thirty days
--- after an invitation is revoked or expired, and REDEMPTION DELIBERATELY DOES NOT WAIT.
--- The bind above has just written that same address onto the membership row with
--- stronger provenance — 'confirmed', because the addressee guard proved this caller
--- holds it — so the invitation's copy is redundant the instant it is redeemed, and a
--- thirty-day window on a second copy of a fact we now hold better would be a retention
--- rule with no argument behind it. It happens in the same statement as the redemption
--- count, inside the genuine-insert branch: a REFUSED accept must forget nothing, because
--- clearing the addressee on a wrong-account attempt would disarm the guard that refused
--- it.
+-- A REDEEMED INVITATION KEEPS ITS ADDRESSEE (founder decision 2026-08-17, reversing
+-- A30). A30 nulled the column right here, at accept time, on the argument that the bind
+-- has just written the same address onto the membership row with stronger provenance so
+-- the invitation's copy is redundant the instant it is redeemed. The argument was right
+-- about the ADDRESS and wrong about the COLUMN. Nulling it does not merely drop a
+-- redundant fact: `addressee_email is not null` is the ONLY thing separating an
+-- addressed invitation from an unaddressed cohort link, here and in every other reader,
+-- so a redeemed addressed invitation BECAME a cohort link — and the whole addressee
+-- guard below, which is armed off exactly that test, was skipped the next time anybody
+-- presented the link. Control fell to the membership read, and the caller was told it
+-- had worked. That is the A39 defect back in full, on the second tap instead of the
+-- first. 0112 case B.2 is what caught it.
+--
+-- SO RETENTION IS PAID ON ONE CLOCK BY ONE WRITER. The address is forgotten thirty days
+-- after the invitation's EXPIRY by _sweep_dead_organisation_invitation_addresses, on the
+-- same clock that already forgets revoked and expired ones. Redemption is a third way to
+-- be dead, not an exemption from the window, and a redeemed row carries an expiry to
+-- count from like every other row. This function writes used_count and nothing else.
 --
 -- AND THE ACTIVE-MEMBER SHORT-CIRCUIT ABOVE IS WHY EXISTING MEMBERS NEEDED A
 -- BACKFILL. An already-active member re-presenting a token returns before every
@@ -356,11 +373,13 @@ begin
         v_contact := public._organisation_contact_email(v_account);
     else
         -- THE RE-ASSERTION AGAINST THE LOCKED COPY. The guard at the top read the
-        -- unlocked snapshot, which is sound today because addressee_email has no
-        -- UPDATE path anywhere in the schema. This is what makes that a checked
-        -- invariant rather than an assumption: add a write path and the accept fails
-        -- loud here instead of binding under an addressee nobody verified. Same
-        -- token, same sentence, same silence about the addressee.
+        -- unlocked snapshot, which is sound because the only writer of
+        -- addressee_email is the retention sweep and it only touches rows that died
+        -- thirty days ago — rows the liveness guards just above refused anyway. This
+        -- is what makes that a CHECKED invariant rather than an assumption: if the
+        -- value ever moves between the two reads, the accept fails loud here instead
+        -- of binding under an addressee nobody verified. Same token, same sentence,
+        -- same silence about the addressee.
         if v_contact is distinct from v_invitation.addressee_email then
             raise exception 'accept_organisation_invitation: wrong_address — this invitation was sent to a different address; ask the Organisation to invite you at %', v_contact
                 using errcode = '42501', detail = 'wrong_address';
@@ -400,36 +419,16 @@ begin
     -- "attempts": a no-op re-accept, a refused rejoin and a lost concurrent race
     -- all count nothing.
     if coalesce(v_inserted, false) then
-        -- A30 — AND THIS IS WHERE A REDEEMED INVITATION FORGETS THE ADDRESS.
-        --
-        -- The bind two statements up has just written that address onto the membership
-        -- row with STRONGER provenance than the invitation ever had: 'confirmed',
-        -- because the guard above proved this caller controls it. The invitation's copy
-        -- is therefore redundant from this instant, not in thirty days, which is why
-        -- redemption does not wait for the sweep
-        -- (_sweep_dead_organisation_invitation_addresses handles revoked and expired
-        -- rows only, and excludes redeemed ones explicitly).
-        --
-        -- IT IS IN THE SAME STATEMENT AS THE REDEMPTION COUNT, deliberately: the two
-        -- facts are one event, and a second UPDATE would leave a window in which the
-        -- invitation is spent but still names somebody.
-        --
-        -- INSIDE THE GENUINE-INSERT BRANCH, like everything else here. A no-op
-        -- re-accept, a refused rejoin and a lost concurrent race must all forget
-        -- nothing — a refused accept in particular, because forgetting the addressee on
-        -- a wrong-account attempt would DISARM the very guard that refused it and let
-        -- the next presenter of that link walk in.
-        --
-        -- The stamp is what keeps this out of the "row vanished" trap the sweep's own
-        -- header describes, though a redeemed row is excluded from
-        -- list_organisation_member_rows on used_count anyway.
+        -- THE COUNT, AND NOTHING ELSE. Redeeming does NOT clear addressee_email, and
+        -- that is the decision rather than an omission: the column is the only mark
+        -- that says this row is addressed at all, so clearing it here turns a spent
+        -- addressed invitation into a cohort link and disarms the guard at the top of
+        -- this function for every later presentation of the same link. A30 did exactly
+        -- that and 0112 case B.2 caught it; the header says why it was reverted.
+        -- Forgetting the address is the sweep's job, thirty days after this
+        -- invitation's expiry, on the clock revoked and expired rows already use.
         update public.organisation_invitation
-           set used_count                   = used_count + 1,
-               addressee_email              = null,
-               addressee_email_forgotten_at = case
-                   when addressee_email is not null then now()
-                   else addressee_email_forgotten_at
-               end
+           set used_count = used_count + 1
          where id = v_invitation.id;
 
         -- The payload deliberately does NOT carry the address. audit_log is not
@@ -568,7 +567,7 @@ end;
 $$;
 
 comment on function public.accept_organisation_invitation(text) is
-    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. SINCE A39 THAT CHECK RUNS FIRST, ahead of the membership read: being a member — or an admin — does not change the answer, which closes a traced defect where an account that was already the Organisation''s active admin opened somebody else''s invitation and was told it had worked. The already-member no-op survives for exactly one case, the matching addressee re-tapping their own link, so a double-tap still cannot burn a single-use invitation; an active member whose account address has since MOVED is refused, deliberately, because nothing stored distinguishes drift from the defect and the refusal costs them nothing (they are already in, and an active member''s re-accept was always a no-op that recorded nothing). Both refusals carry a stable token — ''wrong_address'' / ''no_confirmed_address'' — in DETAIL and repeated in the message, because PostgREST does not surface DETAIL to the clients; the app routes its "sign out and come back on the invited address" offer off ''wrong_address''. An UNADDRESSED cohort link keeps the original guard order exactly, having no address to arbitrate with. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. THE ''removed'' REFUSAL IS VESTIGIAL SINCE A29: removal deletes the membership row (ADR-0059), so a previously removed person arrives with no state and joins as a fresh member — what stops a DEPARTED member letting themselves back in is that removal now cancels every live invitation addressed to the address the Organisation held for them, so their link is revoked before they present it. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. A30 makes it the place a REDEEMED invitation forgets its addressee: the bind has just recorded that address on the membership row with stronger provenance, so the invitation''s copy is redundant immediately and does not wait for the thirty-day sweep that handles revoked and expired rows - done in the same statement as the redemption count and only inside the genuine-insert branch, because forgetting the addressee on a REFUSED accept would disarm the guard that refused it. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
+    'ADR-0055 / register decision 3 — redeems an organisation invitation token and returns the organisation id. The ONLY place an invitee is bound: the membership is minted here from auth.uid() at accept time, so somebody with no account when the link was sent can register first. AN ADDRESSED INVITATION IS NOT A BEARER TOKEN — when the row names an address, the caller''s own GoTrue-confirmed address must match it or the accept is refused, consuming no use, with a message that names the caller''s address and never the addressee. SINCE A39 THAT CHECK RUNS FIRST, ahead of the membership read: being a member — or an admin — does not change the answer, which closes a traced defect where an account that was already the Organisation''s active admin opened somebody else''s invitation and was told it had worked. The already-member no-op survives for exactly one case, the matching addressee re-tapping their own link, so a double-tap still cannot burn a single-use invitation; an active member whose account address has since MOVED is refused, deliberately, because nothing stored distinguishes drift from the defect and the refusal costs them nothing (they are already in, and an active member''s re-accept was always a no-op that recorded nothing). Both refusals carry a stable token — ''wrong_address'' / ''no_confirmed_address'' — in DETAIL and repeated in the message, because PostgREST does not surface DETAIL to the clients; the app routes its "sign out and come back on the invited address" offer off ''wrong_address''. An UNADDRESSED cohort link keeps the original guard order exactly, having no address to arbitrate with. Such a join records the address with provenance ''confirmed''; an unaddressed cohort link still records the weaker ''snapshot''. THE ''removed'' REFUSAL IS VESTIGIAL SINCE A29: removal deletes the membership row (ADR-0059), so a previously removed person arrives with no state and joins as a fresh member — what stops a DEPARTED member letting themselves back in is that removal now cancels every live invitation addressed to the address the Organisation held for them, so their link is revoked before they present it. Idempotent — an already-active member short-circuits before the liveness guards and counts no redemption. The redemption itself is serialised on the invitation row (FOR UPDATE, taken after that short-circuit), so single-use really is single-use under concurrency. IT IS ALSO WHERE A RESERVED SEAT BINDS (0117): a seat an admin allocated while this person was only invited is held against the INVITATION, and on a genuine join it becomes an ordinary seat assigned to the account that just proved the address — and to no other. A reserved streaming seat lights its receive entitlement here through _light_sponsored_receive, the one copy of the self-funded precedence rule, because the caller is the invitee and cannot pass sponsor_stream_seat''s admin gate; a reserved photographer seat needs nothing, its bundle following assignee_id. REDEEMING WRITES used_count AND NOTHING ELSE - a redeemed invitation KEEPS its addressee (founder decision 2026-08-17, reversing A30, which nulled it here). addressee_email being present is the only mark that says a row is addressed, so clearing it on redemption turned a spent addressed invitation into a cohort link and the addressee guard above was skipped entirely the next time somebody tapped that link, which is the same defect A39 closed arriving one tap later. Forgetting the address is _sweep_dead_organisation_invitation_addresses'' job, thirty days after this invitation''s expiry, on the clock revoked and expired rows already use. Finding no reserved seat is deliberately not an error — and neither is finding one the arriving account cannot hold: if they already hold a PAID seat of that product (docs/data-model.md §7.8, enforced by 0119''s index), the reservation is handed back and they join SEATLESS rather than the join aborting on a raw constraint violation.';
 
 revoke execute on function public.accept_organisation_invitation(text) from public, anon;
 grant execute on function public.accept_organisation_invitation(text)  to authenticated;

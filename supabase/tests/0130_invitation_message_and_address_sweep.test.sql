@@ -23,8 +23,9 @@
 --      list_organisation_member_rows selected invitation rows on addressee_email being
 --      present, so a bare null would not have blanked a cell — it would have made the
 --      row VANISH, silently, thirty days after a cancellation.
---   I. REDEMPTION FORGETS THE ADDRESS AT ACCEPT TIME, because the membership row now
---      holds it with stronger provenance.
+--   I. A REDEEMED INVITATION KEEPS ITS ADDRESSEE — the column is the only mark that
+--      says a row is addressed, and accept's addressee guard is armed off it — and is
+--      forgotten by the sweep thirty days after its EXPIRY, like every other dead row.
 --   J. A REFUSED ACCEPT FORGETS NOTHING, so the addressee guard cannot be disarmed by
 --      presenting a forwarded link from the wrong account.
 --   K. THE SWEEP IS RELAY MACHINERY, not a client surface.
@@ -443,11 +444,20 @@ begin
         'H: a cohort link that never had an address is now rendered as a row with a blank address cell';
 
     -- ==================================================================
-    -- I. REDEMPTION FORGETS THE ADDRESS AT ACCEPT TIME.
+    -- I. A REDEEMED INVITATION KEEPS ITS ADDRESSEE, AND IS FORGOTTEN THIRTY DAYS AFTER
+    --    ITS EXPIRY LIKE EVERY OTHER DEAD ROW.
     --
-    --    Accepting copies the address onto the membership row with STRONGER provenance
-    --    ('confirmed', proven to GoTrue by the person holding it), so the invitation's
-    --    copy is redundant immediately rather than in a month.
+    --    THIS CASE USED TO ASSERT THE OPPOSITE. A30 had accept null the address the
+    --    instant it was redeemed, on the argument that the membership row holds the same
+    --    address with stronger provenance ('confirmed', proven to GoTrue by the person
+    --    holding it) so the invitation's copy is redundant immediately rather than in a
+    --    month. That was right about the ADDRESS and wrong about the COLUMN:
+    --    addressee_email being present is the ONLY thing that marks a row as ADDRESSED,
+    --    and accept's addressee guard is armed off exactly that test — so clearing it
+    --    turned a redeemed invitation into an unaddressed cohort link and the guard was
+    --    skipped outright the next time anybody presented that link. 0112 case B.2 is
+    --    what caught it. Reversed by founder decision on 2026-08-17: redemption is a
+    --    third way to be DEAD, not an exemption from the thirty-day window.
     -- ==================================================================
     select i.invitation_id into v_inv_i
       from public.invite_organisation_members_by_email(
@@ -459,19 +469,53 @@ begin
     select i.addressee_email, i.addressee_email_forgotten_at, i.used_count
       into v_addr, v_stamp, v_n
       from public.organisation_invitation i where i.id = v_inv_i;
-    assert v_addr is null, 'I: a redeemed invitation still holds the address it was sent to';
-    assert v_stamp is not null, 'I: the redeemed sweep left no stamp';
+    assert v_addr = 'a30-alice@test.local',
+        'I: REDEEMING FORGOT THE ADDRESSEE, which is what disarms the addressee guard on every later '
+        || 'tap of the link — the column is the only mark that says this row is addressed at all. Got '
+        || coalesce(v_addr, '<null>');
+    assert v_stamp is null,
+        'I: a redeemed invitation was stamped as forgotten while it still had two weeks to run';
     assert v_n = 1, 'I: the redemption was not counted, got ' || v_n;
 
-    -- The fact was not lost: it moved somewhere better.
+    -- The membership row holds it too, with the stronger provenance. That was always
+    -- true and was never the question; two copies for thirty days is what the guard
+    -- still working on the second tap costs.
     select m.contact_email, m.contact_email_provenance into v_addr, v_prov
       from public.organisation_membership m
      where m.organisation_id = v_org and m.account_id = v_alice;
     assert v_addr = 'a30-alice@test.local',
-        'I: the address was forgotten WITHOUT being recorded on the membership row first, got '
+        'I: the redemption did not record the address on the membership row, got '
         || coalesce(v_addr, '<null>');
     assert v_prov = 'confirmed',
-        'I: the surviving copy is weaker than the one that was dropped, got ' || v_prov;
+        'I: the membership copy is weaker than the invitation''s, got ' || v_prov;
+
+    --    I.2 AND THE SWEEP DOES FORGET IT — thirty days after the EXPIRY the row already
+    --        carries. This is the retention promise ADR-0058 §4 owed, paid on ONE clock
+    --        by ONE writer: nothing in the sweep knows or cares whether accept ever ran.
+    update public.organisation_invitation
+       set expiry = now() - interval '31 days' where id = v_inv_i;
+    v_swept := public._sweep_dead_organisation_invitation_addresses();
+    assert v_swept >= 1,
+        'I.2: the sweep passed over a REDEEMED invitation thirty-one days past its expiry, so a '
+        || 'redeemed row keeps its addressee for ever and the retention promise is unpaid';
+
+    select i.addressee_email, i.addressee_email_forgotten_at, i.used_count
+      into v_addr, v_stamp, v_n
+      from public.organisation_invitation i where i.id = v_inv_i;
+    assert v_addr is null,
+        'I.2: a redeemed invitation thirty-one days past expiry still holds its address, got ' || v_addr;
+    assert v_stamp is not null,
+        'I.2: the address was nulled with NO stamp, which is the silent-vanish trap this column exists to close';
+    assert v_n = 1, 'I.2: the sweep disturbed the redemption count, got ' || v_n;
+
+    -- And the fact survives where it is held better, which is the whole reason letting
+    -- the invitation's copy go is safe.
+    select m.contact_email into v_addr
+      from public.organisation_membership m
+     where m.organisation_id = v_org and m.account_id = v_alice;
+    assert v_addr = 'a30-alice@test.local',
+        'I.2: forgetting the invitation''s copy took the membership''s copy with it, got '
+        || coalesce(v_addr, '<null>');
 
     -- ==================================================================
     -- J. A REFUSED ACCEPT FORGETS NOTHING.

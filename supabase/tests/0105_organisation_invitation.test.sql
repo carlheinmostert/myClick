@@ -97,6 +97,7 @@ declare
     v_joined0 timestamptz;
     v_removed timestamptz;
     v_used    integer;
+    v_addr    text;
     v_audit   int;
     v_n       int;
     v_raised  boolean;
@@ -172,6 +173,22 @@ begin
     --    for — the right person re-tapping their own link — and without it a
     --    double-tap would burn a single-use invitation. Case H is the other side of
     --    the same coin: a member who is NOT the addressee is refused here.
+    --
+    --    AND THE GUARD IS ONLY REACHED IF THE ADDRESS SURVIVED CASE C'S REDEMPTION,
+    --    which is why that is asserted here rather than assumed. `addressee_email is
+    --    not null` is the only thing arming the guard, so a redemption that nulled the
+    --    column would make this row read as an unaddressed cohort link: the guard block
+    --    would be skipped entirely and the no-op below would return over a check that
+    --    never ran — green, for the wrong reason. And the same skipped guard hands a
+    --    silent success to any MEMBER of this Organisation who presents that spent link
+    --    without being its addressee, which is what 0112 case B.2 caught. A30 did
+    --    exactly that; the founder reversed it on 2026-08-17.
+    select i.addressee_email into v_addr
+      from public.organisation_invitation i where i.id = v_token::uuid;
+    assert v_addr = 'i-staff@test.local',
+        'D: the redemption in case C forgot the addressee, so the no-op below is reached over an '
+        || 'addressee guard that never runs. Got ' || coalesce(v_addr, '<null>');
+
     v_back := public.accept_organisation_invitation(v_token);
     assert v_back = v_org, 'D: idempotent re-accept did not return the organisation id';
     select i.used_count into v_used from public.organisation_invitation i where i.id = v_token::uuid;

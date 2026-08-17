@@ -438,9 +438,13 @@ as $$
            -- and the word above.
            and (i.addressee_email is not null
                 or i.addressee_email_forgotten_at is not null)
-           -- A redeemed invitation is a member now, and is on this list as one. It is
-           -- also swept at accept time, so this clause is what keeps a redeemed row
-           -- out despite the disjunct above.
+           -- A redeemed invitation is a member now, and is on this list as one. This
+           -- clause is the only thing keeping its INVITATION row out, and since the
+           -- 2026-08-17 reversal of A30 that is load-bearing rather than a belt: a
+           -- redeemed row now KEEPS its addressee_email until the sweep forgets it
+           -- thirty days after expiry, so it satisfies the disjunct above and would
+           -- otherwise be listed twice - once as a member, once as an invitation
+           -- nobody has accepted.
            and i.used_count = 0
            and g.ok
     ),
