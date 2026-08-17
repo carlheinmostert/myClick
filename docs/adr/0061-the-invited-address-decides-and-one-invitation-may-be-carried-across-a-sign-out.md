@@ -113,14 +113,41 @@ which rolls the transaction back, so the `used_count` increment at the foot of t
 happened. One forwarded link, presented once by the wrong person, cannot burn the invitation the right
 person is still waiting for.
 
-The guard reads the **unlocked** first copy of the invitation row. That is sound rather than convenient:
-`organisation_invitation.addressee_email` has **no UPDATE path anywhere in the schema** — it is written
-at insert by `invite_organisation_members_by_email` and never again — so the unlocked value is the
-locked value. Taking the row lock earlier instead was rejected: the lock is deliberately taken *after*
-the membership short-circuit so an already-active member never blocks on the row, and hoisting it would
-trade a real property for a theoretical one. A cheap re-assertion against the **locked** copy sits at
-the foot of the liveness block, so if somebody ever adds a write path the accept fails loud instead of
-binding under an addressee nobody verified.
+The guard reads the **unlocked** first copy of the invitation row. That is still sound — but not for the
+reason first given here, and the reason matters more than the conclusion does.
+
+~~`organisation_invitation.addressee_email` has **no UPDATE path anywhere in the schema** — it is written
+at insert by `invite_organisation_members_by_email` and never again — so the unlocked value is the locked
+value.~~ **Corrected 2026-08-17: that sentence was already false on the day it was written.** It is kept
+rather than deleted because believing it is exactly what let a second lane clear the column — from inside
+this very function — without anybody noticing the guard above had been disarmed. Two writers existed at
+the time. One was the retention sweep, `_sweep_dead_organisation_invitation_addresses`. The other was an
+accept-time null, since removed by founder decision
+([ADR-0058](0058-addressed-invitations-and-per-photographer-flow.md) §4, amended 2026-08-17). The sweep
+remains, and always will, because it is how the retention promise is kept.
+
+**The conclusion survives on a different argument, and that argument has two legs rather than one.**
+
+**The writer that remains touches only invitations nobody can still redeem.** The sweep clears the address
+thirty days after the invitation died — revoked, expired or spent. Any row it is willing to write to is
+therefore a row the liveness guards below refuse anyway, well before the addressee decides anything. So
+for every invitation a caller can actually redeem, the unlocked value is the locked value. That is a claim
+about *when* the sweep runs, not a claim that nothing ever writes, and it is the weaker true version of
+the sentence struck above.
+
+**And the value is re-asserted against a properly locked copy before anything binds.** At the foot of the
+liveness block the caller's address is compared against the addressee a second time, on the row read `for
+update`, and a disagreement raises rather than binds. The original text mentioned this only as insurance
+against somebody "ever adding a write path", which undersold it considerably. It is what turns the first
+leg from an assumption into a checked invariant: if the value moves between the two reads, for any reason
+at all, the accept fails loud instead of binding under an addressee nobody verified.
+
+Taking the row lock earlier instead was still rejected: the lock is deliberately taken *after* the
+membership short-circuit so an already-active member never blocks on the row, and hoisting it would trade
+a real property for a theoretical one.
+
+The sweep does have a downstream consequence, and it is recorded as a bounded, accepted limit in
+[§5](#5-what-this-costs) — once an address has been swept, this guard stops arming at all.
 
 ### 2.2 The already-member no-op survives for exactly one case
 
@@ -303,6 +330,26 @@ already recorded for the Click invite and is followed here unchanged.
   path. What is read is the caller's own address, resolved for the caller's own request and returned to
   nobody else, so nothing is disclosed; the claim is retired out loud rather than left stale in a
   comment.
+- **This guard disarms thirty days after an invitation expires, and that is accepted** (recorded
+  2026-08-17). The retention sweep clears `addressee_email`, and the guard arms only while an address is
+  present — so from expiry plus thirty days a swept invitation is indistinguishable from an unaddressed
+  cohort link, and the address check is skipped entirely. One class of caller still reaches something by
+  being let past: an **already-active member** presenting a swept link falls straight through to the
+  membership short-circuit and is told it worked. That is the defect in
+  [§1.1](#11-the-defect-an-admin-was-told-it-worked) returning on a delay. *It is expired by then* is not
+  the answer it looks like — the short-circuit deliberately sits ahead of every liveness guard, so the
+  expiry check never runs. Nobody else gets that far: a caller with no membership row drops to the locked
+  re-read and is refused as revoked, expired or fully used. So it stays a misleading message rather than
+  a wrongful join, which is the same boundary
+  [ADR-0058](0058-addressed-invitations-and-per-photographer-flow.md) §4 draws — and it moves the same
+  way if addressed invitations ever stop being single-use. Worth knowing for whoever tries: the table
+  CHECK that guarantees single-use (`addressee_email is null or max_uses = 1`) stops constraining a row
+  the moment its address is swept, and what holds the line afterwards is only that nothing anywhere
+  rewrites `max_uses`. **Accepted, because every alternative is worse.** Holding an address forever
+  purely to keep a guard armed would empty the retention promise of its content, and a retention rule has
+  to win eventually; thirty days after expiry is where it does. It is also not new in kind — the sweep
+  has cleared dead *unredeemed* invitations on this same clock since the day it shipped — so covering
+  redeemed ones widens which invitations reach the window rather than adding a new way to fail.
 
 ## 6. Alternatives considered and rejected
 
@@ -317,8 +364,12 @@ already recorded for the Click invite and is followed here unchanged.
   can disclose.
 - **Take the invitation row lock before the membership read**, so the guard tests a locked row. Rejected:
   the lock's position after the short-circuit is deliberate — an already-active member must never block
-  on the row — and `addressee_email` has no writer, so the unlocked read is exact. The locked
-  re-assertion in §2.1 covers the hypothetical at a cost of three lines.
+  on the row. ~~And `addressee_email` has no writer, so the unlocked read is exact. The locked
+  re-assertion in §2.1 covers the hypothetical at a cost of three lines.~~ **Corrected 2026-08-17: the
+  column does have a writer, and always will** — the retention sweep. The rejection stands on its first
+  reason together with the corrected argument in [§2.1](#21-the-address-check-runs-first): the sweep only
+  reaches invitations that died thirty days ago, and the locked re-assertion is not covering a
+  hypothetical but checking a live one on every addressed redemption.
 - **Widen `peek_organisation_invitation` to return the licence**, so the sheet could name the product.
   Rejected, following the rationale already written down at `web/org-invite/index.html:62-77`: the
   function is anon-executable by design and widening it means a drop-and-recreate — the ACL act with a
