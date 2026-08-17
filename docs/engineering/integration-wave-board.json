@@ -4278,6 +4278,11 @@
               "id": "A-T30",
               "text": "The bill tells the truth about the ladder. With both marks lit, open the Licences page - it must show ONE photographer seat used and NO extra streaming seat, because both lit is a picture of what R99 includes. Now switch Photographer off: before it happens a message must say in words that a streaming seat will be taken up, and afterwards the Licences page must show one streaming seat used. Finally, with NO spare streaming seat in the school, the Photographer button must be greyed out BEFORE you press it with the reason readable - you must never press it and be told no afterwards [A40]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T31",
+              "text": "The ladder's rungs still work on the build you have now, before the Apple mark exists. Pick a member with no licence - both marks dark. Press Streaming: it lights. Press Photographer: BOTH light. Press Photographer off: Photographer darkens, Streaming STAYS LIT. Press Streaming: both go dark. This is A40 as shipped, and A-T29 replaces it once A45 lands [A40]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4501,7 +4506,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "06e7dbf7",
+      "tip": "202a8440",
       "deviceBuild": null
     }
   ],
