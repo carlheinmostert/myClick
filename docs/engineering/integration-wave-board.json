@@ -4141,7 +4141,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -4289,8 +4289,8 @@
             "count": 26,
             "building": 0
           },
-          "notes": "Breaker 2 integrated on integ/org-licences-and-invites (tip 5a450e82), PR #1186 into integ/post-2217-wave, MERGEABLE, 24 commits. Carries: Licences page + licence ladder + iris glyph (A34/A40), invitation email + custom message (A35), iOS invite sheet + address decides (A39), invite web pages both URL schemes (A37), CI apply-staging tag + edge function deploy (A36). GREEN: console 540/0, shared email core 85/0, migration ordinals (0129 + 0130 new, no collision), function redefinition diff, migration plan logic, sql-test-rig self-tests. RED, KNOWN AND EXPECTED: Portal E2E - invite-mint-revoke fails because it runs against LIVE staging, whose ledger is at 0128, so invite_organisation_members_by_email(...p_message...) from 0130 is not in the schema cache and get_organisation_billing from 0129 is missing. Clears only once 0129 + 0130 are applied - which is what A36's apply-staging-* tag exists for. RED, REAL BLOCKER: Help contract gate - user-visible behaviour changed without its contract on app-shell, clicks-membership-premises, settings-auth-help, triggered by the iOS invite sheet and sign-in changes. Needs a myclick-help PR linked via --help-pr, or a true exemption. Under diagnosis. MERGE ORDER when green: merge PR #1186, then apply 0129 then 0130 in that order, then deploy the console.",
-          "onDeviceBuild": "Not merged",
+          "notes": "BREAKER 2 MERGED 2026-08-17 as c5cae412 (merge commit, PR #1186) into integ/post-2217-wave. Carries: Licences page + seat orders (A34), licence ladder + iris glyph (A40), invitation email + custom message (A35), iOS invite sheet + the invited address decides (A39), invite web pages both URL schemes (A37), CI apply-staging tag + edge function deploy (A36), the cross-lane invitation guard fix (A43), three corrected Help contracts, and migration 0131. GREEN AT MERGE: console 540/0, shared email core 85/0, SQL 60/60, migration ordinals, function redefinition diff, migration plan logic, sql-test-rig self-tests, Help contract. RED AT MERGE, KNOWN AND EXPECTED: Portal E2E - it runs against LIVE staging, which cannot hold 0129-0131 until this merges. It clears once they are applied. CARL'S NEXT STEPS IN ORDER: (1) apply migrations 0129, then 0130, then 0131 - 0127 and 0128 are already on staging; A36's new apply-staging-* tag applies schema without shipping an iOS build. (2) deploy the console with scripts/deploy-console.sh from a clean staging tip. (3) then run A-T27, A-T28, A-T30 and A-T31. A-T29 is stamped to WAIT for A45 - it describes the Apple default which is not built. LINKED HELP PR: myclick-help #96, head 147ac81, still OPEN - it carries the corrected Help for this wave including two published facts that had gone false.",
+          "onDeviceBuild": null,
           "branches": [
             {
               "branch": "feat/org-portal",
@@ -4506,7 +4506,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "202a8440",
+      "tip": "5a0d5aa6",
       "deviceBuild": null
     }
   ],
