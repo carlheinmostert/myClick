@@ -1,6 +1,16 @@
 # ADR 0057 — An Organisation records its members' contact addresses, as a dated snapshot
 
-*Status: **Accepted** (2026-08-08) — **Carl signed off; this ADR is the sign-off artifact.**
+*Status: Accepted (2026-08-08). **Amended 2026-08-17 (founder decision): §8 IS SUPERSEDED.** Erasure
+clears the **transactional** environment only — the audit record is deliberately carved out, retained,
+and never used to contact anybody. It is **asked for, not self-served**: the member asks the
+Organisation and an administrator removes them, which deletes the record. There is **no standing
+objection, no objection table, no write guard and no fourth status value**, and accepting a fresh
+invitation records the address again as consent freshly given. The member-facing view §8 called the
+cheaper debt is **not owed to the console at all**, because members do not get one. The accepted limit
+is stated plainly in §8: a parent whose Organisation will not act has no in-product route today. See
+§8.*
+
+*Status note retained from:* **Accepted** (2026-08-08) — **Carl signed off; this ADR is the sign-off artifact.**
 `organisation_membership` gains `contact_email`, a provenance marker and a recorded-at date, so an
 Organisation's console names a person instead of printing a raw account UUID. The value is a
 **snapshot**, written once when the membership is created and deliberately never refreshed: a live
@@ -262,9 +272,56 @@ weaker than it reads. Recorded as such rather than glossed.
 
 ## 8. What is owed: the member's own view of it, and their erasure right
 
-**Storing a natural person's contact address incurs two obligations toward that person — to show them
+~~**Storing a natural person's contact address incurs two obligations toward that person — to show them
 what is held, and to let them erase it (POPIA s.23–24 / GDPR Art 15–17, 21). This change ships
-neither to a plain member. Both are deferrals, not rejections, and both are debts.**
+neither to a plain member. Both are deferrals, not rejections, and both are debts.**~~
+**SUPERSEDED 2026-08-17 by founder decision — see immediately below. The obligations stand; the way
+this section proposed to meet them does not.**
+
+**Amended 2026-08-17 (founder decision). Erasure clears the TRANSACTIONAL environment, and it is
+asked for rather than self-served.** Three rulings replace everything this section said was owed, and
+each of the four numbered requirements below is struck by one of them.
+
+**One — what erasure means.** A request to be forgotten clears the address from the live system. The
+**audit** environment is deliberately out of scope: it is retained (today without a window — see
+[ADR-0058](0058-addressed-invitations-and-per-photographer-flow.md) and the open retention question),
+it is **never** used to populate an email list or to contact anybody, and it is kept because tracing
+what happened is how the product protects children and answers for itself. That is a balancing of the
+data subject's right against a legitimate interest, and the two things that make it defensible are
+exactly those: a bounded purpose, and a hard rule that the audit record is never used to reach a
+person. Note what follows for the console's copy — **it must never promise that anything is forgotten
+everywhere**, because it is not.
+
+**Two — the mechanism is manual, and there is no standing objection.** The member asks the
+Organisation; an administrator removes them, which since
+[ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md) deletes the record outright.
+There is **no objection table, no write guard, no fourth status word and no migration.** Requirement
+2 below — that the objection bind the Organisation, live in its own table, and be withdrawable only by
+the member — is reversed in full. So is the reading that made remove/re-invite/accept an *attack*:
+accepting a fresh invitation at that address records it again, and that is **consent freshly given**,
+not a loophole being exploited.
+
+**The honest limit, stated because it is the strongest objection to this design.** An erasure this
+shape is only as reliable as the school acting on the request, and nothing stops an administrator
+recording the address again tomorrow. A parent who cannot get their Organisation to act has **no
+in-product route today**. That is a real gap, it is accepted knowingly rather than overlooked, and
+anyone who later argues for the binding objection this section originally specified should start
+here rather than re-deriving it.
+
+**Three — there is no member-facing surface to build, because members have no console.** Requirements
+1, 3 and 4, and Owed (1) above, all assumed a plain member signing in to see and act on what is held.
+They do not get one: the console is an administrator's tool. If self-service erasure is ever
+automated it will be an action in the **app**, not a screen on the website, and it will be specified
+then rather than pre-committed here.
+
+**What is unchanged, and now permanent rather than provisional:**
+`supabase/tests/0112_organisation_member_contact_email.test.sql` case M asserts that neither RPC and
+no forgotten-at column exists. That assertion was a placeholder guarding a deferral; it is now simply
+a statement of the design, and it should stay.
+
+The superseded text is kept below rather than deleted, because the failure it describes — a
+half-working erasure that tells a member their address is gone while the console still shows it — is
+the reason this section refused to ship one, and that reasoning is still worth reading.
 
 **Owed (1) — the member cannot see it.** §7 names transparency as what stands in for a consent
 ceremony, but the only surface that renders a recorded address is the admin console's People table,
