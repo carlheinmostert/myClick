@@ -2629,7 +2629,11 @@ export function renderLicences(options = {}) {
     ${renderOrders(orders)}`;
 }
 
-// A24 AUDIT LOG ROOM. Monetary-impact rows only; invoice empty until billing.
+// A24 AUDIT LOG ROOM. Invoice empty until billing. This was "monetary-impact rows only"
+// when A24 fed the room from a table of its own; A41 (0133) merged that table into the one
+// audit log and promoted the Organisation's pre-A24 history in, which brought joins,
+// creation and sponsorship onto the surface as well. The room is the Organisation's audit,
+// not its billing history.
 const AUDIT_ACTION_LABELS = {
   "organisation.members_invited": "Invited members",
   "organisation.licence_set": "Changed a licence",
@@ -2656,6 +2660,35 @@ const AUDIT_ACTION_LABELS = {
   // nobody can perform any more is not an act that never happened.
   "organisation.member_reinstated": "Reinstated a member",
   "organisation.invitation_revoked": "Cancelled an invitation",
+
+  // JOINING, which a Seat-Admin can see from here on rather than only in history.
+  // A41 (0133) promoted this Organisation's past joins into this room but left the
+  // writer operator-side, so the room showed the joins that had already happened and
+  // none after. accept_organisation_invitation now writes at audience 'organisation'
+  // and this is the label those rows have always needed.
+  "organisation.member_joined": "Joined the Organisation",
+
+  // THE REST OF WHAT A41'S BACKFILL PUT ON SCREEN. These five writers never paired
+  // with the retired table, so 0133 promoted their historical rows into this room --
+  // and without an entry here auditActionLabel falls through to the raw action string
+  // and a school reads "organisation.sponsorship_withdrawn" off its own audit page.
+  // The same rule the reinstated entry above is kept under: a row a Seat-Admin can
+  // see needs words, whether or not the act can still happen.
+  //
+  // Their AUDIENCE is a separate question and is deliberately still open: except for
+  // member_joined above, these remain operator-side going forward, so what shows here
+  // is history only. Labelling a visible row is not a decision about who may see the
+  // next one.
+  "organisation.created": "Created the Organisation",
+  "organisation.subscription_synced": "Reconciled the seat counts",
+  "organisation.receive_sponsored": "Sponsored streaming for a member",
+  "organisation.sponsorship_withdrawn": "Ended a streaming sponsorship",
+  "organisation.sponsorship_displaced_prior": "Took over another Organisation's sponsorship",
+  "organisation.sponsorship_skipped_self_paying": "Left a self-paying member's streaming alone",
+
+  // A21. Audience 'organisation' since it was written, but never labelled.
+  "organisation.streaming_superseded_by_photographer":
+    "Released a streaming seat a Photographer seat covers",
 };
 
 export function auditActionLabel(action) {

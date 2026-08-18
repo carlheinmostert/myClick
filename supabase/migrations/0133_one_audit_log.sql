@@ -99,6 +99,18 @@
 -- eras consistent -- loses the school its first weeks to preserve a symmetry nobody asked
 -- for.
 --
+-- ONE OF THE FIVE WAS FOLLOWED THROUGH BEFORE THIS WAVE SHIPPED, and the sentence above
+-- about "a member joining TOMORROW" no longer describes the code -- it describes the state
+-- this migration left behind, which is why it is kept rather than rewritten. Carl took the
+-- decision the paragraph above says is a decision: accept_organisation_invitation now
+-- writes organisation.member_joined at audience 'organisation', so history and future
+-- agree for joining. It is ONE row promoted, not a second row appended, because a dual
+-- write under one action string is the thing this migration exists to abolish. Nothing
+-- here changed: the writer is a canonical function file (ADR-0050) and needed no migration.
+-- The OTHER FOUR -- create_organisation, sync_organisation_subscription,
+-- _light_sponsored_receive and withdraw_stream_sponsorship -- are untouched and still owed
+-- the same decision, still alongside A42.
+--
 -- MIGRATED ROWS KEEP THEIR PRIMARY KEY. Inserting each organisation_audit_log row under
 -- its own id, with `on conflict (id) do nothing`, makes the whole backfill re-runnable to
 -- the same result rather than merely applied-once, and keeps any id an operator has
