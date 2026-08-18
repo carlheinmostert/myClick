@@ -194,7 +194,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-08-17",
+    "updatedAt": "2026-08-18",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -4335,7 +4335,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "Merged",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -4484,7 +4484,7 @@
             "building": 0
           },
           "notes": "PROMOTED TO STAGING 2026-08-17 as 68424746 (merge commit, PR #1210). ALL NINE CHECKS GREEN AT MERGE, nothing overridden: Build & test (iOS simulator) PASS at 11m31s of real work, SQL 60/60, console + shared 540/85, Portal E2E, Help contract, migration ordinals, migration plan logic, function redefinition diff, sql-test-rig self-tests. THERE WAS NO TEST WALL - every earlier iOS failure was infrastructure. One runner communication drop at 10:36 (three hours before GitHub's incident, a genuine one-off and the only such run in 200), then repeated HTTP 429 from codeload during GitHub's critical incident of 2026-08-17 13:40Z, whose own wording was 'archive downloads ... approximately 50% error rate' - exactly actions/checkout. MIGRATIONS 0129/0130/0131 WERE ALREADY APPLIED to staging before the merge, via tag apply-staging-2026-08-17-1, which was A36's new mechanism working on its first real use: schema plus edge functions, no app ship, TestFlight job correctly skipped. CARL'S REMAINING STEPS: (1) deploy the console with scripts/deploy-console.sh from a clean staging tip - the new console is NOT in front of anyone until this happens; (2) then A-T27, A-T28, A-T30 and A-T31 are runnable. A-T29 stays parked for A45. NOTE two items are now verified by automated UI runs rather than awaiting a device: A38 (invite sheet, three states screenshotted on the simulator via the DEBUG rig) and A40 (iris + ladder, measured in a real browser - 15 glyphs, canonical geometry, blade rotation moving between samples, density pins all met). A34's RENDERING is verified too and found a defect (top-up columns welded at zero pixels, filed separately); its ORDER flow still needs staging credentials.",
-          "onDeviceBuild": null,
+          "onDeviceBuild": "Not merged",
           "branches": [
             {
               "branch": "feat/org-portal",
@@ -4689,7 +4689,7 @@
               "stackId": "A47"
             }
           ],
-          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-portal.md",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
           "pr": 1210,
           "prs": [
             1103,
@@ -4699,7 +4699,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "54016637",
+      "tip": "68424746",
       "deviceBuild": null
     },
     {
@@ -4708,7 +4708,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dc771942",
+      "tip": "80ab256c",
       "deviceBuild": null
     }
   ],
