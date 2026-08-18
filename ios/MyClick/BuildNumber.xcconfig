@@ -7,4 +7,4 @@
 // XcodeGen's preGenCommand — the stamp lands before xcodebuild reads this file. A
 // pre-build script phase alone could not do that: Xcode resolves xcconfigs before any
 // script phase runs.
-CURRENT_PROJECT_VERSION = 2086
+CURRENT_PROJECT_VERSION = 2108

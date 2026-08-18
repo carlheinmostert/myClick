@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no"/>
+<title>Floating Toolbar — interactive mockups (Stream)</title>
+<style>
+  :root{
+    --bg:#0b0b0e; --panel:#1c1c22; --panel2:#26262e; --line:#3a3a44;
+    --txt:#e8e8ee; --dim:#8a8a96; --accent:#7C9EFF; --danger:#FF6B6B;
+    --photo:#2a2d3a; --photo2:#332f3d; --photo3:#243028;
+    --barH:46px; --chip:34px; --gap:7px; --hpad:10px; --grip:14px;
+    --w:390px; --h:760px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:#000;color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+  body{padding:14px}
+  h1{font-size:15px;font-weight:600;margin:0 0 2px}
+  .sub{color:var(--dim);font-size:12px;margin-bottom:12px}
+
+  /* top picker */
+  .top{position:sticky;top:0;z-index:100;background:#000;padding:4px 0 10px;border-bottom:1px solid var(--line);margin-bottom:14px}
+  .pick{display:flex;gap:6px;flex-wrap:wrap}
+  .pick button{background:var(--panel);color:var(--dim);border:1px solid var(--line);
+    padding:6px 10px;border-radius:8px;font-size:12px;cursor:pointer;font-weight:500}
+  .pick button.on{background:var(--accent);color:#0b0b0e;border-color:var(--accent)}
+  .pick button .n{opacity:.55;margin-right:3px}
+  .readout{margin-top:9px;font-size:12px;color:var(--dim);max-width:560px;line-height:1.5}
+  .readout b{color:var(--txt)}
+  .readout .w{color:#7FE3A4} .readout .t{color:#FFB45F}
+  .hint{color:#7C9EFF;font-size:11px;margin-top:6px}
+
+  .stage{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+  .phoneWrap{display:flex;flex-direction:column;align-items:center}
+  .phone{
+    width:var(--w);height:var(--h);background:var(--bg);border-radius:44px;
+    border:9px solid #1a1a1f;position:relative;overflow:hidden;
+    box-shadow:0 20px 60px rgba(0,0,0,.6)}
+  .phone::before{content:"";position:absolute;top:11px;left:50%;transform:translateX(-50%);
+    width:118px;height:32px;background:#000;border-radius:20px;z-index:90}
+  .cap{font-size:11px;color:var(--dim);margin-top:9px;text-align:center}
+  .cap b{color:var(--txt)}
+
+  /* ─── stream feed (vertical scroll) ─── */
+  .feed{position:absolute;inset:0;padding-top:54px;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    scrollbar-width:none}
+  .feed::-webkit-scrollbar{display:none}
+  .feedInner{padding:6px 10px 90px}
+  .shot{width:100%;border-radius:12px;margin-bottom:10px;position:relative;
+    aspect-ratio:3/4;overflow:hidden}
+  .shot.a{background:linear-gradient(135deg,#3a3548,#22202c)}
+  .shot.b{background:linear-gradient(135deg,#3a4148,#1f2933)}
+  .shot.c{background:linear-gradient(135deg,#3d3640,#252028)}
+  .shot.d{background:linear-gradient(135deg,#324038,#1d2a26)}
+  .shot .meta{position:absolute;left:10px;bottom:8px;font-size:10px;color:rgba(255,255,255,.55);
+    background:rgba(0,0,0,.4);padding:2px 7px;border-radius:8px}
+  .shot .heart{position:absolute;right:8px;top:8px;color:var(--danger);font-size:14px;
+    opacity:.85;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
+  .shot.hidden{opacity:.32;outline:2px dashed var(--dim);outline-offset:-3px}
+
+  /* footprint overlay — passive, shows where idle chrome sits */
+  .fp{position:absolute;border:1.5px dashed var(--accent);border-radius:9px;pointer-events:none;
+    z-index:20;background:rgba(124,158,255,.06);transition:all .15s ease}
+  .fp .tag{position:absolute;font-size:9px;color:var(--accent);background:#000;
+    padding:1px 5px;border-radius:4px;white-space:nowrap}
+
+  /* ─── shared pill atoms ─── */
+  .chip{height:var(--chip);min-width:var(--chip);border-radius:17px;background:var(--panel2);
+    display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--txt);
+    padding:0 8px;cursor:pointer;border:1px solid rgba(255,255,255,.06);white-space:nowrap;
+    transition:background .1s,transform .1s}
+  .chip:active{transform:scale(.94)}
+  .chip.on{background:var(--accent);color:#0b0b0e}
+  .chip.danger{color:var(--danger)}
+  .chip .cnt{font-size:9px;margin-left:2px;opacity:.7}
+  .sys{height:var(--chip);min-width:42px;border-radius:17px;background:rgba(255,255,255,.04);
+    display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--dim);padding:0 8px;cursor:pointer}
+  .div{width:1px;height:20px;background:var(--line)}
+
+  /* L2 row */
+  .l2row{position:absolute;left:10px;right:10px;background:rgba(20,20,26,.92);
+    backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.08);border-radius:18px;
+    padding:7px;display:flex;gap:6px;flex-wrap:wrap;z-index:30;
+    box-shadow:0 8px 28px rgba(0,0,0,.5)}
+  .l2chip{height:32px;min-width:32px;padding:0 10px;border-radius:16px;background:var(--panel2);
+    display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--txt);cursor:pointer;
+    border:1px solid rgba(255,255,255,.05)}
+  .l2chip.on{background:var(--accent);color:#0b0b0e}
+  .l2label{width:100%;font-size:10px;color:var(--dim);padding-left:2px;margin-bottom:1px}
+
+  /* ════════ BASELINE horizontal pill ════════ */
+  .pillH{position:absolute;height:var(--barH);background:rgba(28,28,34,.82);
+    backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.07);border-radius:23px;
+    display:flex;align-items:center;gap:var(--gap);padding:0 var(--hpad);z-index:40;
+    box-shadow:0 8px 28px rgba(0,0,0,.5);touch-action:none;cursor:grab}
+  .pillH.dragging{cursor:grabbing}
+  .pillH .grip{width:var(--grip);border-left:1px solid var(--line);display:flex;flex-direction:column;
+    justify-content:center;gap:3px;margin-left:2px}
+  .pillH .grip i{display:block;height:3px;width:10px;border-radius:2px;background:var(--dim);margin:0 auto}
+  .pillH .col{width:42px;border-right:1px solid var(--line);height:20px;margin-right:2px;
+    display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--dim)}
+  /* collapsed tools capsule */
+  .capsule{position:absolute;width:108px;height:40px;border-radius:20px;
+    background:rgba(28,28,34,.82);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.07);
+    display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--dim);
+    z-index:40;cursor:pointer;box-shadow:0 8px 28px rgba(0,0,0,.5);touch-action:none;letter-spacing:1px}
+
+  /* ════════ A vertical rail ════════ */
+  .railV{position:absolute;width:46px;background:rgba(28,28,34,.85);backdrop-filter:blur(20px);
+    border:1px solid rgba(255,255,255,.07);border-radius:20px;display:flex;flex-direction:column;
+    align-items:center;gap:5px;padding:7px 4px;z-index:40;box-shadow:0 8px 28px rgba(0,0,0,.5);
+    touch-action:none;cursor:grab}
+  .railV.dragging{cursor:grabbing}
+  .railchip{height:var(--chip);width:var(--chip);border-radius:14px;display:flex;align-items:center;
+    justify-content:center;font-size:15px;color:var(--txt);cursor:pointer;background:transparent}
+  .railchip.on{background:var(--accent);color:#0b0b0e}
+  .raildiv{width:22px;height:1px;background:var(--line);margin:1px 0}
+  .railgrip{width:20px;height:10px;display:flex;justify-content:center;gap:2px;padding-top:2px}
+  .railgrip i{display:block;width:3px;height:8px;border-radius:2px;background:var(--dim)}
+
+  /* ════════ B fan dock ════════ */
+  .fanDock{position:absolute;width:56px;height:56px;border-radius:28px;background:var(--accent);
+    display:flex;align-items:center;justify-content:center;font-size:22px;z-index:42;cursor:pointer;
+    color:#0b0b0e;box-shadow:0 8px 28px rgba(0,0,0,.5);touch-action:none}
+  .fanLayer{position:absolute;z-index:41;pointer-events:none}
+  .fanItem{position:absolute;width:42px;height:42px;border-radius:21px;
+    background:rgba(28,28,34,.95);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.1);
+    display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--txt);
+    pointer-events:auto;cursor:pointer;opacity:0;transform:translate(0,0) scale(.4);
+    transition:transform .22s cubic-bezier(.2,.9,.3,1),opacity .15s}
+  .fanItem.show{opacity:1}
+  .fanItem.on{background:var(--accent);color:#0b0b0e}
+  .fanArc{position:absolute;border:1px dashed rgba(124,158,255,.22);border-radius:50%;
+    clip-path:polygon(50% 50%,100% 0,100% 100%);pointer-events:none;z-index:40;opacity:0;transition:opacity .15s}
+  .fanArc.show{opacity:1}
+
+  /* ════════ C condensed + overflow ════════ */
+  .pillC{position:absolute;height:var(--barH);background:rgba(28,28,34,.82);backdrop-filter:blur(20px);
+    border:1px solid rgba(255,255,255,.07);border-radius:23px;display:flex;align-items:center;
+    gap:var(--gap);padding:0 var(--hpad);z-index:40;box-shadow:0 8px 28px rgba(0,0,0,.5);
+    touch-action:none;cursor:grab}
+  .pillC.dragging{cursor:grabbing}
+  .overflowPop{position:absolute;background:rgba(20,20,26,.95);backdrop-filter:blur(20px);
+    border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:6px;display:flex;gap:5px;
+    z-index:41;box-shadow:0 8px 28px rgba(0,0,0,.5);transform-origin:top center;
+    opacity:0;transform:translateY(-6px) scale(.96);transition:all .14s;pointer-events:none}
+  .overflowPop.show{opacity:1;transform:translateY(0) scale(1);pointer-events:auto}
+  .ovchip{height:30px;min-width:30px;padding:0 8px;border-radius:15px;background:var(--panel2);
+    display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--txt);cursor:pointer;
+    border:1px solid rgba(255,255,255,.05)}
+  .ovchip.on{background:var(--accent);color:#0b0b0e}
+
+  .pillToggle{position:absolute;top:8px;right:8px;z-index:95;font-size:10px;color:var(--dim);
+    background:rgba(0,0,0,.7);border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer}
+  .pillToggle:hover{color:var(--accent)}
+  .badge{position:absolute;bottom:6px;left:8px;z-index:95;font-size:10px;color:var(--dim);
+    background:rgba(0,0,0,.7);border-radius:6px;padding:3px 7px;pointer-events:none}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1>Floating Toolbar — interactive alternatives (Stream surface)</h1>
+  <div class="sub">Real Stream L1: Misc · Direction · Select · Filters · Clicks. Drag pills. Tap chips to open L2. Press-hold the fan (B). Collapse pills. Dashed blue = live idle footprint.</div>
+  <div class="pick">
+    <button data-v="baseline" class="on"><span class="n">0</span>Baseline</button>
+    <button data-v="A"><span class="n">A</span>Vertical rail</button>
+    <button data-v="B"><span class="n">B</span>Radial fan</button>
+    <button data-v="C"><span class="n">C</span>Overflow-condensed</button>
+  </div>
+  <div class="readout" id="readout"></div>
+</div>
+
+<div class="stage" id="stage"></div>
+
+<script>
+/* ─── shared stream feed ─── */
+function feedHTML(){
+  var shots=[
+    {cls:'a',label:'2m ago',heart:true},
+    {cls:'b',label:'14m ago'},
+    {cls:'c',label:'1h ago',heart:true},
+    {cls:'d',label:'3h ago'},
+    {cls:'a',label:'yesterday',hidden:true},
+    {cls:'b',label:'yesterday'},
+    {cls:'c',label:'2d ago',heart:true},
+    {cls:'d',label:'3d ago'},
+    {cls:'a',label:'4d ago'},
+    {cls:'b',label:'5d ago'}
+  ];
+  return shots.map(function(s){
+    return '<div class="shot '+s.cls+(s.hidden?' hidden':'')+'">'+
+      (s.heart?'<div class="heart">♥</div>':'')+
+      '<div class="meta">'+s.label+'</div></div>';
+  }).join('');
+}
+
+/* L2 content per L1 chip (Stream) */
+var L2={
+  misc:['Download','Retract','Mic'],
+  direction:['Both','In','Out'],
+  select:['All','None','Invert'],
+  filters:['♥ Heart','Show hidden','Unseen'],
+  clicks:['All Clicks','Filters']
+};
+
+var W=390, H=760;
+
+/* ════════ phone builder ════════ */
+function phoneEl(v){
+  var wrap=document.createElement('div'); wrap.className='phoneWrap';
+  var cap=document.createElement('div'); cap.className='cap';
+  var phone=document.createElement('div'); phone.className='phone'; phone.dataset.v=v;
+
+  var feed=document.createElement('div'); feed.className='feed'; feed.innerHTML='<div class="feedInner">'+feedHTML()+'</div>';
+  phone.appendChild(feed);
+
+  var badge=document.createElement('div'); badge.className='badge'; phone.appendChild(badge);
+
+  var fp=document.createElement('div'); fp.className='fp'; phone.appendChild(fp);
+
+  if(v==='baseline') buildBaseline(phone, fp, badge);
+  if(v==='A')        buildRail(phone, fp, badge);
+  if(v==='B')        buildFan(phone, fp, badge);
+  if(v==='C')        buildCondensed(phone, fp, badge);
+
+  wrap.appendChild(phone);
+  cap.innerHTML = captionHTML(v);
+  wrap.appendChild(cap);
+  return wrap;
+}
+
+function captionHTML(v){
+  var c={
+    baseline:'<b>Baseline</b> — horizontal pill, full L1',
+    A:'<b>A — Vertical rail</b> · drag up/down the right edge',
+    B:'<b>B — Radial fan</b> · press & hold the dock',
+    C:'<b>C — Overflow-condensed</b> · 2 tools + ⋯'
+  };
+  return c[v]||'';
+}
+
+/* ────────────────────────────────────────────
+   BASELINE
+   ──────────────────────────────────────────── */
+function buildBaseline(phone, fp, badge){
+  var chips=[
+    {k:'misc',ico:'⋯'},
+    {k:'direction',ico:'⇄'},
+    {k:'select',ico:'☑'},
+    {k:'filters',ico:'Filter',cnt:2},
+    {k:'clicks',ico:'Clicks'}
+  ];
+  var pill=document.createElement('div'); pill.className='pillH';
+  chips.forEach(function(c){
+    var el=document.createElement('div'); el.className='chip'; el.dataset.k=c.k;
+    el.innerHTML=c.ico+(c.cnt?'<span class="cnt">'+c.cnt+'</span>':'');
+    el.addEventListener('pointerdown',function(){chipTap(phone,el,c.k);});
+    pill.appendChild(el);
+  });
+  pill.appendChild(div('div'));
+  var col=document.createElement('div'); col.className='col'; col.textContent='⌂'; pill.appendChild(col);
+  var col2=document.createElement('div'); col2.className='chip'; col2.style.height='28px'; col2.style.minWidth='28px'; col2.style.fontSize='12px'; col2.textContent='⌄';
+  col2.addEventListener('pointerdown',function(){collapsePill(phone);});
+  pill.appendChild(col2);
+  var grip=document.createElement('div'); grip.className='grip'; grip.innerHTML='<i></i><i></i><i></i>'; pill.appendChild(grip);
+
+  // initial pos
+  phone.appendChild(pill);
+  positionPill(pill, (W-pill.offsetWidth)/2, 52);
+
+  // collapsed capsule (hidden until collapse)
+  var cap=document.createElement('div'); cap.className='capsule'; cap.textContent='TOOLS';
+  cap.hidden=true;
+  cap.addEventListener('pointerdown',function(){expandPill(phone);});
+  phone.appendChild(cap);
+
+  makeDraggable(pill, phone, function(){
+    updateFP(fp, pill.offsetLeft, pill.offsetTop, pill.offsetWidth, pill.offsetHeight, 'baseline', pill);
+  });
+  updateFP(fp, pill.offsetLeft, pill.offsetTop, pill.offsetWidth, pill.offsetHeight, 'baseline', pill);
+  badge.textContent='baseline · drag · tap chips · tap ⌄ to collapse';
+}
+
+/* ────────────────────────────────────────────
+   A — VERTICAL RAIL
+   ──────────────────────────────────────────── */
+function buildRail(phone, fp, badge){
+  var chips=[
+    {k:'misc',ico:'⋯'},
+    {k:'direction',ico:'⇄'},
+    {k:'select',ico:'☑'},
+    {k:'filters',ico:'Filter',cnt:2},
+    {k:'clicks',ico:'Clicks'}
+  ];
+  var rail=document.createElement('div'); rail.className='railV';
+  chips.forEach(function(c){
+    var el=document.createElement('div'); el.className='railchip'; el.dataset.k=c.k;
+    el.innerHTML=c.ico+(c.cnt?'<span style="font-size:9px;position:absolute">'+c.cnt+'</span>':'');
+    el.style.position='relative';
+    el.addEventListener('pointerdown',function(){chipTap(phone,el,c.k);});
+    rail.appendChild(el);
+  });
+  var d=document.createElement('div'); d.className='raildiv'; rail.appendChild(d);
+  var home=document.createElement('div'); home.className='railchip'; home.style.fontSize='11px'; home.textContent='⌂'; rail.appendChild(home);
+  var col=document.createElement('div'); col.className='railchip'; col.style.fontSize='12px'; col.textContent='⌄';
+  col.addEventListener('pointerdown',function(){collapsePill(phone);});
+  rail.appendChild(col);
+  var grip=document.createElement('div'); grip.className='railgrip'; grip.innerHTML='<i></i><i></i>'; rail.appendChild(grip);
+
+  phone.appendChild(rail);
+  positionPill(rail, W-rail.offsetWidth-8, 58);
+
+  var cap=document.createElement('div'); cap.className='capsule'; cap.textContent='TOOLS'; cap.hidden=true;
+  cap.style.width='40px'; cap.style.height='40px'; cap.style.borderRadius='14px';
+  cap.addEventListener('pointerdown',function(){expandPill(phone);});
+  phone.appendChild(cap);
+
+  makeDraggable(rail, phone, function(){
+    updateFP(fp, rail.offsetLeft, rail.offsetTop, rail.offsetWidth, rail.offsetHeight, 'A', rail);
+  });
+  updateFP(fp, rail.offsetLeft, rail.offsetTop, rail.offsetWidth, rail.offsetHeight, 'A', rail);
+  badge.textContent='A rail · drag · tap chips · tap ⌄ to collapse';
+}
+
+/* ────────────────────────────────────────────
+   B — RADIAL FAN
+   ──────────────────────────────────────────── */
+function buildFan(phone, fp, badge){
+  var chips=[
+    {k:'misc',ico:'⋯'},
+    {k:'direction',ico:'⇄'},
+    {k:'select',ico:'☑'},
+    {k:'filters',ico:'Filter'},
+    {k:'clicks',ico:'Clicks'}
+  ];
+  var dock=document.createElement('div'); dock.className='fanDock'; dock.textContent='▦';
+  phone.appendChild(dock);
+  positionPill(dock, W-22-56, H-30-56);
+
+  var arc=document.createElement('div'); arc.className='fanArc';
+  arc.style.width='200px'; arc.style.height='200px';
+  phone.appendChild(arc);
+
+  var layer=document.createElement('div'); layer.className='fanLayer';
+  chips.forEach(function(c,i){
+    var el=document.createElement('div'); el.className='fanItem'; el.dataset.k=c.k; el.textContent=c.ico;
+    el.addEventListener('pointerdown',function(){
+      layer.querySelectorAll('.fanItem').forEach(function(x){x.classList.remove('on');});
+      el.classList.add('on');
+      flashBadge(badge,'B · picked '+c.k);
+    });
+    layer.appendChild(el);
+  });
+  phone.appendChild(layer);
+
+  var holdTimer=null, isDown=false, fanOpen=false;
+  var R=92, cx, cy;
+  function recomputeAnchor(){
+    cx=dock.offsetLeft+dock.offsetWidth/2;
+    cy=dock.offsetTop+dock.offsetHeight/2;
+    layer.style.left=cx+'px'; layer.style.top=cy+'px'; layer.style.width='0'; layer.style.height='0';
+    arc.style.left=(cx-100)+'px'; arc.style.top=(cy-100)+'px';
+  }
+  function openFan(){
+    if(fanOpen) return; fanOpen=true;
+    recomputeAnchor();
+    arc.classList.add('show');
+    layer.querySelectorAll('.fanItem').forEach(function(el,i){
+      var ang=(75/(chips.length-1))*i; // 0..75 deg up-left
+      var rad=ang*Math.PI/180;
+      var x=-R*Math.sin(rad), y=-R*Math.cos(rad);
+      el.style.left=(x-21)+'px'; el.style.top=(y-21)+'px';
+      setTimeout(function(){el.classList.add('show'); el.style.transform='translate(0,0) scale(1)';}, i*22);
+    });
+    updateFP(fp, cx-110, cy-110, 120, 120, 'B-open', null);
+    flashBadge(badge,'B · fan open — release to close');
+  }
+  function closeFan(){
+    if(!fanOpen) return; fanOpen=false;
+    arc.classList.remove('show');
+    layer.querySelectorAll('.fanItem').forEach(function(el,i){
+      el.classList.remove('show');
+      el.style.transform='translate(0,0) scale(.4)';
+    });
+    updateFP(fp, dock.offsetLeft, dock.offsetTop, dock.offsetWidth, dock.offsetHeight, 'B-idle', null);
+    flashBadge(badge,'B · idle (56²)');
+  }
+  dock.addEventListener('pointerdown',function(e){
+    isDown=true;
+    holdTimer=setTimeout(function(){ if(isDown) openFan(); }, 220);
+  });
+  window.addEventListener('pointerup',function(){ if(isDown){ isDown=false; clearTimeout(holdTimer); if(fanOpen) setTimeout(closeFan,120);} });
+  dock.addEventListener('click',function(){ if(!fanOpen) flashBadge(badge,'B · tap = no-op (press-hold to fan)'); });
+
+  makeDraggable(dock, phone, function(){
+    if(!fanOpen) updateFP(fp, dock.offsetLeft, dock.offsetTop, dock.offsetWidth, dock.offsetHeight, 'B-idle', null);
+    else recomputeAnchor();
+  });
+  // initialise after layout
+  setTimeout(function(){
+    updateFP(fp, dock.offsetLeft, dock.offsetTop, dock.offsetWidth, dock.offsetHeight, 'B-idle', null);
+    recomputeAnchor();
+  },0);
+  badge.textContent='B · press & HOLD the dock to fan · release to close';
+}
+
+/* ────────────────────────────────────────────
+   C — CONDENSED + OVERFLOW
+   ──────────────────────────────────────────── */
+function buildCondensed(phone, fp, badge){
+  // surface 2 "recent" + overflow
+  var primary=[
+    {k:'filters',ico:'Filter',cnt:2},
+    {k:'select',ico:'☑'}
+  ];
+  var overflow=[
+    {k:'misc',ico:'⋯'},
+    {k:'direction',ico:'⇄'},
+    {k:'clicks',ico:'Clicks'}
+  ];
+  var pill=document.createElement('div'); pill.className='pillC';
+  primary.forEach(function(c){
+    var el=document.createElement('div'); el.className='chip on'; el.dataset.k=c.k;
+    el.innerHTML=c.ico+(c.cnt?'<span class="cnt">'+c.cnt+'</span>':'');
+    el.addEventListener('pointerdown',function(){chipTap(phone,el,c.k);});
+    pill.appendChild(el);
+  });
+  var ov=document.createElement('div'); ov.className='chip'; ov.innerHTML='⋯<span class="cnt">'+overflow.length+'</span>';
+  pill.appendChild(div('div'));
+  var col=document.createElement('div'); col.className='sys'; col.textContent='⌂'; pill.appendChild(col);
+  var col2=document.createElement('div'); col2.className='chip'; col2.style.height='28px'; col2.style.minWidth='28px'; col2.style.fontSize='12px'; col2.textContent='⌄';
+  col2.addEventListener('pointerdown',function(){collapsePill(phone);});
+  pill.appendChild(col2);
+  pill.appendChild(ov);
+
+  phone.appendChild(pill);
+  positionPill(pill, (W-pill.offsetWidth)/2, 52);
+
+  // overflow popup
+  var pop=document.createElement('div'); pop.className='overflowPop';
+  overflow.forEach(function(c){
+    var el=document.createElement('div'); el.className='ovchip'; el.dataset.k=c.k; el.textContent=c.ico;
+    el.addEventListener('pointerdown',function(){
+      pop.querySelectorAll('.ovchip').forEach(function(x){x.classList.remove('on');});
+      el.classList.add('on');
+      flashBadge(badge,'C · picked '+c.k+' from overflow');
+    });
+    pop.appendChild(el);
+  });
+  phone.appendChild(pop);
+  function placePop(){
+    pop.style.left=(pill.offsetLeft+pill.offsetWidth/2-pop.offsetWidth/2)+'px';
+    pop.style.top=(pill.offsetTop+pill.offsetHeight+6)+'px';
+  }
+  ov.addEventListener('pointerdown',function(e){ e.stopPropagation();
+    var open=pop.classList.toggle('show');
+    if(open){ setTimeout(placePop,0); flashBadge(badge,'C · overflow open'); }
+    else flashBadge(badge,'C · overflow closed');
+  });
+  // tap elsewhere closes overflow
+  phone.addEventListener('pointerdown',function(){ pop.classList.remove('show'); },true);
+
+  var cap=document.createElement('div'); cap.className='capsule'; cap.textContent='TOOLS'; cap.hidden=true;
+  cap.addEventListener('pointerdown',function(){expandPill(phone);});
+  phone.appendChild(cap);
+
+  makeDraggable(pill, phone, function(){
+    updateFP(fp, pill.offsetLeft, pill.offsetTop, pill.offsetWidth, pill.offsetHeight, 'C', pill);
+    if(pop.classList.contains('show')) placePop();
+  });
+  updateFP(fp, pill.offsetLeft, pill.offsetTop, pill.offsetWidth, pill.offsetHeight, 'C', pill);
+  badge.textContent='C · drag · tap chips · tap ⋯ for overflow · ⌄ collapse';
+}
+
+/* ════════ shared behaviours ════════ */
+function div(cls){ var d=document.createElement('div'); d.className=cls; return d; }
+
+function positionPill(el, x, y){
+  el.style.left=x+'px'; el.style.top=y+'px';
+}
+
+function chipTap(phone, el, k){
+  // toggle L2 row
+  var existing=phone.querySelector('.l2row');
+  if(existing) existing.remove();
+  phone.querySelectorAll('.chip.on,.railchip.on').forEach(function(c){
+    if(c!==el) c.classList.remove('on');
+  });
+  el.classList.add('on');
+  var pill=el.closest('.pillH,.pillC,.railV')||el.closest('[class*=pill]');
+  var row=document.createElement('div'); row.className='l2row';
+  var label=document.createElement('div'); label.className='l2label'; label.textContent='L2 — '+k; row.appendChild(label);
+  (L2[k]||[]).forEach(function(t,i){
+    var c=document.createElement('div'); c.className='l2chip'+(i===0?' on':''); c.textContent=t;
+    row.appendChild(c);
+  });
+  phone.appendChild(row);
+  // place under the pill
+  var anchor = el.closest('.pillH,.pillC,.railV');
+  var ax, ay;
+  if(anchor){ ax=anchor.offsetLeft; ay=anchor.offsetTop+anchor.offsetHeight+6; }
+  else { ax=phone.offsetWidth/2-row.offsetWidth/2; ay=phone.offsetHeight/2; }
+  // measure then place
+  row.style.left='10px'; row.style.right='10px'; row.style.top='-999px';
+  var rh=row.offsetHeight;
+  row.style.top=Math.min(ay, H-rh-12)+'px';
+  // dismiss on outside tap
+  setTimeout(function(){
+    phone.addEventListener('pointerdown',function once(){
+      var t=event.target;
+      if(!row.contains(t) && !t.closest('.pillH,.pillC,.railV,.fanItem')){
+        row.remove();
+        el.classList.remove('on');
+        phone.removeEventListener('pointerdown',once,true);
+      }
+    },true);
+  },10);
+}
+
+function collapsePill(phone){
+  var pill=phone.querySelector('.pillH,.pillC,.railV');
+  var cap=phone.querySelector('.capsule');
+  if(!pill||!cap) return;
+  pill.hidden=true; cap.hidden=false;
+  cap.style.left=pill.offsetLeft+'px'; cap.style.top=pill.offsetTop+'px';
+  var fp=phone.querySelector('.fp');
+  updateFP(fp, cap.offsetLeft, cap.offsetTop, cap.offsetWidth, cap.offsetHeight, 'collapsed', null);
+  var badge=phone.querySelector('.badge');
+  if(badge) flashBadge(badge,'collapsed → Tools Capsule (tap to expand)');
+}
+function expandPill(phone){
+  var pill=phone.querySelector('.pillH,.pillC,.railV');
+  var cap=phone.querySelector('.capsule');
+  if(!pill||!cap) return;
+  cap.hidden=true; pill.hidden=false;
+  var fp=phone.querySelector('.fp');
+  updateFP(fp, pill.offsetLeft, pill.offsetTop, pill.offsetWidth, pill.offsetHeight, phone.dataset.v, pill);
+  var badge=phone.querySelector('.badge');
+  if(badge) flashBadge(badge,'expanded');
+}
+
+function updateFP(fp, x,y,w,h, kind, pill){
+  if(!fp) return;
+  fp.style.left=x+'px'; fp.style.top=y+'px'; fp.style.width=w+'px'; fp.style.height=h+'px';
+  var label=kind;
+  if(kind==='baseline') label='~'+Math.round(w)+'×'+Math.round(h)+'  full L1 row';
+  else if(kind==='A') label='~'+Math.round(w)+'×'+Math.round(h)+'  rail';
+  else if(kind==='C') label='~'+Math.round(w)+'×'+Math.round(h)+'  condensed';
+  else if(kind==='B-idle') label='idle 56²';
+  else if(kind==='B-open') label='open ~120²';
+  else if(kind==='collapsed') label='collapsed Tools Capsule';
+  if(!fp.querySelector('.tag')){
+    var t=document.createElement('div'); t.className='tag'; fp.appendChild(t);
+  }
+  fp.querySelector('.tag').textContent=label;
+  fp.querySelector('.tag').style.left='0px'; fp.querySelector('.tag').style.top='-15px';
+}
+
+function flashBadge(badge,msg){ if(badge){ badge.textContent=msg; } }
+
+/* drag — pointer based, works for mouse + touch */
+function makeDraggable(el, container, onChange){
+  var sx,sy,ox,oy,dragging=false;
+  el.addEventListener('pointerdown',function(e){
+    // ignore taps on chips/grip (they handle themselves) — only drag from pill body
+    if(e.target.classList.contains('chip')||e.target.classList.contains('railchip')||
+       e.target.classList.contains('sys')||e.target.classList.contains('col')||
+       e.target.closest('.grip')||e.target.closest('.railgrip')) return;
+    dragging=true; el.classList.add('dragging');
+    el.setPointerCapture(e.pointerId);
+    sx=e.clientX; sy=e.clientY; ox=el.offsetLeft; oy=el.offsetTop;
+    e.preventDefault();
+  });
+  el.addEventListener('pointermove',function(e){
+    if(!dragging) return;
+    var nx=ox+(e.clientX-sx), ny=oy+(e.clientY-sy);
+    // clamp inside phone
+    nx=Math.max(4,Math.min(W-el.offsetWidth-4,nx));
+    ny=Math.max(48,Math.min(H-el.offsetHeight-4,ny));
+    el.style.left=nx+'px'; el.style.top=ny+'px';
+    if(onChange) onChange();
+  });
+  el.addEventListener('pointerup',function(e){
+    if(dragging){ dragging=false; el.classList.remove('dragging'); try{el.releasePointerCapture(e.pointerId);}catch(_){} }
+  });
+  el.addEventListener('pointercancel',function(){ dragging=false; el.classList.remove('dragging'); });
+}
+
+/* ════════ render + switch ════════ */
+var stage=document.getElementById('stage');
+var current='baseline';
+function render(v){
+  stage.innerHTML='';
+  stage.appendChild(phoneEl(v));
+  current=v;
+  document.querySelectorAll('.pick button').forEach(function(b){ b.classList.toggle('on', b.dataset.v===v); });
+  document.getElementById('readout').innerHTML=readoutHTML(v);
+}
+function readoutHTML(v){
+  var r={
+    baseline:'<b>Baseline — current horizontal pill.</b> All five Stream L1 chips + system slots inline. '+
+      '<span class="t">Trade:</span> ~360×46, occludes a horizontal band of the feed wherever it floats. Drag it to feel how few safe rest spots exist.',
+    A:'<b>A — Vertical rail.</b> Same chips, stacked on the right edge. <span class="w">Win:</span> frees full content width; height hugs the edge. '+
+      '<span class="t">Trade:</span> in portrait it overlaps the feed\'s right column. Drag it — it reads as chrome best when pinned to the edge.',
+    B:'<b>B — Radial fan.</b> Idle = one 56² dock. <span class="w">Win:</span> near-zero idle footprint.</span> '+
+      '<span class="t">Trade:</span> press-and-HOLD to fan (220ms), release closes — two-step to any tool. Drag the dock anywhere.',
+    C:'<b>C — Overflow-condensed.</b> Keeps horizontal muscle memory but shows only 2 surfaced tools + a ⋯ overflow. '+
+      '<span class="w">Win:</span> idle width ~360→~150. <span class="t">Trade:</span> 3-of-5 tools now live one tap deeper (under ⋯).'
+  };
+  return r[v];
+}
+document.querySelectorAll('.pick button').forEach(function(b){
+  b.addEventListener('click',function(){ render(b.dataset.v); });
+});
+render('baseline');
+</script>
+</body>
+</html>
