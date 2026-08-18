@@ -87,9 +87,12 @@ final class VideoTrackAnalyserSamplingTests: XCTestCase {
     }
 
     func test_faceCountChange_forcesAudit() {
-        // count 1 → 2 at frame 2 is a cue; frames 1 and 3 are stable ⇒ audits at 0 and 2 only.
+        // count 1 → 2 at frame 2 is a cue; frames 1 and 3 are stable ⇒ audits at 0 and 2 only. The frame-2 audit
+        // returns BOTH faces so the new one gets a track and frame 3 can genuinely coast.
         let (_, _, rec) = run(localiser: [[boxA], [boxA], [boxA, boxFar], [boxA, boxFar]],
-                              recognizer: [[face(boxA, match: false)]], interval: 1000)
+                              recognizer: [[face(boxA, match: false)],
+                                           [face(boxA, match: false), face(boxFar, match: false)]],
+                              interval: 1000)
         XCTAssertEqual(rec.calls, 2, "a face-count change must force a deep audit")
     }
 
