@@ -90,6 +90,7 @@ begin
 
         perform public._release_sponsored_receive(v_row.id, p_account_id);
 
+        -- A41: one log, one row per superseded seat. Same detail as the pair it replaces.
         perform public._audit_append(
             null,
             'organisation.streaming_superseded_by_photographer',
@@ -99,17 +100,9 @@ begin
                 'licence_id', v_row.id,
                 'account_id', p_account_id,
                 'reason', 'photographer_includes_streaming'
-            )
-        );
-
-        perform public._organisation_audit_append(
-            v_row.organisation_id,
-            'organisation.streaming_superseded_by_photographer',
-            jsonb_build_object(
-                'licence_id', v_row.id,
-                'account_id', p_account_id,
-                'reason', 'photographer_includes_streaming'
-            )
+            ),
+            p_audience        => 'organisation',
+            p_organisation_id => v_row.organisation_id
         );
 
         v_n := v_n + 1;

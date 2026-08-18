@@ -25,9 +25,28 @@
 -- accumulator: immutable history of what was purchased, with nothing computing an
 -- entitlement from it. That is exactly this.
 --
--- credit_organisation_flow_pack already writes it. Since 2026-08-14 it appends an
--- organisation_audit_log row carrying gb, expires_at and the settled balance_gb, and
--- that row exists for this table's sake. This function reads it and nothing else.
+-- credit_organisation_flow_pack already writes it. Since 2026-08-14 it appends an audit
+-- row carrying gb, expires_at and the settled balance_gb, and that row exists for this
+-- table's sake. This function reads it and nothing else.
+--
+-- ---------------------------------------------------------------------------
+-- A41: WHY `audience = 'organisation'` IS THE LOAD-BEARING LINE IN THIS QUERY
+-- ---------------------------------------------------------------------------
+-- organisation_audit_log was merged into public.audit_log and dropped (0133), so this
+-- reads the one log. That single-table read is the whole change to WHERE the history
+-- lives, and it would have been quietly wrong without the audience predicate.
+--
+-- credit_organisation_flow_pack used to append TWICE under the SAME action string —
+-- 'organisation.flow_pack_credited' — once operator-side and once Organisation-side, and
+-- it was not alone; pairing the two logs is what every organisation writer did. Both
+-- halves now sit in one table for the same organisation_id. A query filtering on
+-- organisation and action alone would therefore return TWO rows for every historical
+-- top-up: the Size column would be right, the Paid column would be right, and the school
+-- would be looking at a history claiming it bought twice as many packs as it did, with
+-- one of each pair missing balance_after_gb because the operator half never carried it.
+--
+-- The audience filter is what keeps that to one row per purchase. It is not defence in
+-- depth here and must not be removed as redundant: it is the correctness of the figures.
 --
 -- ---------------------------------------------------------------------------
 -- "PAID" IS DERIVED, AND NOTHING STORES IT
@@ -94,8 +113,9 @@ as $$
             (a.detail->>'gb')::numeric         as gb,
             (a.detail->>'balance_gb')::numeric as balance_after_gb,
             (a.detail->>'expires_at')::timestamptz as expires_at
-          from public.organisation_audit_log a
+          from public.audit_log a
          where a.organisation_id = p_organisation_id
+           and a.audience        = 'organisation'
            and a.action = 'organisation.flow_pack_credited'
            and public.is_organisation_admin(p_organisation_id)
     ),
@@ -126,7 +146,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_flow_topups(uuid) is
-    'The Flow Expansion Pack top-up history: each purchase with its size, what it cost, the balance it settled to and the RUNWAY IT THEN SET. Read out of organisation_audit_log because it can be read nowhere else -- organisation_flow_pack is one row per Organisation with one expiry that every credit overwrites, so the previous purchase is gone the instant the next lands. The design (§9) looked for a per-pack ledger and rejected one: per-pack FIFO needs per-purchase rows AND a draw-down pointer, which is the second finer ledger ADR-0042 §4 refuses; what it permits is a LABEL BESIDE the accumulator, immutable history with nothing computing an entitlement from it, which is exactly this. "PAID" IS DERIVED AND NOTHING STORES IT: pack pricing is flat and strictly proportional at R0.50/GB with no volume curve, and the negotiated discount is SEATS ONLY, so the figure is gb times the rate off the rate card -- had the discount reached packs it would have been non-derivable and the credit path would have needed a money column and a migration. IT IS NOT AN ENTITLEMENT READ: summing this list gives the total ever bought, which is not what is left and must never be printed as one. Admin-gated inside the query; an empty list is a legitimate state.';
+    'The Flow Expansion Pack top-up history: each purchase with its size, what it cost, the balance it settled to and the RUNWAY IT THEN SET. Read out of the audit log (public.audit_log, the only one since A41/0133) because it can be read nowhere else -- organisation_flow_pack is one row per Organisation with one expiry that every credit overwrites, so the previous purchase is gone the instant the next lands. The design (§9) looked for a per-pack ledger and rejected one: per-pack FIFO needs per-purchase rows AND a draw-down pointer, which is the second finer ledger ADR-0042 §4 refuses; what it permits is a LABEL BESIDE the accumulator, immutable history with nothing computing an entitlement from it, which is exactly this. "PAID" IS DERIVED AND NOTHING STORES IT: pack pricing is flat and strictly proportional at R0.50/GB with no volume curve, and the negotiated discount is SEATS ONLY, so the figure is gb times the rate off the rate card -- had the discount reached packs it would have been non-derivable and the credit path would have needed a money column and a migration. IT IS NOT AN ENTITLEMENT READ: summing this list gives the total ever bought, which is not what is left and must never be printed as one. Admin-gated inside the query; an empty list is a legitimate state. THE audience = ''organisation'' PREDICATE IS THE CORRECTNESS OF THE FIGURES, not defence in depth: credit_organisation_flow_pack used to write the SAME action string to both logs, both halves now live in one table under the same organisation, and without it every historical top-up would be listed twice with the operator half missing balance_after_gb.';
 
 revoke execute on function public.list_organisation_flow_topups(uuid) from public, anon;
 grant  execute on function public.list_organisation_flow_topups(uuid)  to authenticated;

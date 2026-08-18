@@ -147,23 +147,18 @@ begin
          p_streaming_seats, v_topup, p_note)
     returning id into v_id;
 
+    -- A41: ONE row, where this used to write the identical detail to two logs.
+    -- A24 still holds on the invoice: a basket request is an Order and carries no invoice
+    -- number until billing exists, so the column is left null here and a later row --
+    -- settle_organisation_seat_order's -- is where one arrives. The log is append-only, so
+    -- it is never back-filled onto this one.
     perform public._audit_append(
         null, 'organisation.seat_change_requested', 'organisation', p_organisation_id,
         jsonb_build_object('photographer_seats', p_photographer_seats,
                            'streaming_seats', p_streaming_seats,
                            'flow_pack_topup_gb', v_topup,
-                           'request_id', v_id)
-    );
-
-    -- A24: basket request = Order; invoice_number empty until billing.
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.seat_change_requested',
-        jsonb_build_object('photographer_seats', p_photographer_seats,
-                           'streaming_seats', p_streaming_seats,
-                           'flow_pack_topup_gb', v_topup,
                            'request_id', v_id),
-        null
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 
     return v_id;

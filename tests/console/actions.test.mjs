@@ -705,6 +705,42 @@ test("an UNKNOWN address is never reported as absent -- undefined is not false",
   assert.ok(!/We hold no address for them/.test(h.confirms[0].body));
 });
 
+// A41 -- THE DIALOG MUST NOT SAY THE ADDRESS IS GONE EVERYWHERE, BECAUSE IT IS NOT.
+// remove_organisation_member writes the subject's recorded address onto its audit row so
+// the entry can still name who it was about once the membership row is deleted (A29). A41
+// merged organisation_audit_log into public.audit_log, so that copy now sits in the
+// retained log with no erasure path until A42 lands a retention period.
+//
+// ADR-0057 section 8 is explicit that this console "must never promise that anything is
+// forgotten everywhere". The old copy -- "the address we had for them all go" -- did
+// exactly that, and it had already been rewritten once for A29 after going false the same
+// way. These assertions are what stops it going false a third time.
+test("the removal dialog scopes the deletion to the Members table and names the audit copy", async () => {
+  const h = harness();
+  await h.actions.removeMember({
+    ...ORG,
+    accountId: "a",
+    memberLabel: "a",
+    seatsHeld: 0,
+    addressOnRecord: true,
+  });
+  const body = h.confirms[0].body;
+
+  // It says WHERE the record goes, rather than implying everywhere.
+  assert.match(body, /from your Members table/);
+  // It names the one place the address is kept, and what it is for.
+  assert.match(body, /audit log keeps this removal/);
+  assert.match(body, /names them by the address you had on record/);
+  // It states the limit rather than a deletion that does not happen.
+  assert.match(body, /never use it to contact anybody/);
+
+  // And it must not resurrect the unqualified promise in any spelling.
+  assert.ok(
+    !/the address we had for them all go\./.test(body),
+    "the dialog claims the address is gone everywhere, which it is not",
+  );
+});
+
 test("the seat sentence is singular for one seat and explicit for none", async () => {
   const one = harness();
   await one.actions.removeMember({ ...ORG, accountId: "a", memberLabel: "a", seatsHeld: 1 });

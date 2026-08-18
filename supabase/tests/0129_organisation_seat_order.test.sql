@@ -331,11 +331,18 @@ begin
 
     --    AND THE OPERATOR HAS SOMETHING TO FIND. A separate ACTION rather than a
     --    field inside a jsonb blob, so "which schools crossed the cap" is a filter.
+    --    A41: ONE row now, where this used to assert one in each of two logs. The two
+    --    assertions are kept and re-aimed rather than collapsed into one, because they
+    --    were never the same claim: the first is that the flag EXISTS as its own action,
+    --    the second is that the Organisation can SEE it. A single row satisfying both is
+    --    the merge working; a single row satisfying only the first would be the flag going
+    --    operator-only without anybody noticing.
     select count(*)::int into v_n from public.audit_log a
      where a.action = 'organisation.seat_order_over_soft_cap' and a.target_id = v_org;
     assert v_n = 1, 'F: the over-cap order raised no operator flag, rows = ' || v_n;
-    select count(*)::int into v_n from public.organisation_audit_log a
-     where a.action = 'organisation.seat_order_over_soft_cap' and a.organisation_id = v_org;
+    select count(*)::int into v_n from public.audit_log a
+     where a.action = 'organisation.seat_order_over_soft_cap'
+       and a.organisation_id = v_org and a.audience = 'organisation';
     assert v_n = 1, 'F: the over-cap flag is invisible to the Organisation, rows = ' || v_n;
 
     --    An order INSIDE the cap is not flagged, so the assertion above is not passing

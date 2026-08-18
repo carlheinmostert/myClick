@@ -229,12 +229,43 @@ begin
     -- makes it visible: with the membership row gone the join finds nothing and the
     -- row renders a bare UUID.
     --
-    -- CAPTURED AT WRITE TIME, AND ONLY HERE. It goes into the ORGANISATION audit
-    -- (organisation_audit_log — the monetary-impact log, read by that Organisation's
-    -- admins) and deliberately NOT into public.audit_log, which is not erasable
-    -- through any RPC and would therefore outlive every erasure ADR-0057 promises.
-    -- invite_organisation_members_by_email and accept_organisation_invitation state
-    -- the same rule for the same reason, and neither is relaxed.
+    -- CAPTURED AT WRITE TIME, AND ONLY HERE. A29 wrote it to organisation_audit_log and
+    -- deliberately not to public.audit_log, on the reasoning that audit_log "is not
+    -- erasable through any RPC, so an address written there outlives every erasure
+    -- ADR-0057 promises."
+    --
+    -- A41 (2026-08-15) MERGED THE TWO LOGS, WHICH MEANS THAT CARVE-OUT CANNOT STAND AS
+    -- WRITTEN, AND THE HONEST THING IS TO SAY WHAT REPLACED IT RATHER THAN LET THE
+    -- SENTENCE QUIETLY GO FALSE. Carl: "there's only one audit log. I never approved a
+    -- separate audit log for an organization." There is one table now, it is retained, and
+    -- this address goes into it.
+    --
+    -- WHAT MAKES THAT DEFENSIBLE IS NOT THE OLD SENTENCE BUT THE CARVE-OUT CARL SETTLED:
+    -- erasure clears the TRANSACTIONAL environment, and the AUDIT environment is retained
+    -- for child-safety traceability, never used to populate a list and never used to
+    -- contact anybody (ADR-0057 §8, as amended 2026-08-17). A29's argument was that the
+    -- address was safe because it sat in an erasable log. It never was erasable — nothing
+    -- has ever deleted an audit row in this schema, in either table — so the merge did not
+    -- take away a protection that existed; it removed a distinction that was already only
+    -- on paper, and forced the real justification into the open.
+    --
+    -- THREE THINGS THAT DID NOT CHANGE, AND ONE THAT DID:
+    --   unchanged  ONE writer, and it is this one. A29's reasoning is untouched and is the
+    --              reason the set stays this narrow: the narrower it is, the more
+    --              defensible the retention, and widening it to every action would make
+    --              this log a second address book. An invitee's address still never lands
+    --              here; nor does an administrator's message text.
+    --   unchanged  Why it is here at all. Removal DELETES the membership row (ADR-0059), so
+    --              the console can no longer resolve who a row was about by joining to the
+    --              live members table — it renders a bare UUID. Carl: "We definitely need
+    --              the name. Nobody will accept an audit trail where things are just going
+    --              up and down, but not for which person."
+    --   unchanged  Captured at write time and never updated.
+    --   CHANGED    Retention. It is now held under audit retention, which is INDEFINITE
+    --              until a policy lands. ADR-0059 §5 recorded that period as owed and did
+    --              not invent one; it is backlogged as A42, with a retention column of its
+    --              own. The console copy says so plainly rather than promising an erasure
+    --              that does not happen — see the removal dialog in web/console/actions.js.
     --
     -- NULL WHEN THERE WAS NOTHING ON RECORD. jsonb_build_object writes a JSON null,
     -- which renderAuditDetail skips, so the row reads exactly as it did before rather
@@ -244,18 +275,14 @@ begin
 
     perform public._audit_append(
         null, 'organisation.member_removed', 'organisation', p_organisation_id,
-        v_detail
-    );
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.member_removed',
-        v_detail || jsonb_build_object('subject_address', v_contact)
+        v_detail || jsonb_build_object('subject_address', v_contact),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 end;
 $$;
 
 comment on function public.remove_organisation_member(uuid, uuid) is
-    'A29 — admin removes a member: the membership row is DELETED, not flagged. Returns every organisation seat they held, releasing any sponsorship riding on one through the shared helper, and CANCELS every live invitation addressed to the address this Organisation had on record for them — without which a departed member readmits themselves on a link they already hold, since a deleted row cannot refuse an accept the way a ''removed'' one did. That cancellation cannot cover a member with no address on record, and the console says so. Bringing somebody back is an ordinary invitation, not a second admin verb: reinstate_organisation_member is retired. NOT idempotent — a second press raises, because a mistyped account id and an already-removed member are now the same state and reporting success for either would be a removal that never happened. Locks the organisation row so two concurrent removals cannot strand the organisation with zero admins, then the invitations, then the seats the sweep is about to unassign so a concurrent assignment cannot leave a removed member holding a funded one. Keeping them returned is founder decision D8''s active-membership guard in sponsor_stream_seat and assign_licence, not this function. The Organisation audit row carries the subject''s recorded address, captured at write time, because the membership row it used to be resolved from no longer exists (ADR-0059).';
+    'A29 — admin removes a member: the membership row is DELETED, not flagged. Returns every organisation seat they held, releasing any sponsorship riding on one through the shared helper, and CANCELS every live invitation addressed to the address this Organisation had on record for them — without which a departed member readmits themselves on a link they already hold, since a deleted row cannot refuse an accept the way a ''removed'' one did. That cancellation cannot cover a member with no address on record, and the console says so. Bringing somebody back is an ordinary invitation, not a second admin verb: reinstate_organisation_member is retired. NOT idempotent — a second press raises, because a mistyped account id and an already-removed member are now the same state and reporting success for either would be a removal that never happened. Locks the organisation row so two concurrent removals cannot strand the organisation with zero admins, then the invitations, then the seats the sweep is about to unassign so a concurrent assignment cannot leave a removed member holding a funded one. Keeping them returned is founder decision D8''s active-membership guard in sponsor_stream_seat and assign_licence, not this function. The audit row carries the subject''s recorded address, captured at write time, because the membership row it used to be resolved from no longer exists (ADR-0059). Since A41 (0133) there is ONE audit log and that address is held under audit retention, which is indefinite until A42 lands a retention column: what makes it defensible is the founder''s settled carve-out — erasure clears the TRANSACTIONAL environment, the AUDIT environment is retained for child-safety traceability and is never used to contact anybody — and not A29''s original claim that it sat in an erasable log, which was never true of either table. This is still the ONLY writer permitted to store a person''s address in the audit log.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.remove_organisation_member(uuid, uuid) from public, anon;

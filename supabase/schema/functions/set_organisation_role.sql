@@ -76,14 +76,13 @@ begin
             p_account_id, p_organisation_id;
     end if;
 
+    -- A41: ONE audit row. This used to write the identical detail to both logs under the
+    -- identical action string; there is one log now, and the audience is what makes it
+    -- reachable by this Organisation's Seat-Admins as well as by the operator.
     perform public._audit_append(
         null, 'organisation.role_set', 'organisation', p_organisation_id,
-        jsonb_build_object('account_id', p_account_id, 'role', p_role)
-    );
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.role_set',
-        jsonb_build_object('account_id', p_account_id, 'role', p_role)
+        jsonb_build_object('account_id', p_account_id, 'role', p_role),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 end;
 $$;

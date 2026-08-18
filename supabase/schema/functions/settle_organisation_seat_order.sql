@@ -99,21 +99,23 @@ begin
          where id = p_order_id;
     end if;
 
+    -- THE INVOICE NUMBER GOES ON THE AUDIT ROW ITSELF, in the column A24 added against
+    -- exactly this day with the comment "Null until billing. A basket seat-change request
+    -- is an Order and will carry an invoice number when invoices exist." This is when it
+    -- exists. A41 moved that column from organisation_audit_log onto audit_log with the
+    -- rest of the merge; nothing about its meaning changed.
+    --
+    -- A41 also collapsed a pair here, and this one was ASYMMETRIC before it: the operator
+    -- half carried the invoice number inside detail and the Organisation half carried it in
+    -- the column. One row now carries it in the column, which is where a reader can filter
+    -- on it, and the duplicate inside detail is dropped rather than kept as a second copy
+    -- of a value the row already states.
     perform public._audit_append(
         null, 'organisation.seat_order_settled', 'organisation', v_org,
-        jsonb_build_object('order_id', p_order_id, 'state', p_state,
-                           'invoice_number', p_invoice_number)
-    );
-
-    -- THE INVOICE NUMBER GOES ON THE AUDIT ROW ITSELF, which is the column
-    -- organisation_audit_log has carried since A24 with the comment "Null until
-    -- billing. A basket seat-change request is an Order and will carry an invoice
-    -- number when invoices exist." This is when it exists.
-    perform public._organisation_audit_append(
-        v_org,
-        'organisation.seat_order_settled',
         jsonb_build_object('order_id', p_order_id, 'state', p_state),
-        p_invoice_number
+        p_audience        => 'organisation',
+        p_organisation_id => v_org,
+        p_invoice_number  => p_invoice_number
     );
 end;
 $$;

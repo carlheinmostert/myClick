@@ -246,6 +246,27 @@ begin
     if v_previous is distinct from p_assignee_account_id then
         perform public._release_sponsored_receive(p_licence_id, v_previous);
     end if;
+
+    -- A41: audited, where since 0010 it wrote nothing. This function refuses a seat already
+    -- held by somebody else, so v_previous is either null or the assignee being re-confirmed
+    -- — but it is recorded rather than assumed, because the guard is a founder decision that
+    -- has been revisited once and the row must stay true if it is revisited again.
+    --
+    -- The product and kind are on the row because they are what every later question about
+    -- this seat turns on: whether it was paid, and whether it carried streaming.
+    --
+    -- Audience operator, no Organisation named even when v_org is not null — see
+    -- accept_licence's header. An Organisation assign already reaches its Seat-Admins as
+    -- organisation.licence_set from the console's own control, and naming the Organisation
+    -- here would show the same act twice in the same room, worded two ways.
+    perform public._audit_append(
+        null, 'licence.assigned', 'licence', p_licence_id,
+        jsonb_build_object('assignee_id', p_assignee_account_id,
+                           'previous_assignee_id', v_previous,
+                           'product', v_product,
+                           'kind', v_kind),
+        p_audience => 'operator'
+    );
 end;
 $$;
 

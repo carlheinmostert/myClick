@@ -63,11 +63,25 @@
 -- So the row does not vanish and no cell renders blank. The sweep is a retention
 -- promise kept out loud, not a deletion nobody is told about.
 --
--- NO AUDIT ROW. public.audit_log is not erasable through any RPC (ADR-0057), so an
--- audit entry for "we forgot this address" would be the one place the address survived
+-- NO AUDIT ROW. The audit log is retained and no RPC erases a row from it (ADR-0057), so
+-- an audit entry for "we forgot this address" would be the one place the address survived
 -- the forgetting - and even a row naming only the invitation id would be a permanent
 -- record that this Organisation once invited somebody, keyed to a row whose whole point
--- is that it now names nobody. The count is returned to the caller and the stamp is on
+-- is that it now names nobody.
+--
+-- A41 DID NOT LOOSEN THIS, AND THE APPARENT TENSION IS WORTH ANSWERING RATHER THAN
+-- LEAVING FOR A READER TO FIND. Merging the two audit logs means remove_organisation_member
+-- now writes a removed member's recorded address into the same retained table this sweep
+-- refuses to write an invitation id to. That is not this rule bending; it is the difference
+-- between the two acts.
+--
+-- A REMOVAL DESTROYS THE ROW ITS SUBJECT COULD BE RESOLVED FROM, so without the address the
+-- audit entry names nobody and stops being an audit entry at all (ADR-0059; Carl: "Nobody
+-- will accept an audit trail where things are just going up and down, but not for which
+-- person"). A FORGETTING DESTROYS NOTHING - the invitation row stays, stamped
+-- addressee_email_forgotten_at, and the console reads that stamp - so an audit row here
+-- would buy no legibility and cost the whole point of the sweep. The exception stays one
+-- writer wide precisely so it can keep being argued this way. The count is returned to the caller and the stamp is on
 -- the row; that is the whole of what is worth keeping.
 --
 -- THE RETURN IS A COUNT, NOT void, so a hand-run in psql says what it did. pg_cron
