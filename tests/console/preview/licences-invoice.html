@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Licences and Flow - invoice bench</title>
+  <!-- A BENCH, NOT A SCREEN WE SHIP. It renders the real renderLicences against the
+       real stylesheet with the fixtures the suite uses, so the invoice can be LOOKED
+       AT and PRESSED rather than only asserted about. Nothing here is served by
+       vercel.json (it is under tests/), and it makes no request off this origin, so
+       the no-external-requests guard is satisfied for the same reason the console is.
+
+       WHY THIS PAGE EXISTS. The invoice's two load-bearing behaviours are both about
+       TIME: the stepped figure goes blue the instant it is pressed, and the money
+       stays put until a quote for those exact counts comes back. Neither is visible
+       in a string assertion, and both are the thing that goes wrong quietly. -->
+  <link rel="stylesheet" href="/web/console/console.css" />
+  <style>
+    /* The bench's own chrome, not the console's. */
+    .bench-note { color: var(--muted); font-size: 13px; margin: 0 0 18px; max-width: 72ch; }
+    .bench-rule { margin: 40px 0 10px; font-size: 11px; letter-spacing: 0.1em;
+                  text-transform: uppercase; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="crumb" id="org-crumb"></div>
+    <h1>Greenfield Preparatory</h1>
+    <p class="bench-note">
+      The shipped renderer, the shipped stylesheet, the suite's own fixtures. Step
+      Owned with the minus and the plus: the figure moves at once and turns blue,
+      the money says it is working, and the new figures land when the quote does.
+      The minus at the floor moves nothing and says why.
+    </p>
+    <div id="admin-region">
+      <div id="licenses-region"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { renderLicences, pendingTargets } from "/web/console/views.js";
+    import { DASH, BILLING, QUOTE, ORDER, TOPUP, NOW } from "/tests/console/fixtures.mjs";
+
+    // One photographer seat HELD for an invitation, so the floor is 4 rather than 3
+    // and the held half of the floor sentence has something to say.
+    const DASHBOARD = { ...DASH, photographer_seats_assigned: 3, photographer_seats_held: 1 };
+    const BILL = {
+      ...BILLING,
+      photographer_seats_assigned: 3,
+      photographer_seats_held: 1,
+      photographer_seats_available: 4,
+    };
+
+    const state = {
+      pending: null,
+      quote: null,
+      quoteState: "ready",
+    };
+
+    function paint() {
+      document.getElementById("licenses-region").innerHTML = renderLicences({
+        dash: DASHBOARD,
+        billing: BILL,
+        orders: [ORDER],
+        topups: [TOPUP],
+        pending: state.pending,
+        quote: state.quote,
+        quoteState: state.quoteState,
+        nowMs: NOW,
+      });
+    }
+
+    // THE BENCH STANDS IN FOR THE SERVER, AND IT IS THE ONLY PLACE ON THIS PAGE THAT
+    // WORKS OUT A FIGURE. The shipped console never does: every rand there comes back
+    // from quote_organisation_seat_order over the network, which is exactly the round
+    // trip this bench is imitating -- latency, working state and all -- so that the
+    // waiting can be watched. The chain below is the server's chain, in the server's
+    // order, because a bench that rounded differently would draw a page the product
+    // never draws.
+    const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const LATENCY_MS = 400;
+    function serverQuote(t) {
+      const photographer = round2(99 * t.photographer);
+      const streaming = round2(49 * t.streaming);
+      const subtotal = round2(photographer + streaming);
+      const discount = round2((subtotal * 10) / 100);
+      const net = round2(subtotal - discount);
+      const vat = round2((net * 15) / 100);
+      const total = round2(net + vat);
+      const packSub = round2(0.5 * t.topupGb);
+      const packVat = round2((packSub * 15) / 100);
+      return {
+        ...QUOTE,
+        photographer_seats: t.photographer,
+        streaming_seats: t.streaming,
+        photographer_monthly_ex_vat: photographer,
+        streaming_monthly_ex_vat: streaming,
+        monthly_subtotal_ex_vat: subtotal,
+        monthly_discount_ex_vat: discount,
+        monthly_net_ex_vat: net,
+        monthly_vat_amount: vat,
+        monthly_total_incl_vat: total,
+        pack_gb: t.topupGb,
+        pack_subtotal_ex_vat: packSub,
+        pack_vat_amount: packVat,
+        pack_total_incl_vat: round2(packSub + packVat),
+        exceeds_soft_cap: total > 5000,
+      };
+    }
+
+    // Token-guarded exactly as main.js is: only the newest answer may paint.
+    let token = 0;
+    function quoteNow() {
+      const t = pendingTargets(state.pending, BILL);
+      const unchanged =
+        t.photographer === BILL.photographer_seats_owned &&
+        t.streaming === BILL.streaming_seats_owned &&
+        t.topupGb === 0;
+      if (unchanged) {
+        token += 1;
+        state.quote = null;
+        state.quoteState = "ready";
+        paint();
+        return;
+      }
+      const mine = (token += 1);
+      state.quoteState = "working";
+      paint();
+      setTimeout(() => {
+        if (mine !== token) return;
+        state.quote = serverQuote(t);
+        state.quoteState = "ready";
+        paint();
+      }, LATENCY_MS);
+    }
+
+    // The transient slot machinery, copied in shape from main.js: one timer per slot.
+    const timers = new Map();
+    function sayTransient(group, message) {
+      const slots = document.querySelectorAll(".transient[data-transient]");
+      const slot = Array.from(slots).find((s) => s.dataset.transient === group);
+      if (!slot) return;
+      slot.textContent = message ?? "";
+      slot.classList.add("show");
+      clearTimeout(timers.get(group));
+      timers.set(group, setTimeout(() => {
+        slot.classList.remove("show");
+        timers.delete(group);
+      }, 4000));
+    }
+
+    document.getElementById("admin-region").addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-act]");
+      if (button) {
+        const act = button.dataset.act;
+        if (act === "step") {
+          const field = button.dataset.field;
+          const delta = Number(button.dataset.delta);
+          const next = { ...pendingTargets(state.pending, BILL) };
+          const floor = button.dataset.floor;
+          if (delta < 0 && floor) {
+            sayTransient(field, floor);
+            return;
+          }
+          next[field] = next[field] + delta;
+          state.pending = next;
+          paint();
+          quoteNow();
+          return;
+        }
+        if (act === "clear-basket") {
+          state.pending = null;
+          paint();
+          quoteNow();
+          return;
+        }
+      }
+      // The tap half of the hint, which is main.js's job on the real page.
+      const mark = event.target.closest("button[data-tip]");
+      const wasOpen = mark?.getAttribute("aria-expanded") === "true";
+      for (const open of document.querySelectorAll("button[data-tip]")) {
+        open.setAttribute("aria-expanded", "false");
+      }
+      if (mark) mark.setAttribute("aria-expanded", String(!wasOpen));
+    });
+
+    paint();
+    // A handle for the measuring harness. Nothing on the shipped page has one.
+    window.__bench = { state, paint, quoteNow, BILL, DASHBOARD, LATENCY_MS };
+  </script>
+</body>
+</html>
