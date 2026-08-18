@@ -1,0 +1,131 @@
+Test Suite 'LightTableBeanHangUITests' started at 2026-07-12 09:36:11.408.
+Test Case '-[MyClickUITests.LightTableBeanHangUITests testOpenLightTableViaBeanHandle]' started.
+    t =     0.00s Start Test at 2026-07-12 09:36:11.409
+    t =     0.21s Set Up
+    t =     0.21s     Setting device orientation to Portrait
+    t =     0.21s         Device orientation changed to Portrait
+    t =     0.25s         Wait for com.apple.springboard to idle
+    t =     0.33s Open camera.myclick.ios.dev
+    t =     0.33s     Launch camera.myclick.ios.dev
+2026-07-12 09:36:11.961 xcodebuild[2408:19657] [MT] IDELaunchParametersSnapshot: The operation couldn’t be completed. (DebuggerLLDB.DebuggerVersionStore.StoreError error 0.)
+2026-07-12 09:36:11.961 xcodebuild[2408:19657] [MT] IDELaunchParametersSnapshot: no debugger version
+    t =     4.49s         Setting up automation session
+    t =     5.71s         Wait for camera.myclick.ios.dev to idle
+    t =     7.88s Setting device orientation to Portrait
+    t =     7.89s     Wait for camera.myclick.ios.dev to idle
+    t =     8.65s Waiting 6.0s for "Continue" Button to exist
+    t =     9.68s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =     9.68s         Checking existence of `"Continue" Button`
+    t =     9.88s         Capturing element debug description
+    t =    10.71s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =    10.71s         Checking existence of `"Continue" Button`
+    t =    10.76s         Capturing element debug description
+    t =    11.69s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =    11.69s         Checking existence of `"Continue" Button`
+    t =    11.74s         Capturing element debug description
+    t =    12.67s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =    12.67s         Checking existence of `"Continue" Button`
+    t =    12.72s         Capturing element debug description
+    t =    13.67s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =    13.67s         Checking existence of `"Continue" Button`
+    t =    13.71s         Capturing element debug description
+    t =    14.65s     Checking `Expect predicate `existsNoRetry == 1` for object "Continue" Button`
+    t =    14.65s         Checking existence of `"Continue" Button`
+    t =    14.68s         Capturing element debug description
+    t =    14.68s     Checking existence of `"Continue" Button`
+    t =    14.70s Collecting debug information to assist test failure triage
+    t =    14.70s     Requesting snapshot of accessibility hierarchy for app with pid 37803
+    t =    14.75s Waiting 1.5s for "Allow While Using App" Button to exist
+    t =    15.78s     Checking `Expect predicate `existsNoRetry == 1` for object "Allow While Using App" Button`
+    t =    15.78s         Checking existence of `"Allow While Using App" Button`
+    t =    15.85s         Capturing element debug description
+    t =    16.26s     Checking existence of `"Allow While Using App" Button`
+    t =    16.30s Collecting debug information to assist test failure triage
+    t =    16.30s     Requesting snapshot of accessibility hierarchy for app with pid 1945
+    t =    16.36s Waiting 1.5s for "Allow" Button to exist
+    t =    17.39s     Checking `Expect predicate `existsNoRetry == 1` for object "Allow" Button`
+    t =    17.39s         Checking existence of `"Allow" Button`
+    t =    17.43s         Capturing element debug description
+    t =    17.87s     Checking existence of `"Allow" Button`
+    t =    17.91s Collecting debug information to assist test failure triage
+    t =    17.91s     Requesting snapshot of accessibility hierarchy for app with pid 1945
+    t =    17.95s Waiting 1.5s for "OK" Button to exist
+    t =    18.99s     Checking `Expect predicate `existsNoRetry == 1` for object "OK" Button`
+    t =    18.99s         Checking existence of `"OK" Button`
+    t =    19.02s         Capturing element debug description
+    t =    19.46s     Checking existence of `"OK" Button`
+    t =    19.49s Collecting debug information to assist test failure triage
+    t =    19.50s     Requesting snapshot of accessibility hierarchy for app with pid 1945
+    t =    19.56s Waiting 1.5s for "Allow Once" Button to exist
+    t =    20.59s     Checking `Expect predicate `existsNoRetry == 1` for object "Allow Once" Button`
+    t =    20.59s         Checking existence of `"Allow Once" Button`
+    t =    20.63s         Capturing element debug description
+    t =    21.07s     Checking existence of `"Allow Once" Button`
+    t =    21.09s Collecting debug information to assist test failure triage
+    t =    21.09s     Requesting snapshot of accessibility hierarchy for app with pid 1945
+    t =    23.14s Setting device orientation to Portrait
+    t =    23.16s     Wait for camera.myclick.ios.dev to idle
+    t =    47.26s Unable to monitor event loop
+    t =    48.69s Waiting 10.0s for "ring-handle-camera-to-lighttable" Any to exist
+    t =    49.75s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    49.79s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    49.79s         Capturing element debug description
+    t =    50.76s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    50.76s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    50.76s         Capturing element debug description
+    t =    51.72s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    51.73s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    51.73s         Capturing element debug description
+    t =    52.71s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    52.71s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    52.71s         Capturing element debug description
+    t =    53.74s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    53.74s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    53.75s         Capturing element debug description
+    t =    54.79s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    54.79s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    54.79s         Capturing element debug description
+    t =    55.73s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    55.73s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    55.73s         Capturing element debug description
+    t =    56.77s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    56.77s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    56.77s         Capturing element debug description
+    t =    57.71s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    57.71s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    57.71s         Capturing element debug description
+    t =    58.70s     Checking `Expect predicate `existsNoRetry == 1` for object "ring-handle-camera-to-lighttable" Any`
+    t =    58.70s         Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    58.70s         Capturing element debug description
+    t =    58.70s     Checking existence of `"ring-handle-camera-to-lighttable" Any`
+    t =    59.71s     Checking existence of `"ring-handle-camera-to-lighttable" Any` (retry 1)
+    t =    60.72s     Checking existence of `"ring-handle-camera-to-lighttable" Any` (retry 2)
+    t =    60.72s Collecting debug information to assist test failure triage
+    t =    60.72s Waiting 2.0s for "Open the Light Table" Button to exist
+    t =    61.74s     Checking `Expect predicate `existsNoRetry == 1` for object "Open the Light Table" Button`
+    t =    61.74s         Checking existence of `"Open the Light Table" Button`
+    t =    61.74s         Capturing element debug description
+    t =    62.72s     Checking `Expect predicate `existsNoRetry == 1` for object "Open the Light Table" Button`
+    t =    62.72s         Checking existence of `"Open the Light Table" Button`
+    t =    62.72s         Capturing element debug description
+    t =    62.73s     Checking existence of `"Open the Light Table" Button`
+    t =    63.73s     Checking existence of `"Open the Light Table" Button` (retry 1)
+    t =    64.74s     Checking existence of `"Open the Light Table" Button` (retry 2)
+    t =    64.74s Collecting debug information to assist test failure triage
+HIERARCHY:
+Query chain:
+ →Find: Target Application 'camera.myclick.ios.dev'
+
+X38_UI_FALLBACK_TAP
+    t =    64.75s Tap Target Application 'camera.myclick.ios.dev'[0.98, 0.50]
+    t =    64.75s     Wait for camera.myclick.ios.dev to idle
+    t =    64.75s     Find the Target Application 'camera.myclick.ios.dev'
+    t =    64.75s         Collecting debug information to assist test failure triage
+/Users/chm/dev/myclick-rats-and-mice/ios/MyClickUITests/LightTableBeanHangUITests.swift:48: error: -[MyClickUITests.LightTableBeanHangUITests testOpenLightTableViaBeanHandle] : Failed to get matching snapshot: Application camera.myclick.ios.dev is not running
+    t =    65.02s Tear Down
+    t =    65.75s         Checking for crash reports corresponding to unexpected termination of camera.myclick.ios.dev
+Test Case '-[MyClickUITests.LightTableBeanHangUITests testOpenLightTableViaBeanHandle]' failed (85.771 seconds).
+Test Suite 'LightTableBeanHangUITests' failed at 2026-07-12 09:37:37.181.
+	 Executed 1 test, with 1 failure (0 unexpected) in 85.771 (85.773) seconds
+Test Suite 'MyClickUITests.xctest' failed at 2026-07-12 09:37:37.182.
+	 Executed 1 test, with 1 failure (0 unexpected) in 85.771 (85.774) seconds
