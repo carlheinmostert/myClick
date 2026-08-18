@@ -1,6 +1,6 @@
 # myClick — Copy Guide
 
-*v1.0 · 2026-05-27 · Locked during the front-end design grilling. §7 added 2026-07-08 with the video / Live Photo feature (see [ADR-0034](adr/0034-video-and-live-photo-async-pocket-render.md)). "Originals never touch disk" retired 2026-07-21 in favour of "Originals are never readable on disk" (see [ADR-0005](adr/0005-capture-on-disk-posture.md)).*
+*v1.0 · 2026-05-27 · Locked during the front-end design grilling. §7 added 2026-07-08 with the video / Live Photo feature (see [ADR-0034](adr/0034-video-and-live-photo-async-pocket-render.md)). "Originals never touch disk" retired 2026-07-21 in favour of "Originals are never readable on disk" (see [ADR-0005](adr/0005-capture-on-disk-posture.md)). §8 added 2026-08-18 with the founder decision that a Click's name may be server-visible (see [ADR-0063](adr/0063-managing-clicks-from-the-organisation-console.md) Decision 1); "our servers hold only ciphertext" is retired with it.*
 
 Brand voice and tone for the app, marketing surfaces, and founder-blog content. Companion to [docs/myClick_founding_brief.md](myClick_founding_brief.md). When the brief and this guide disagree, the brief wins until this guide is updated.
 
@@ -13,6 +13,10 @@ Brand voice and tone for the app, marketing surfaces, and founder-blog content. 
 5. [v1.0 high-stakes copy checklist (for the brand sprint)](#5-v10-high-stakes-copy-checklist-for-the-brand-sprint)
 6. [Working examples](#6-working-examples)
 7. [Public promise — video and Live Photo](#7-public-promise--video-and-live-photo)
+8. [Public promise — a group's name, and what we can read](#8-public-promise--a-groups-name-and-what-we-can-read)
+   - [The approved sentence](#the-approved-sentence)
+   - [The phrase to retire, and why](#the-phrase-to-retire-and-why)
+   - [Where the console must say it](#where-the-console-must-say-it)
 
 ---
 
@@ -206,3 +210,36 @@ Video and Live Photos differ in one way, and we want to be straight about it: we
 - We hide faces, not voices. A few seconds of sound might catch a name — we don't strip that.
 - Once you develop it, it's a normal photo; it syncs to iCloud like any other. So the review step is where your protection lives — that's the moment that matters.
 - The untouched original only exists (encrypted) while the clip is on your Light Table, so you can fix a missed face. Develop it or throw it away and it's gone — no vault of raw footage piling up on your phone.
+
+---
+
+## 8. Public promise — a group's name, and what we can read
+
+Founder decision, 2026-08-18, recorded in [ADR-0063](adr/0063-managing-clicks-from-the-organisation-console.md) Decision 1. **A Click's name may be server-visible.** A Click created or renamed from a surface that supplies a name in readable form — the Organisation web console — has a readable name, and myClick can read it. The reasoning, in the founder's framing: the mission is to protect children's faces from public access, not to protect the name of the thing that manages them; and once a Click can be created from a web page, the naming of it was implicitly outside the encryption promise anyway.
+
+This changes what we may say in public. It changes nothing about photographs, faces, or people's names.
+
+### The approved sentence
+
+Use this, or a light fit of it, wherever the product explains what we can read:
+
+> *We can read the name of a group that was named from the web console. We cannot read the photographs, the faces, or who is in the group by name — and a group named on a phone keeps its name sealed, as it always has.*
+
+Three rules that follow from it, and hold everywhere:
+
+1. **Scope every "we can't read" claim to the thing it is about.** *"We never see the face data unencrypted"* is true and stays. *"Our servers hold only ciphertext"* is not true any more and must not be written. The fix is always the same one this guide already teaches in §4 — be more specific, not more reassuring.
+2. **Never say "names" unqualified.** Say *a person's name*, *a member's name*, or *a group's name* — they are three different things with three different answers now. Person and member names are sealed and stay sealed.
+3. **Say the forward-only part out loud.** A group named on a phone before this existed keeps its sealed name and cannot be given a readable one, because we have never held the key. An administrator whose existing groups show up unnamed in the console is seeing the product work correctly, and the copy has to say so before they file a ticket.
+
+### The phrase to retire, and why
+
+**"Our servers hold only ciphertext"** — retired 2026-08-18. It was an unqualified claim about everything, and one readable field makes it false. Replace it with the specific version: *our servers hold only ciphertext of your biometrics and your photos.* The glossary already scopes it correctly at the word *ciphertext*; copy should match the glossary rather than the older slogan.
+
+Related, and to be watched rather than retired: the product-level tagline **"On-device, end-to-end encrypted."** It is still fair — the photos and the biometrics genuinely are — but it is now the sentence most likely to be quoted back at us, so it should never appear on the same surface as an unqualified claim about names.
+
+### Where the console must say it
+
+The disclosure is not a footnote in a policy. It belongs at the two moments an administrator meets it:
+
+- **At the point of typing.** When an administrator names a Click from the console, the screen says we can read what is typed there.
+- **At the point of the blank.** When an administrator opens the console and finds existing Clicks unnamed, the screen says why — we have never held the key that would let us read those names, and the way to give one a name is to rename it here.

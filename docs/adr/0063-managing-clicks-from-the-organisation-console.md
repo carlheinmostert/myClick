@@ -1,26 +1,47 @@
 # ADR 0063 — Managing Clicks from the Organisation console
 
-*Status: **Proposed** (2026-08-18) — **this is a decision paper, not a decision.** Stack item A46
-wants an Organisation to create and manage Clicks from the web console, because a phone cannot
-marshal hundreds of people into groups. The workshop settled the product shape; what it did not
-settle is that the console, as drawn, **cannot render the screens it was designed with**. A Click's
-name is sealed under that Click's group key, the console holds no group key, and by the design of
-[ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md) it never will —
-so a list showing "Grade 3 Photos" is not a small styling gap, it is a request to move the encryption
-boundary. Four more questions sit behind it, each of which also changes something the product has
-promised in writing. This ADR lays out six decisions, each with what the code does today, the options
-with their real costs, and a recommendation. **The founder takes them; nothing here is accepted, and
-no code, migration or RPC has been written.** If accepted, this amends
+*Status: **Proposed** (2026-08-18), **except Decision 1, which is ACCEPTED (2026-08-18).***
+
+***DECISION 1 IS ACCEPTED 2026-08-18 BY FOUNDER DECISION — A CLICK'S NAME MAY BE SERVER-VISIBLE.** A
+Click created or renamed from a surface that supplies a name in readable form has a readable name, and
+myClick can read it. The earlier posture was over-caution that now needs correcting, and the real
+damage to the privacy promise is trivial, because* "our mission is to protect children's faces from
+public access, not protecting the name of the thing which manages that" *— and by accepting that
+Clicks can be created from the portal,* "the naming of it (and access to the name) was implicitly
+removed from any encrypted E2E promise." *Nothing else moves: photographs, faces, embeddings, member
+names, the group key and recognition are all exactly as they were. It is **forward-only and cannot be
+otherwise** — the server has never held the key that seals an existing Click's name, so no migration
+can give an existing Click a readable one; an administrator opening the console will see existing
+Clicks unnamed, and that is the decision working. This amends
+[ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md) at five places,
+[organisation-portal-slice-1-design.md](../organisation-portal-slice-1-design.md) at two, and
+`PROTOCOL.md` §5.1, §5.3 and §5.6 in the `myclick-protocol` repo. See [§3](#3-decision-1--can-the-company-read-a-console-managed-clicks-name).*
+
+*The other five decisions are still open. Stack item A46 wants an Organisation to create and manage
+Clicks from the web console, because a phone cannot marshal hundreds of people into groups. The
+workshop settled the product shape; what it did not settle is that the console, as drawn, **could not
+render the screens it was designed with** — which is what Decision 1 has now answered. Four more
+questions sit behind it, each of which also changes something the product has promised in writing.
+This ADR lays out six decisions, each with what the code does today, the options with their real
+costs, and a recommendation. **The founder takes them; apart from Decision 1 nothing here is accepted,
+and no code, migration or RPC has been written.** If accepted, the remainder further amends
 [ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md) §2.1, §2.2 and §4,
 and touches [ADR-0025](0025-photographer-role-request-and-approve.md)'s two-sided grant; the copy
-guide, the public "what we store" page and `PROTOCOL.md` §6.2 all move with it, as part of A46 rather
-than after it.*
+guide, the public "what we store" page and `PROTOCOL.md` §6.2 all move with them, as part of A46
+rather than after it.*
 
 ## Table of contents
 
 1. [The six decisions, in one line each](#1-the-six-decisions-in-one-line-each)
 2. [Context](#2-context)
-3. [Decision 1 — Can the company read a console-managed Click's name?](#3-decision-1--can-the-company-read-a-console-managed-clicks-name)
+3. [Decision 1 — Can the company read a console-managed Click's name?](#3-decision-1--can-the-company-read-a-console-managed-clicks-name) — **ACCEPTED 2026-08-18**
+   - [ANSWER — Option A. Accepted 2026-08-18 by founder decision.](#answer--option-a-accepted-2026-08-18-by-founder-decision)
+   - [3.1 What was true until 2026-08-18](#31-what-was-true-until-2026-08-18)
+   - [3.2 The options that were weighed](#32-the-options-that-were-weighed)
+   - [3.3 The decision, and what was weighed against it](#33-the-decision-and-what-was-weighed-against-it)
+   - [3.4 What this does not move](#34-what-this-does-not-move)
+   - [3.5 This is forward-only, and it cannot be otherwise](#35-this-is-forward-only-and-it-cannot-be-otherwise)
+   - [3.6 Does the sealed name stay? — recommendation](#36-does-the-sealed-name-stay--recommendation)
 4. [Decision 2 — How does the console name a person?](#4-decision-2--how-does-the-console-name-a-person)
 5. [Decision 3 — Does a Click belong to an Organisation?](#5-decision-3--does-a-click-belong-to-an-organisation)
 6. [Decision 4 — Can the console put somebody into a Click?](#6-decision-4--can-the-console-put-somebody-into-a-click)
@@ -28,6 +49,7 @@ than after it.*
 8. [Decision 6 — What tells the member?](#8-decision-6--what-tells-the-member)
 9. [What is not in question](#9-what-is-not-in-question)
 10. [What each answer obliges, beyond code](#10-what-each-answer-obliges-beyond-code)
+    - [10.1 The public claims Decision 1 touches, and where they live](#101-the-public-claims-decision-1-touches-and-where-they-live)
 11. [Alternatives considered and rejected](#11-alternatives-considered-and-rejected)
 12. [Relates to](#12-relates-to)
 
@@ -37,7 +59,7 @@ than after it.*
 
 | # | The question | Recommendation |
 | --- | --- | --- |
-| **1** | Can myClick's servers read the name of a Click a school manages from the console? | **A separate, optional, clearly-labelled Organisation label — not the Click's name.** The real name stays sealed; the label is understood and disclosed as operator-visible; a school that will not accept that leaves it blank and works from short codes. |
+| **1** | Can myClick's servers read the name of a Click a school manages from the console? | **ACCEPTED 2026-08-18 — YES.** A Click named from a surface that supplies a readable name has a readable name, and we can read it. Not a label standing next to the name: the name. Forward-only — existing Clicks stay unnamed to the console until somebody renames them from it, and no migration can change that. Photographs, faces, member names, the group key and recognition do not move. |
 | **2** | How does the console show who a member is, when member names are sealed too? | **By the email address the Organisation already holds.** No new exposure at all — it was recorded, dated and disclosed when they joined. Do not add a server-readable member name. |
 | **3** | Does a Click get an owning Organisation? | **Yes, but as a separate claim record, not a column on every Click.** One narrow, auditable place where the link exists, rather than an owner field on every family Click in the system. |
 | **4** | Can the console place somebody into a Click? | **Yes, and this is the biggest change in the item — nothing in the system can do it today.** Place them *waiting*, never *joined*: an admin's phone still performs the step that actually lets them see anything. |
@@ -45,7 +67,8 @@ than after it.*
 | **6** | What tells a person any of this happened? | **A notification, on the rails that already exist.** Silence here would be the one thing the house rules forbid outright. |
 
 Decisions 1 and 5 are the two that cost something real. Decisions 2, 3, 4 and 6 are cheap once 1 and
-5 are settled.
+5 are settled. **Decision 1 is now settled** — the row above records the answer, not a
+recommendation — and Decisions 2 through 6 remain open.
 
 ---
 
@@ -86,9 +109,11 @@ its audience already holds — under the group key for co-members, under the inv
 somebody not yet admitted. The server reads none of them.
 
 The console is not a member of any Click and holds no group key. So a console rendering "Grade 3
-Photos" is asking for something the architecture currently forbids, and the honest options are to
-change what the server stores, to change what the console shows, or to change where the decryption
-happens. That is Decision 1.
+Photos" is asking for something the architecture forbade, and the honest options were to change what
+the server stores, to change what the console shows, or to change where the decryption happens. That
+is Decision 1 — **answered 2026-08-18: change what the server stores, for the Click name and for
+nothing else.** Member names are untouched by that answer and are still sealed, so the member half of
+this section stands as written and is Decision 2's problem.
 
 **Evidence.** `supabase/migrations/0023_pii_click_name_ciphertext.sql:47` adds `name_ciphertext`;
 `:53` records `click.name` as retired to a placeholder; `:90` makes `create_click` refuse a plaintext
@@ -103,7 +128,21 @@ member names per audience.
 > **The question, in one sentence.** When a school makes a Click from the web console and calls it
 > "Grade 3 Photos", may myClick's servers hold that phrase in readable form?
 
-### 3.1 What is true today
+### ANSWER — Option A. **Accepted 2026-08-18 by founder decision.**
+
+**A Click's name may be server-visible.** A Click created or renamed from a surface that supplies a
+name in readable form has a readable name, and myClick can read it.
+
+The founder's reasoning, in his own framing: the earlier posture was over-caution that now needs
+correcting, and the real damage to the privacy promise is trivial, because *"our mission is to protect
+children's faces from public access, not protecting the name of the thing which manages that"* — and
+by accepting that Clicks can be created from the portal, *"the naming of it (and access to the name)
+was implicitly removed from any encrypted E2E promise."*
+
+**Decision 1 is Accepted. The ADR as a whole stays Proposed**, because Decisions 2 through 6 are still
+open and still need the founder. Decision 1 does not wait for them, and nothing below reopens it.
+
+### 3.1 What was true until 2026-08-18
 
 The server holds ciphertext and a short code. `create_click` refuses to accept a plaintext name at
 all — it raises rather than storing one — and a stranger holding an invite link is shown `Click 7QF2`,
@@ -127,14 +166,29 @@ Organisation on the opposite side of that line, and said so more than once:
 6. The schema itself carries it: the `organisation` table's comment reads *"Never a Click; holds no
    key and no ciphertext."*
 
-That is the promise, made in the header, the decision, the rejected alternatives, the consequences,
-and the database. Any answer here other than "nothing changes" amends it, and the amendment must be
-written down rather than absorbed quietly.
+That was the promise, made in the header, the decision, the rejected alternatives, the consequences,
+and the database. The answer taken amends it, and the amendment is written down rather than absorbed
+quietly: ADR-0055 now carries a dated amendment at its status header and at each of the five prose
+places above, with every original sentence kept and this ADR named as the amendment.
 
 **Evidence.** `docs/adr/0055-…md:36`, `:50`, `:136`, `:142`, `:153`;
-`supabase/migrations/0104_organisation_foundation.sql` table comment on `public.organisation`.
+`supabase/migrations/0104_organisation_foundation.sql:91-92`, the table comment on
+`public.organisation`.
 
-### 3.2 The options
+**Two corrections to that evidence, found while amending, and both worth having on the record.**
+
+*The schema comment needs no change.* `public.organisation`'s comment — *"Never a Click; holds no key
+and no ciphertext"* — was checked and stays true word for word: the readable name lives on the Click
+record, not on the Organisation record, so the Organisation table goes on holding no key and no
+ciphertext. It is called out here so nobody reads its absence from the amendment list as an oversight.
+
+*The retired `click.name` column is not uniformly a stub.* A Click created before migration 0023 and
+never renamed since still holds its **real** name in that column, in the clear. Migration 0024 left it
+there on purpose — it is the only copy the server can hand back to a member's phone to be re-sealed —
+and closed every read that could return it to a non-member. That leftover plaintext is not a route to
+a console name, and §3.5 records why the console must never read it.
+
+### 3.2 The options that were weighed
 
 **Option A — make the name server-readable again.** Store the Click's name in the clear for Clicks an
 Organisation manages.
@@ -193,29 +247,142 @@ as the bottleneck. It also fails for the most common Organisation administrator,
 bursar or office manager who is not a member of the Click at all and therefore holds no key to
 decrypt with.
 
-### 3.3 Recommendation
+### 3.3 The decision, and what was weighed against it
 
-**Option C, with the disclosure treated as load-bearing rather than as copy.**
+**Option A. The name itself, in the clear — not a label standing next to it.**
 
-The reasoning is the house's own precedent.
-[ADR-0046](0046-school-admin-verified-email-exception.md) faced the same shape — an institution needed
-to read something the privacy posture said we do not hold — and the answer was not to relax the
-posture but to write a **named exception**: gated to school Clicks only, refused for family and peer
-outright, with mandatory disclosure, and with the trade-off stated honestly in its own section rather
-than argued away. That worked. This is the same move on a different field, and it should look the
-same: scoped to Organisation-managed Clicks, never reachable for a family or peer Click, optional,
-disclosed at the point of entry, and named in the public "what we store" page.
+This paper originally recommended Option C, the middle path: an Organisation-visible *label* that is
+explicitly not the Click's name. The founder considered it and took the direct route instead. The
+record of that argument stays above in §3.2, and the reasons it lost are worth writing down, because
+they are the reasons a middle path is the wrong shape here rather than merely a slower one.
 
-Option A is rejected because it makes the promise false in general in order to make one screen easy,
-and because the thing it puts in the clear is precisely what §2.1 chose to protect — *which children
-are in which class* is exactly what a Click's name tends to say. Option B is rejected because it does
-not deliver the item. Option D is the answer if the promise turns out to matter more than the
-calendar, and it should be recorded as the escape hatch rather than dismissed: if a school refuses
-the label, D is the thing to build, and nothing in C forecloses it.
+**Why the direct route.** Three things, in the founder's order.
 
-The honest sentence for the founding brief and the copy guide, if C is taken, is roughly:
-*a Click you manage from the web console carries a short label so your staff can find it, and we can
-read that label. The Click's own name, and everything inside it, we still cannot.*
+1. **The mission is the faces, not the filing.** myClick exists to keep other people's children out of
+   photographs. A group's name is the handle on the folder, not the thing in it. Spending the
+   product's hardest engineering — key distribution, ratchets, per-audience seals — on a phrase like
+   "Grade 3 Photos" buys very little protection and costs a console that cannot be used.
+2. **The portal already conceded it.** The moment a Click can be created from a web page by an
+   administrator typing into a text box, the name of that Click has left the encrypted world, because
+   there is no key in the browser to seal it with. Option C did not avoid that; it renamed it. The
+   §3.2 analysis of Option C says so in its own words — an administrator types the real name into the
+   label box, and the operator ends up able to read it either way. Given that, the honest thing is one
+   name that everyone knows is readable, rather than two names, a story about the difference, and the
+   drift between them that a second name always produces.
+3. **Over-caution has a price, and it was being paid.** The sealing of the Click name in migration
+   0023 was a correct instinct applied one field too far. It is being corrected deliberately, in the
+   open, with the consequences written down — which is a different act from letting it erode.
+
+**What was weighed and accepted.** These are the costs of Option A as §3.2 stated them, recorded as
+accepted consequences rather than as warnings:
+
+- A school's group names — "Grade 3 Photos", "Gala Evening", "Under-9 Rugby Tour" — sit in readable
+  form on infrastructure the company controls, and are readable by anyone who can read the database:
+  staff, a subpoena, a breach.
+- Group names are not neutral. A Click named for a support group, a remedial class or a religious
+  cohort says something about the children in it. The name is the one field where that is true, and
+  it is now readable wherever it was supplied in readable form.
+- It is hard to walk back. Once a school's names are in the clear, re-sealing them is a migration
+  nobody schedules.
+
+**Option B** (change nothing) is rejected: it does not deliver the item, and a console listing forty
+hex codes has no reason to exist. **Option D** (an administrator's phone decrypts and feeds the
+browser) is rejected outright rather than parked: it reintroduces the phone as the bottleneck the
+console exists to remove, and it fails for the most common Organisation administrator — a bursar or
+office manager who is not a member of the Click at all and holds no key. **Option C** is rejected for
+the reasons in point 2 above.
+
+The honest sentence for the founding brief, the copy guide and the public "what we store" page is
+roughly: *we can read the name of a group that was named from the web console. We cannot read the
+photographs, the faces, or who is in the group by name — and a group named on a phone keeps its name
+sealed, as it always has.*
+
+### 3.4 What this does not move
+
+Recorded precisely, because a name is the only thing that changed and a reader skimming the headline
+will assume more:
+
+- **Photographs, faces and embeddings are untouched.** Every biometric guarantee in `PROTOCOL.md` §5
+  stands exactly as written. Nothing here lets the server see a child.
+- **Member and person names stay sealed.** Migration 0027's per-audience seals are untouched. The
+  console still cannot print "Nomsa Khumalo" — that is Decision 2, and it is still open.
+- **The group key is untouched.** No key is created, moved, escrowed or given to a browser. The
+  console still holds no group key and still cannot decrypt anything.
+- **Recognition is untouched.** No console action causes a camera to recognise a child, and no child
+  is opted in from a console. ADR-0055 §2.2 and §4 stand as written.
+- **Rotation is untouched.** `PROTOCOL.md` §6.4's obligation to re-seal the sealed name on rotation
+  goes on applying to every Click that still has a sealed name.
+- **Every Click named on a phone keeps its sealed name.** Family Clicks and peer Clicks are not
+  reached by this at all, because nothing in their flow supplies a name in the clear.
+
+### 3.5 This is forward-only, and it cannot be otherwise
+
+**Existing Clicks have no server-visible name and cannot be given one by a migration.** This is not a
+scheduling choice or a phased rollout — it is a fact about the cryptography, and it will not change
+later.
+
+The only copy of an existing Click's name is `click.name_ciphertext`, sealed under that Click's group
+key. The server has never held that key and cannot decrypt the field. There is no server-side
+operation — no migration, no backfill, no batch job, no support action — that can turn an existing
+sealed name into a readable one. The only party who could is a member's own phone, by choosing to send
+the name again in the clear.
+
+So a readable name exists **only** for a Click that was created, or renamed, from a surface that
+supplies one. Everything else has no readable name, and will not acquire one by waiting.
+
+**The consequence an administrator will meet on day one.** A school administrator who opens the
+console for the first time, having already run its Clicks from phones, sees those Clicks **unnamed** —
+short codes, not "Grade 3 Photos". That is the decision working correctly. It is not a bug, not a sync
+delay, and not something a support ticket can fix. The path to a name is to rename the Click from the
+console, which supplies one; the console should say so plainly at the moment the administrator is
+looking at the blank.
+
+**One detail found while verifying this, stated so it is never mistaken for a shortcut.** A Click
+created before migration 0023 and never renamed since still holds its original name in the retired
+`click.name` text column. Migration 0024 deliberately left it there — it is the only copy the server
+can hand a member's phone to re-seal — and closed every read that could return it to a non-member,
+replacing them with a derived short code. That leftover plaintext is **not** a source the console may
+read. Reading it would put names on screen for Clicks whose members never chose to expose them, which
+is precisely the thing this decision does not do. The console reads the readable-name field and
+nothing else.
+
+### 3.6 Does the sealed name stay? — recommendation
+
+The question the founder still has to settle: with a readable name in play, does
+`click.name_ciphertext` remain — so the name is held both ways — or does the readable name replace it?
+
+**Recommendation: the sealed name stays, and the readable name is a new field beside it, empty by
+default and never backfilled. Where a readable name exists, it is the Click's name on every surface;
+where none exists, the sealed name is the Click's name, exactly as today.**
+
+Four reasons, in order of how much they settle:
+
+1. **Replacement is not available for the existing population.** The server cannot read
+   `name_ciphertext`, so removing it does not migrate a name — it deletes one, irrecoverably, for
+   every Click in existence. That single fact rules replacement out for anything already created.
+2. **Replacement would go far wider than the decision.** Every family Click and every peer Click is
+   named on a phone, and a phone seals what it writes. If the readable name replaced the sealed one,
+   every family in the product would hand the server its group name. The decision taken is about
+   Clicks named from a console, not about all Clicks, and the storage should not quietly widen it.
+3. **The existing `click.name` column must not be reused for this.** It already holds real plaintext
+   names for pre-0023 Clicks (§3.5). A new, empty, explicitly-named field means "has a readable name"
+   is a property that can be counted, audited and reported honestly — and its default is nothing.
+4. **Holding a name twice is only dangerous when two writers disagree, and one rule removes that.**
+   The rule is precedence, not synchronisation: **a readable name, where one exists, is the name.**
+   The console has no key and can only ever write the readable half; under this rule it does not need
+   the other half, and the phone follows the same rule rather than a second one. A Click therefore has
+   exactly one live name at all times, and which kind it is, is a visible property of the Click rather
+   than a race between two writers.
+
+Two mechanical consequences fall out of this and belong to whoever builds A46, not to a later sprint:
+
+- `create_click` today **raises** on anything but a sealed name, by design. A console that creates a
+  Click needs an entry point that accepts a readable name and no ciphertext. The existing function's
+  refusal is not an obstacle to route around — it is the guard that keeps every phone-created Click
+  sealed, and it should keep refusing.
+- The phone's Click list must prefer a readable name when there is one. Until it does, a Click renamed
+  from the console shows its old sealed name on a phone — which is the exact drift the precedence rule
+  exists to prevent, so the two land together.
 
 ---
 
@@ -578,10 +745,13 @@ Recorded so nobody relitigates them while building:
   one that is a phone's — are the correct model and should survive into the build.
 - **The last administrator cannot be switched off.** A Click with no administrator can never again be
   synced or managed, because only an administrator's phone can hand over keys.
-- **The console never holds a group key.** Every option in Decision 1 except the rejected Option D
-  leaves this untouched, and Option D moves the decryption to a phone rather than the server.
+- **The console never holds a group key.** Decision 1's accepted answer leaves this untouched: a
+  readable name is stored readable, so nothing needs decrypting in a browser and no key goes near one.
 - **Revocation stays forward-only.** A former administrator's phone keeps the key it was given. The
   mock says this plainly and the copy must keep saying it.
+- **A Click's name being readable does not make anything else readable.** Photographs, faces,
+  embeddings, member names, rosters and premises are exactly where they were. Anyone building from
+  Decision 1 who finds themselves widening a second field has left the decision behind (§3.4).
 
 ---
 
@@ -590,10 +760,22 @@ Recorded so nobody relitigates them while building:
 Under the house rule that a feature ships its own brand and protocol updates, these land **with** A46
 and not after it:
 
-- **If Decision 1 lands on Option C**, the public "what we store" page gains a line, the copy guide
-  gains the disclosure sentence, and the console shows it at the point of typing. ADR-0055 §2.1's
-  "no relationship to any Click" is amended in place, with this ADR named as the amendment — not
-  reinterpreted.
+- **Decision 1 landed on Option A, and its obligations are discharged with this ADR** (2026-08-18),
+  not left for A46 to remember:
+  - [ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md) carries a dated
+    amendment at each of the five places it stated the posture — the status header, §2.1, §2.2, §2.5,
+    §3 and §4 — with the original sentence kept and marked superseded rather than rewritten, and this
+    ADR named as the amendment.
+  - [organisation-portal-slice-1-design.md](../organisation-portal-slice-1-design.md) carries the
+    same amendment at its two statements (its opening principles, and its description of the
+    Organisation record).
+  - `PROTOCOL.md` in the `myclick-protocol` repo is amended at §5.1 (what the server holds), §5.3
+    (what the server can therefore infer) and §5.6 (app-domain names are server-blind), **before** any
+    implementation lands, per the house rule that the spec precedes the code.
+  - The `public.organisation` table comment needs no change, and §3.1 records why.
+  - The public "what we store" surface and the copy guide take the sentence in §3.3. The console says,
+    at the point an administrator meets an unnamed Click, that we can read a name typed there and that
+    existing Clicks stay unnamed until renamed (§3.5).
 - **If Decision 3 lands on Option B**, `PROTOCOL.md` §6.2 and `docs/data-model.md` gain the claim
   record, and ADR-0055's boundary paragraph is restated as *an Organisation may claim a Click, and
   that claim is the whole of the relationship.*
@@ -602,14 +784,75 @@ and not after it:
 - **If Decision 5 lands on Options C and D**, ADR-0025 is amended to record the staff-scoped
   exception, the DPIA scope gains it, and the console copy states the parent limitation rather than
   leaving an administrator to discover it.
-- **The mocked screens are redrawn** before anybody builds them, with labels where names were and
-  addresses where people's names were. Building from the current mocks would produce a console that
-  cannot be filled.
+- **The mocked screens are redrawn** before anybody builds them, with the readable name where the
+  Click name was and addresses where people's names were. Building from the current mocks would
+  produce a console that cannot be filled.
+
+### 10.1 The public claims Decision 1 touches, and where they live
+
+A full sweep of the marketing site, the Help content, the copy guide, the founding brief, the legal
+notes and the app's own on-screen copy was run on 2026-08-18. The result is recorded here so nobody
+has to run it again, and so nothing is quietly left false.
+
+**First finding, and it matters: there is no "what we store" page.** It has been referenced as a
+marketing asset in CLAUDE.md and the founding brief for months and has never been written. Its live
+stand-in is `PROTOCOL.md` §5.1, which is why that section was amended (2026-08-18) rather than a
+marketing page. When the page is eventually written, the sentence in §3.3 is the line it needs.
+
+**Corrected in this repo, 2026-08-18:**
+
+| Where | What it said | What was done |
+| --- | --- | --- |
+| `docs/adr/0055-…md` — status header, §2.1, §2.2, §2.5, §3, §4 | the no-Click-relationship / no-plaintext posture, in five places plus the header | amended in place, originals kept and dated |
+| `docs/organisation-portal-slice-1-design.md` §3 principle 1 | *"the server never learns who is in which class"* | narrowed in place, original kept |
+| `docs/organisation-portal-slice-1-design.md` §4.1 | *"No ciphertext, no group key, no relationship to any Click"* | annotated: still true of the record, no longer a promise about the company |
+| `docs/copy-guide.md` | had no rule about names, and taught *"we never see the face data unencrypted"* as the exemplar | gains §8, the approved sentence, and retires *"our servers hold only ciphertext"* |
+| `PROTOCOL.md` §5.1, §5.3, §5.6 (`myclick-protocol` repo) | *"a Click's name under the Click's group key"*; *"the server reads none of them"* | amended ahead of implementation; §5.6 retitled and the original opening kept |
+
+**Owed, and deliberately not done here.** These are product code and published Help content, which do
+not belong in a documents-only change and do not live on `main`. They ship with A46:
+
+- **`myclick-help` repo — two published sentences are now false.**
+  `atoms/myclick-and-the-law-on-childrens-photos.md` says *"our servers hold only ciphertext"* — an
+  unqualified claim, in the section a school's data-protection officer reads. `atoms/provenance-stamp.md`
+  says the Click ids in a photo's stamp resolve to names on your device *"so the names stay where they
+  always were, with you"* — the mechanism is still true, the promise attached to it is not. Both are
+  already in the built Help pack. A third line in the same atom calls the stamped Click ids *"opaque"*,
+  which is now true of everyone except us. The repo has **no** atom about Click-name visibility, and
+  should gain one.
+- **The app's own copy repeats one formula in five places** — *"the server can't read any of it"* — in
+  the opt-in, recognised-people, pending-queue and roster screens. Each is scoped by context to
+  something that is still sealed, so none is flatly false; the opt-in screen is the sharp one, because
+  it prints the Click's name in the same sentence. The join screen's *"you'll be a member and you'll
+  see the Click's name"* implies a secrecy that no longer holds for a console-named Click.
+- **`ios/MyClick/Crypto/help-contract.yaml`** states the crypto module's purpose as keeping
+  *"private names"* unreadable to the service. Unqualified, and in this codebase's vocabulary that
+  includes the Click name. It projects into published Help evidence, so it is user-facing.
+- **The marketing tagline** *"On-device, end-to-end encrypted"* appears on the splash and on the two
+  invite landing pages. Still fair — the photos and biometrics are — but it is the sentence most
+  likely to be quoted back at us. `web/README.md` additionally claims *"no plaintext name touches any
+  server"*, which is true of the join page and reads as a global promise.
+- **The console currently makes no privacy claim at all**, and now owes two: at the point of typing a
+  name, and at the point an administrator meets an unnamed existing Click (§3.5).
+- **The DPIA scope** gains the readable Click name. `docs/legal/` holds one note today and no full
+  DPIA; the note's own phrasing (*"all names in the response are ciphertext the server cannot read"*)
+  is correct for the read it describes and is the pattern that must not be copied forward.
 
 ---
 
 ## 11. Alternatives considered and rejected
 
+- **An Organisation label that is not the Click's name** (Decision 1, Option C). Rejected 2026-08-18
+  by founder decision, after being the paper's own recommendation. It does not avoid the exposure — an
+  administrator types the real name into the label box — it renames it, and buys a second name for one
+  thing that will drift from the first. The full weighing is kept in [§3.2](#32-the-options-that-were-weighed)
+  and [§3.3](#33-the-decision-and-what-was-weighed-against-it).
+- **Show short codes and let the school keep a crib sheet** (Decision 1, Option B). Rejected: it does
+  not deliver the item. A console listing forty hex codes has no reason to exist.
+- **Have an administrator's paired phone decrypt names and feed the browser** (Decision 1, Option D).
+  Rejected outright rather than parked: it reintroduces the phone as the bottleneck the console exists
+  to remove, and it fails for the bursar or office manager who is not a member of the Click and holds
+  no key.
 - **Give the console a group key.** Rejected. It makes a browser a key-holder, which is the single
   change most likely to turn the privacy story from an architecture into a claim — and it does not
   even work for the common case, because the Organisation administrator is frequently not a member of
@@ -632,9 +875,14 @@ and not after it:
 ## 12. Relates to
 
 - **[ADR-0055](0055-organisation-commercial-entity-outside-the-encryption-boundary.md)** — the
-  Organisation as a commercial entity outside the boundary. **Amended by every non-null answer
-  above**; its "no relationship to any Click" sentence is the thing this ADR exists to reopen
-  deliberately rather than by accident.
+  Organisation as a commercial entity outside the boundary. **Amended 2026-08-18 by Decision 1**, at
+  its status header, §2.1, §2.2, §2.5, §3 and §4; each original sentence is kept and marked
+  superseded, with this ADR named. It will be **further amended by every non-null answer** to
+  Decisions 2 through 6. Its "no relationship to any Click" sentence is the thing this ADR exists to
+  reopen deliberately rather than by accident.
+- **`PROTOCOL.md` §5.1, §5.3 and §5.6** (the separate `myclick-protocol` repo) — what the server
+  holds, what it can infer, and the server-blindness of app-domain names. Amended 2026-08-18 by
+  Decision 1, ahead of any implementation.
 - **[ADR-0025](0025-photographer-role-request-and-approve.md)** — the two-sided photographer grant.
   Decision 5 is entirely about whether, and how far, this bends.
 - **[ADR-0046](0046-school-admin-verified-email-exception.md)** — the precedent for a named,

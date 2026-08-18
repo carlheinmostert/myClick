@@ -51,7 +51,7 @@ Two things genuinely do not exist. There is **no organisation concept anywhere**
 
 Recorded so the spec does not have to re-argue them.
 
-1. **The Organisation is a commercial entity, outside the encryption boundary.** It is not a Click. A Click is group-keyed and server-blind by design; billing is the opposite — the server must read it, invoice against it, and survive the departure of any individual admin. Keeping them separate preserves the invariant that the server never learns who is in which class.
+1. **The Organisation is a commercial entity, outside the encryption boundary.** It is not a Click. A Click is group-keyed and server-blind by design; billing is the opposite — the server must read it, invoice against it, and survive the departure of any individual admin. Keeping them separate preserves the invariant that ~~the server never learns who is in which class~~. **Amended 2026-08-18 by founder decision ([ADR-0063](adr/0063-managing-clicks-from-the-organisation-console.md) Decision 1):** the first three sentences stand; the last clause is narrowed. A Click created or renamed from a surface that supplies a name in readable form — the web console — carries that name readably, and a name like "Grade 3 Photos" does say something about which children are in which class. The server still never learns *who* is in it: member names, person names, faces, embeddings and photographs are all exactly where they were, and a Click named on a phone keeps its sealed name. The change is forward-only — the server cannot decrypt an existing Click's sealed name, so no migration can give an existing Click a readable one.
 2. **A seat is the licence to perform a role, not the grant of the role.** An org photographer seat makes someone licensed to be a photographer. Which Clicks they may actually shoot under is still the per-Click request-and-approve flow of [ADR-0025](adr/0025-photographer-role-request-and-approve.md), inside the app, approved by whoever runs that Click. The portal never grants capture rights directly.
 3. **Schools may sponsor their parents' receive licences.** A school can buy Streaming seats and assign them to parent accounts, using the same seat machinery as staff seats. Parents are invited from the portal.
 4. **Sponsorship is account-scoped, and we accept the consequence.** The receive entitlement is per account, not per Click, so a sponsored parent's whole myClick receives — including their own peer and family Clicks, not only the school's photos. We are not building Click-scoped entitlements to prevent that. It is a much smaller build, and "your school's licence covers your whole myClick" is a better line than the alternative.
@@ -67,6 +67,8 @@ Recorded so the spec does not have to re-argue them.
 ### 4.1 Organisation
 
 A plain commercial record the server can read in full. No ciphertext, no group key, no relationship to any Click.
+
+*Amended 2026-08-18 ([ADR-0063](adr/0063-managing-clicks-from-the-organisation-console.md) Decision 1). The sentence above describes the Organisation **record**, and as a description of that record it stands unchanged — it still holds no ciphertext and no group key, which is what the `public.organisation` table comment says and goes on saying. What it must no longer be read as is a promise about the company: myClick can read the name of a Click that was named from the web console. Whether the Organisation record gains a link to a Click at all is ADR-0063 Decision 3, which is **still open**; if it is answered, this is the table it changes.*
 
 | Field | Purpose |
 |---|---|
