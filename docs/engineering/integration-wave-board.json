@@ -4338,6 +4338,11 @@
               "id": "A-T42",
               "text": "Open Members and find somebody the Organisation pays nothing for - both existing licence marks dark. There is now a THIRD mark beside them and it is filled in. Hover it: the words say they pay for their own through the App Store. There is no Apple logo on it. [A45]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T43",
+              "text": "Find somebody who DOES hold a seat. The third mark is empty on that row. Press it - you are asked to take the seat back; confirm, and the other marks go dark while the third fills in. [A45]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4569,7 +4574,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3245db0a",
+      "tip": "9cdd4c55",
       "deviceBuild": null
     }
   ],
