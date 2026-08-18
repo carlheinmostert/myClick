@@ -4368,6 +4368,11 @@
               "id": "A-T48",
               "text": "Check the Flow top-up history. Every top-up appears ONCE, with its balance filled in - not twice with one of the pair showing an empty balance. [A41]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T49",
+              "text": "Remove a member and read the confirmation wording carefully. It must NOT promise the address is gone everywhere - it is kept in the audit record deliberately, for child-safety traceability, and the words now say so. [A41]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4599,7 +4604,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "de819261",
+      "tip": "2cde849a",
       "deviceBuild": null
     }
   ],
