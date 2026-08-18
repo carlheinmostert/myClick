@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Separate physical-device memory report for the Notification Service Extension still-thumbnail path.",
+  "separateFromWholeMOVGate": true,
+  "movingMediaRule": "The extension never fetches or decrypts a MOV. Video remains generic until a separately reviewed fixed-size encrypted preview exists.",
+  "minimumDevice": {
+    "marketingName": "iPhone 12",
+    "chip": "A14",
+    "productTypes": [
+      "iPhone13,1",
+      "iPhone13,2",
+      "iPhone13,3",
+      "iPhone13,4"
+    ],
+    "minimumOSVersion": "17.0",
+    "osPolicy": "Run the current application minimum OS at measurement time."
+  },
+  "cyclesPerBoundaryClass": {
+    "cold": 100,
+    "warm": 100
+  },
+  "stillEnvelopeByteClasses": [
+    1048576,
+    8388608,
+    16777215,
+    16777216,
+    16777217
+  ],
+  "dimensionClasses": [
+    {
+      "id": "camera-12mp",
+      "width": 4032,
+      "height": 3024
+    },
+    {
+      "id": "protocol-dimension-edge",
+      "width": 16384,
+      "height": 16384
+    }
+  ],
+  "thumbnailMaxEdgePixels": 360,
+  "pipelinesToMeasure": [
+    "current-one-shot-AES-GCM-open-then-UIImage-full-decode-UIGraphics-downscale-JPEG-attachment",
+    "candidate-one-shot-AES-GCM-open-then-ImageIO-source-thumbnail-without-full-raster-materialisation"
+  ],
+  "requiredMeasurements": [
+    "extension phys_footprint baseline, delta, and sampled peak",
+    "os_proc_available_memory before decrypt, after decrypt, after decode, after thumbnail encode, and after cleanup",
+    "download bytes, ciphertext/plaintext coexistence, decoded raster, thumbnail raster, encoded attachment, and file-write phases",
+    "wall time per phase and end-to-end p50, p95, p99",
+    "thermal state and available storage",
+    "serviceExtensionTimeWillExpire count",
+    "generic fallback delivery count",
+    "extension termination or incomplete-journal count",
+    "attachment file protection and deletion after handoff or expiry",
+    "malformed ciphertext, malformed image, and boundary plus-or-minus-one fail-closed behavior"
+  ],
+  "allocationProbe": {
+    "runs": 3,
+    "chunkBytes": 1048576,
+    "process": "Notification Service Extension",
+    "decisionRule": "The selected encrypted-preview bound must keep measured peak below one half of the lowest same-build extension threshold."
+  },
+  "acceptanceRule": "Pin a preview-byte and decoded-pixel bound only if every required class completes 100 cold and 100 warm cycles with zero extension termination, expiry, memory warning, crash, unauthenticated thumbnail, or leftover clear attachment. Otherwise keep rich video generic and still delivery text-only for unsafe classes.",
+  "reportFields": [
+    "raw records",
+    "harness revision",
+    "device model and product type",
+    "OS version and build",
+    "application and extension build identifiers",
+    "all candidate constants",
+    "report SHA-256"
+  ]
+}

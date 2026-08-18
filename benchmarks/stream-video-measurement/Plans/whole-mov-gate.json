@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Calibration inputs for PROTOCOL.md 11.2.1. These are measurement classes, not production limits.",
+  "calibrationOnly": true,
+  "minimumDevice": {
+    "marketingName": "iPhone 12",
+    "chip": "A14",
+    "productTypes": [
+      "iPhone13,1",
+      "iPhone13,2",
+      "iPhone13,3",
+      "iPhone13,4"
+    ],
+    "minimumOSVersion": "17.0",
+    "osPolicy": "Run the current application minimum OS at measurement time."
+  },
+  "cyclesPerBoundaryClass": {
+    "cold": 100,
+    "warm": 100
+  },
+  "boundaryDeltasBytes": [
+    -1,
+    0,
+    1
+  ],
+  "memorySampleIntervalMicroseconds": 1000,
+  "harnessSafetyTimeoutSeconds": 300,
+  "allocationProbe": {
+    "runs": 3,
+    "chunkBytes": 4194304,
+    "heartbeatEveryChunks": 1
+  },
+  "requiredThermalBands": [
+    "nominal",
+    "fair",
+    "serious"
+  ],
+  "profiles": [
+    {
+      "id": "h264-high-720p30-10s-16mib",
+      "codec": "h264",
+      "profileLevel": "H264HighAutoLevel",
+      "width": 1280,
+      "height": 720,
+      "frameRate": 30,
+      "durationTicks": 300,
+      "timescale": 30,
+      "presentedFrameCount": 300,
+      "averageBitRate": 4000000,
+      "targetBoundaryBytes": 16777216,
+      "sidecarCalibrationBytes": 1048576
+    },
+    {
+      "id": "h264-high-1080p30-30s-64mib",
+      "codec": "h264",
+      "profileLevel": "H264HighAutoLevel",
+      "width": 1920,
+      "height": 1080,
+      "frameRate": 30,
+      "durationTicks": 900,
+      "timescale": 30,
+      "presentedFrameCount": 900,
+      "averageBitRate": 8000000,
+      "targetBoundaryBytes": 67108864,
+      "sidecarCalibrationBytes": 8388608
+    },
+    {
+      "id": "hevc-main-2160p30-60s-256mib",
+      "codec": "hevc",
+      "profileLevel": "HEVCMainAutoLevel",
+      "width": 3840,
+      "height": 2160,
+      "frameRate": 30,
+      "durationTicks": 1800,
+      "timescale": 30,
+      "presentedFrameCount": 1800,
+      "averageBitRate": 24000000,
+      "targetBoundaryBytes": 268435456,
+      "sidecarCalibrationBytes": 33554432
+    }
+  ],
+  "stressScenarios": [
+    {
+      "id": "baseline",
+      "pressureBytes": 0,
+      "requiresLowStorage": false,
+      "appliesToMaximumBoundaryOnly": false
+    },
+    {
+      "id": "realistic-app-pressure",
+      "pressureBytes": 134217728,
+      "requiresLowStorage": false,
+      "appliesToMaximumBoundaryOnly": true
+    },
+    {
+      "id": "low-storage",
+      "pressureBytes": 0,
+      "requiresLowStorage": true,
+      "appliesToMaximumBoundaryOnly": true
+    }
+  ]
+}
