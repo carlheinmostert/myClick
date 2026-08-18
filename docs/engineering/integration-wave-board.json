@@ -4318,6 +4318,11 @@
               "id": "A-T38",
               "text": "Hold the minus down until it stops moving. It NEVER greys out - it tells you in a sentence why it will not go lower and what to do about it. Nothing on the row jumps, grows or resizes while that sentence is showing. [A51]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T39",
+              "text": "Read the top-up history and the earlier orders below it. Every amount and the thing beside it are clearly two separate things with a gap between them - never R57.502027-08-02 welded into one token. [A49 A51]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4549,7 +4554,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f670e12f",
+      "tip": "0d835adc",
       "deviceBuild": null
     }
   ],
