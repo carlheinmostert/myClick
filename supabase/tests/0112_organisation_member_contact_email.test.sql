@@ -21,12 +21,16 @@
 --   F. A plain member of the same Organisation gets ZERO ROWS — ADR-0046 §7's
 --      explicitly rejected "return a member's email to any member".
 --   G. remove_organisation_member DELETES the membership row (A29, ADR-0059), so
---      the address goes with it — and the ORGANISATION AUDIT ROW keeps it, captured
---      at write time. That is the whole of what makes the delete acceptable:
---      ADR-0057 §6 rejected erasing the address on removal partly because the
---      console could no longer say who was ejected, and the audit row is where that
---      reading now lives. It is written to organisation_audit_log and NEVER to
---      public.audit_log, which no RPC can erase.
+--      the address goes with it — and the AUDIT ROW keeps it, captured at write
+--      time. That is the whole of what makes the delete acceptable: ADR-0057 §6
+--      rejected erasing the address on removal partly because the console could no
+--      longer say who was ejected, and the audit row is where that reading now
+--      lives. Since A41 (0133) there is ONE audit log and the address lands in
+--      public.audit_log BY DESIGN: exactly one row, carrying the RECORDED address
+--      rather than a live lookup, at audience 'organisation' so the school can read
+--      back who it removed. It is RETAINED, not erasable — nothing has ever deleted
+--      an audit row here, which is why A29's "the other log was erasable" carve-out
+--      could not survive the merge and had to be replaced rather than restated.
 --   H. reinstate_organisation_member is RETIRED and always raises, so there is no
 --      readmission path that could re-read an address off the account.
 --   I. close_account erases the address in EVERY Organisation and the read reports
@@ -79,6 +83,10 @@ declare
     v_count   integer;
     v_raised  boolean;
     v_err     text;
+    -- Case G reads audit_log's own shipped comment back out of the catalogue. Its own
+    -- variable rather than a reuse of v_err, which case H immediately loads with a
+    -- refusal message and would make the two reads read like one.
+    v_comment text;
     -- A date that is deliberately NOT now(). See the anchoring note in case G:
     -- now() is frozen for the whole transaction, so a recorded_at captured before
     -- an operation is byte-identical to the one a re-record would stamp, and
@@ -312,10 +320,14 @@ begin
     --    WHAT REPLACES THE ADMIN'S READING IS THE AUDIT ROW, and that is founder
     --    decision A29: "We definitely need the name. Nobody will accept an audit
     --    trail where things are just going up and down, but not for which person."
-    --    The subject's recorded address is captured at write time onto the
-    --    Organisation's monetary-impact audit, which is what makes it immutable and
-    --    what stops the console resolving a subject by joining to a live table it
-    --    has just emptied.
+    --    The subject's recorded address is captured at write time onto the audit row,
+    --    which is what makes it immutable and what stops the console resolving a
+    --    subject by joining to a live table it has just emptied.
+    --
+    --    A29 PUT THAT ROW IN organisation_audit_log AND A41 (0133) MERGED IT AWAY.
+    --    There is one audit log now, so the address lands in public.audit_log at
+    --    audience 'organisation'. The assertions at the foot of this case are where
+    --    that change is pinned down; read the note there before touching them.
     -- ---------------------------------------------------------------------
     perform pg_temp.become(v_admin);
     select i.invitation_id into v_token
@@ -370,8 +382,9 @@ begin
     -- to the live members table, finds nothing, and renders a bare UUID for the one
     -- act that most needs a name on it.
     select a.detail ->> 'subject_address' into v_email
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.member_removed'
      order by a.created_at desc, a.id desc
      limit 1;
@@ -390,14 +403,109 @@ begin
     assert v_status = 'c-gone-moved@test.local',
         'G: precondition -- the account address was supposed to have moved, got ' || coalesce(v_status, '<null>');
 
-    -- AND NEVER INTO public.audit_log, which no RPC can erase. An address written
-    -- there would outlive every erasure ADR-0057 promises.
+    -- ---------------------------------------------------------------------
+    -- AND IT LANDS IN THE ONE AUDIT LOG, DELIBERATELY, WITH NOTHING CLAIMING OTHERWISE.
+    --
+    -- WHAT THIS BLOCK USED TO ASSERT, AND WHY THAT ASSERTION HAD TO GO. It asserted that
+    -- the address reached organisation_audit_log and NEVER public.audit_log, on A29's
+    -- reasoning that the first log was erasable and the second was not. A41 (founder
+    -- decision, 2026-08-15) found that the distinction was never real -- NOTHING HAS EVER
+    -- DELETED AN AUDIT ROW IN EITHER TABLE -- merged the two and dropped the second
+    -- (0133). The address therefore lands in public.audit_log by design, and the old
+    -- assertion was testing a difference that no longer exists. It is rewritten rather
+    -- than deleted or loosened: the merge removed a distinction, not a guard, and the
+    -- guard is still owed.
+    --
+    -- WHAT REPLACES IT IS THE CARVE-OUT CARL SETTLED (ADR-0057 §8, as amended
+    -- 2026-08-17): erasure clears the TRANSACTIONAL environment, and the AUDIT
+    -- environment is retained for child-safety traceability, never used to populate a
+    -- list and never used to contact anybody. Four things have to be true for that to be
+    -- an honest thing to say, and each is asserted below rather than assumed.
+    --
+    --   ONE COPY, ONE WRITER. Exactly one audit row anywhere carries this address, and it
+    --   is remove_organisation_member's. A29 held the writer set at exactly one because
+    --   the narrower it is, the more defensible the retention. With the two logs merged, a
+    --   surviving dual write is no longer a duplicate in a log nobody read -- it is a
+    --   SECOND RETAINED COPY of a person's address, so the count is worth more now than
+    --   the old table-name assertion ever was.
+    --
+    --   IN THE OPEN, NOT OPERATOR-ONLY. It is at audience 'organisation', so the school it
+    --   is about reads it back through its own RPC. An operator-audience row carrying a
+    --   school's address would be that school's data held where the school cannot see it,
+    --   which is exactly the failure _audit_append refuses to guess its way into.
+    --
+    --   THE TRANSACTIONAL COPY IS GONE. No membership row anywhere still holds it. That is
+    --   the half of the carve-out that erasure actually performs, and it is what makes
+    --   "the audit environment is retained" a scope rather than an excuse. Scoped to the
+    --   membership row on purpose: the invitation this member accepted keeps its own
+    --   addressee_email under its own retention (0130's sweep), and claiming otherwise
+    --   here would be the same kind of over-promise this case exists to stop.
+    --
+    --   AND NOTHING ERASES IT, SO NOTHING MAY CLAIM IT DID. No function in this schema
+    --   deletes an audit row -- the fact A41 discovered rather than a rule it introduced.
+    --   The console copy was corrected in the same wave to name the audit copy instead of
+    --   promising the address is gone everywhere; tests/console/actions.test.mjs pins that
+    --   wording, and case M below still asserts there is no erasure RPC to promise it with.
+    -- ---------------------------------------------------------------------
+    -- SHAPE BEFORE COUNT, and the order is the difference between a useful failure and a
+    -- bare number. A stray copy trips both; asked first, this one names what is actually
+    -- wrong with it -- wrong writer, wrong audience, or wrong Organisation -- while the
+    -- count alone would only say "2".
     assert not exists (
         select 1 from public.audit_log a
-         where a.action = 'organisation.member_removed'
-           and a.target_id = v_org
-           and a.detail::text like '%c-gone%'),
-        'G: the removal wrote an address into public.audit_log, which is not erasable through any RPC';
+         where a.detail::text like '%c-gone@test.local%'
+           and (a.action          <> 'organisation.member_removed'
+             or a.audience        <> 'organisation'
+             or a.organisation_id is distinct from v_org)),
+        'G: an address reached an audit row that is not remove_organisation_member''s '
+        || 'organisation-audience row for this Organisation. That is either a second writer or a '
+        || 'row about a school that the school itself cannot read.';
+
+    -- ...and then exactly one of them. This arm catches the case the shape test cannot: a
+    -- genuine dual write, where both copies are correctly shaped and there are simply two.
+    select count(*) into v_n
+      from public.audit_log a
+     where a.detail::text like '%c-gone@test.local%';
+    assert v_n = 1,
+        'G: the removed member''s address is on ' || v_n || ' audit rows. There is one audit log '
+        || 'and exactly one writer permitted to put an address in it (A29); any other count is a '
+        || 'second retained copy of a person''s address.';
+
+    -- Read back through the RPC, not the table: the RPC is the only door a Seat-Admin has,
+    -- and the audience filter is what decides what comes through it.
+    select count(*) into v_n
+      from public.list_organisation_audit_log(v_org) r
+     where r.detail->>'subject_address' = 'c-gone@test.local';
+    assert v_n = 1,
+        'G: the school cannot read back the address on its own removal row (got ' || v_n
+        || '). Retention is defensible only while the Organisation can see what is held about '
+        || 'the people it removed.';
+
+    assert not exists (
+        select 1 from public.organisation_membership m
+         where m.contact_email = 'c-gone@test.local'),
+        'G: a membership row still holds the removed member''s address. The transactional copy '
+        || 'is the half erasure actually clears, and without it the audit carve-out is an excuse '
+        || 'rather than a scope.';
+
+    assert not exists (
+        select 1 from pg_proc p
+          join pg_namespace n on n.oid = p.pronamespace
+         where n.nspname in ('public', 'private')
+           and p.prosrc ~* 'delete[[:space:]]+from[[:space:]]+(public\.)?audit_log'),
+        'G: something in this schema deletes audit rows. Nothing ever has, and ADR-0057 '
+        || 'section 8''s retention carve-out is written on the fact that nothing does. If this '
+        || 'is A42 landing a retention sweep, go and read that section, then rewrite this '
+        || 'assertion to describe the window -- do not delete it.';
+
+    -- AND THE SCHEMA SAYS SO OUT LOUD. audit_log's own comment is where a reader meets the
+    -- retention, and it is the last place inside the database that a promise of erasure
+    -- could survive the copy corrections made everywhere else.
+    v_comment := obj_description('public.audit_log'::regclass, 'pg_class');
+    assert v_comment like '%RETAINED INDEFINITELY%',
+        'G: audit_log no longer states that it is retained. A removed member''s address sits on '
+        || 'a row in it, held indefinitely until A42 lands a retention column; the table that '
+        || 'holds it has to say so rather than leave a reader to assume an erasure.';
 
     -- H. Reinstatement is retired: there is no readmission path left that could
     --    re-read an address off the account, which is half of what ADR-0057 §6

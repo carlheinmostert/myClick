@@ -7,8 +7,11 @@ Playwright-core automation for the Organisation console, fenced under `tests/por
 1. [What it covers](#1-what-it-covers)
 2. [Auth](#2-auth)
 3. [Safe writes](#3-safe-writes)
+   - [Addresses the rig invents](#addresses-the-rig-invents)
 4. [Local run](#4-local-run)
+   - [Email — what actually happens](#email--what-actually-happens)
 5. [CI](#5-ci)
+   - [Exit codes, and why there are three](#exit-codes-and-why-there-are-three)
 6. [Adding a case](#6-adding-a-case)
 
 ---
@@ -35,7 +38,15 @@ Virtual authenticator is not the default: server RP ID / origin is locked to `my
 - Flagged via `mark_test_organisation` (founder must be `account.is_test_rig`).
 - Reset via `reset_test_organisation` (fail-closed unless `organisation.is_test_rig`).
 
-Do not point `PORTAL_ADMIN_EMAIL` at a real school admin.
+Do not point `PORTAL_ADMIN_EMAIL` at a real Organisation administrator.
+
+### Addresses the rig invents
+
+**Every invented address is a Resend sandbox address** — `delivered+<label>@resend.dev`. Resend's sandbox is designed to be sent to: it reports as delivered and does not touch domain reputation. The `+label` keeps the per-run uniqueness the invite case's wait depends on, and survives the invite RPC's `lower(btrim(...))` normalisation.
+
+This is not cosmetic, and it replaces something that was actively harmful. The rig used to mint invitations to `a19-invitee-<timestamp>@example.test`. Minting an invitation queues the email on the row, the every-minute pg_cron drain claims it, and `send-organisation-invitations` posts it to **real Resend** — so those invitations were mailed for real, from the verified `myclick.camera` domain, to a reserved TLD that can never resolve. Every one was a guaranteed hard bounce, and hard bounces are charged against the reputation of the same domain that will carry real invitations to real parents. Twelve of the last fifteen sends from it were this rig's.
+
+**The rig is no longer what keeps this safe.** `supabase/functions/_shared/email-core.mjs` refuses any recipient in an RFC 6761 / RFC 2606 reserved name (`.test`, `.invalid`, `.example`, `.localhost`, and `example.com/.net/.org`) inside the request builder, before a request is shaped — so a future caller reaching for a throwaway address is refused rather than mailed, whether or not it read this section. The refusal fails loud: the delivery row lands in `failed` with the address and the rule in `email_last_error`, and it does not retry, because a reserved name will not become deliverable. `supabase/functions/_shared/email-core.test.mjs` covers it and runs in `console-tests.yml` on every pull request.
 
 ## 4. Local run
 
@@ -65,7 +76,11 @@ npm test
 
 Migration `0126` + canonical `mark_test_organisation` / `reset_test_organisation` must be applied on the target before live cases pass.
 
-Email: edge `RESEND_ENDPOINT` may point at a fake on staging; production default stays real Resend.
+### Email — what actually happens
+
+This section used to read "edge `RESEND_ENDPOINT` may point at a fake on staging; production default stays real Resend." That was wrong in the way that matters: `RESEND_ENDPOINT` is a Supabase secret an operator sets by hand, **nothing in this repository sets it**, and no deployment has it set. `grep -rIl RESEND_ENDPOINT` matches only `email-core.mjs`, its test, `email.ts`, and prose. Staging therefore resolves the production default and posts to real Resend with the real key.
+
+So: **assume the live rig sends real mail.** The override still works and is still useful for a local fake, but it is not load-bearing and nothing should be written as though it were. What protects the sending domain is the reserved-name refusal in the request builder (see [Safe writes](#3-safe-writes)), which holds regardless of endpoint, caller, or what any future case does.
 
 ## 5. CI
 
@@ -73,14 +88,28 @@ Email: edge `RESEND_ENDPOINT` may point at a fake on staging; production default
 
 - Triggers on every `pull_request` and on `push` to `staging` (and `main`, same pattern as other repo gates).
 - The workflow file must exist **on the `staging` branch** for `push` to `staging` to run it — landing only on an integ branch is not enough.
-- Always runs harness smoke.
+- Always runs harness smoke (`harness/*.test.mjs`).
 - Runs live cases when repository secrets `PORTAL_SUPABASE_URL`, `PORTAL_SUPABASE_SERVICE_ROLE_KEY`, and `PORTAL_ADMIN_EMAIL` are set (Carl allowed GHA to hold a staging secret).
 
 No production deploy from this workflow. Add new cases under `tests/portal/cases/` and register them in `run.mjs` — do not invent a second harness.
+
+### Exit codes, and why there are three
+
+| Exit | Meaning | CI |
+| --- | --- | --- |
+| `0` | Every live case ran and passed | green |
+| `1` | At least one live case failed | red |
+| `2` | Nothing failed, but at least one live case **never ran** | green, plus a warning annotation and the reasons in the job summary |
+
+A skip is not a failure — a case skips on a shared-staging condition it cannot fix and must not paper over, which is the operator's to clear. But a skip is also **not a pass**, and it used to report as one: `run.mjs` recorded a skipped case as `ok: true`, exited `0`, and closed with "N case(s) finished", so a licence case that never ran made the whole run look green. Exit `2` and the mandatory tally line are what make those two runs tell themselves apart.
+
+The verdict lives in `harness/outcome.mjs` and is covered by `harness/outcome.test.mjs`. That placement is deliberate: **the live path never runs in CI.** The three `PORTAL_*` secrets are absent, so `run.mjs` exits before `runLive` and the case files are never even imported — anything whose correctness sits inside `run.mjs` is unverifiable by construction. The smoke step is the only portal step that always runs, so the decision it must protect is a pure module the smoke can import.
 
 ## 6. Adding a case
 
 1. Add `cases/<name>.mjs` exporting `{ name, run }`.
 2. Register it in `run.mjs` `CASES`.
 3. Reset at the start of `run` via `ensureOrg` (already resets).
-4. Assert screen and at least one RPC/DB fact. Fail loud; no silent skip. A case may skip ONLY on a staging condition it cannot fix and must not paper over, by throwing a message carrying a `SKIP_<REASON>` marker that says what an operator has to do — `run.mjs` matches any of them. There are two today: `SKIP_NO_SEATS` and `SKIP_HELD_ELSEWHERE`.
+4. Assert screen and at least one RPC/DB fact. Fail loud; no silent skip. A case may skip ONLY on a staging condition it cannot fix and must not paper over, by throwing a message carrying a `SKIP_<REASON>` marker that says what an operator has to do — `skipMarkerIn` in `harness/outcome.mjs` matches any of them, so a new condition needs no change there. There are two today: `SKIP_NO_SEATS` and `SKIP_HELD_ELSEWHERE`.
+5. Write the skip message as **an instruction to an operator**, not a description of a state. It is reproduced verbatim in the run summary and in the CI job summary, and it is the only thing telling a reader how to turn exit `2` back into exit `0`.
+6. Invent addresses as `delivered+<label>@resend.dev`, never in a reserved name — see [Addresses the rig invents](#addresses-the-rig-invents).

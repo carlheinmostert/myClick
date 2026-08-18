@@ -67,12 +67,10 @@ begin
     if v_revoked then
         perform public._audit_append(
             null, 'organisation.invitation_revoked', 'organisation', v_org,
-            jsonb_build_object('role', v_role, 'used_count', v_used)
-        );
-        perform public._organisation_audit_append(
-            v_org,
-            'organisation.invitation_revoked',
-            jsonb_build_object('role', v_role, 'used_count', v_used)
+            jsonb_build_object('role', v_role, 'used_count', v_used),
+            -- A41: one log, one row. Same detail as the pair this replaces, and still
+            -- never the token.
+            p_audience => 'organisation', p_organisation_id => v_org
         );
     end if;
 end;

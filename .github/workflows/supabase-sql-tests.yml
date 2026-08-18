@@ -726,11 +726,25 @@ jobs:
 
       - name: Upload test logs
         if: ${{ always() && steps.detect.outputs.sql_changed == 'true' }}
+        # AN UPLOAD FAILURE IS NOT A VERDICT. This job's verdict is the "Run
+        # supabase/tests" step above, which exits non-zero on any failed test. These logs
+        # are a convenience for reading that failure. Uploads fail for reasons unrelated
+        # to the code -- most often the account artifact storage quota -- and a run that
+        # reported "62 passed, 0 failed" and then went red because a 2 MB log upload died
+        # is lying about the tests. Worse, it teaches readers to dismiss a red check as
+        # "just the artifact thing", which is how a genuine failure gets waved through.
+        # The step still shows as failed, so the loss stays visible.
+        # This is deliberate. Do not tidy it away.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: sql-test-logs
           path: /tmp/sql-test-logs
           if-no-files-found: ignore
+          # ~2 MB per run of per-test .log files. Read during the PR cycle, and sometimes
+          # compared across a few runs when a SQL test looks flaky, so it outlives the
+          # xcresult bundles -- but a fortnight covers any PR still under review.
+          retention-days: 14
 
       - name: No backend SQL changes — gate not applicable
         if: steps.detect.outputs.sql_changed == 'false'

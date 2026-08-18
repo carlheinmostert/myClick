@@ -145,14 +145,17 @@ begin
         -- A24: unallocate (or drop extra seats while keeping the wanted product).
         -- A pure re-select of the current product writes nothing and audits nothing.
         if v_changed then
-            perform public._organisation_audit_append(
-                p_organisation_id,
-                'organisation.licence_set',
+            -- A41: this writer was the odd one out — it wrote ONLY to the Organisation log
+            -- and never to audit_log, so organisation.licence_set was the one action an
+            -- operator could not see at all. One log fixes that in both directions.
+            perform public._audit_append(
+                null, 'organisation.licence_set', 'organisation', p_organisation_id,
                 jsonb_build_object(
                     'account_id', p_account_id,
                     'from', v_from,
                     'to', case when v_holds then p_product else null end
-                )
+                ),
+                p_audience => 'organisation', p_organisation_id => p_organisation_id
             );
         end if;
         return;
@@ -179,16 +182,16 @@ begin
     end if;
 
     -- A24: allocate / reallocate. Fail-loud with the write — if this raises, the
-    -- seat change rolls back with it.
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.licence_set',
+    -- seat change rolls back with it. A41: one log; see the release arm above.
+    perform public._audit_append(
+        null, 'organisation.licence_set', 'organisation', p_organisation_id,
         jsonb_build_object(
             'account_id', p_account_id,
             'from', v_from,
             'to', p_product,
             'licence_id', v_spare
-        )
+        ),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 end;
 $$;

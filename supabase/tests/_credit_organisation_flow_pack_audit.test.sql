@@ -26,15 +26,27 @@
 -- case would fail and the reason for the new append would need restating. A test
 -- that instead deleted the fix and re-ran it would prove nothing durable.
 --
+-- AMENDED BY A41 (2026-08-15). There is ONE audit log now: 0133 merged
+-- organisation_audit_log into public.audit_log and dropped it, so every read below
+-- moved to audit_log with an `audience = 'organisation'` predicate — the same
+-- predicate list_organisation_flow_topups and list_organisation_audit_log apply,
+-- so these assertions still describe what the console actually receives.
+--
+-- Case A's count is worth more after the merge than before it. This function used
+-- to write the SAME action string to both tables; with one table, a surviving
+-- second write is not a duplicate in a log nobody reads, it is every Flow top-up
+-- listed twice on the school's Licences page. `= 1` is that guard.
+--
 -- Contract under test:
---   A. An operator credit (service role, no auth.uid()) writes ONE
---      organisation_audit_log row: action organisation.flow_pack_credited,
+--   A. An operator credit (service role, no auth.uid()) writes EXACTLY ONE audit
+--      row at audience organisation: action organisation.flow_pack_credited,
 --      detail carrying gb / expires_at / balance_gb, invoice_number NULL.
 --   B. A Seat-Admin reads that row through list_organisation_audit_log; a
 --      stranger reads nothing.
---   C. The general audit_log row is still written, still with click_id NULL, and
---      is still unreachable through fetch_audit_log for a Click that same admin
---      administers. Both logs, one action string.
+--   C. That row carries click_id NULL and an organisation_id, and is unreachable
+--      through fetch_audit_log for a Click the same admin administers — which
+--      since A41 is fetch_audit_log's stated gate rather than an accident of a
+--      null comparison.
 --   D. NULL ACTOR. The operator row carries actor_id = NULL, and a NULL actor
 --      does not filter the row out of the admin's read.
 --   E. A credit made by a signed-in principal stamps that principal as actor, so
@@ -48,7 +60,11 @@
 --   H. The ACL is unchanged by this edit. credit_organisation_flow_pack stays
 --      granted to nobody, and the two audit helpers stay internal. Restated here
 --      because this file edits a granted-to-nobody function and 0018 is this
---      repo's scar for an ACL that quietly widened and stayed wide.
+--      repo's scar for an ACL that quietly widened and stayed wide. A41 moved
+--      _audit_append's signature underneath this case -- three arguments added, the
+--      old five retired -- so it now asks about the eight-argument one AND asserts
+--      that the five-argument one has stayed dropped, which is the thing 0133
+--      section 7 says must never come back.
 
 begin;
 
@@ -100,16 +116,22 @@ begin
 
     perform public.credit_organisation_flow_pack(v_org, 100, v_expiry);
 
+    -- A41: one audit log, and EXACTLY ONE ROW is the assertion that matters most here.
+    -- This used to write the same action string to two tables. Merged into one table, a
+    -- surviving second write would show up as 2 -- and list_organisation_flow_topups would
+    -- report every purchase twice. This count is that guard.
     select count(*) into v_n
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.flow_pack_credited';
     assert v_n = 1,
         'A: expected exactly one organisation.flow_pack_credited row, got ' || v_n;
 
     select a.* into v_row
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.flow_pack_credited';
 
     assert (v_row.detail->>'gb')::numeric = 100,
@@ -154,12 +176,18 @@ begin
     assert v_n = 0, 'B: a stranger saw Organisation audit rows, got ' || v_n;
 
     -- =====================================================================
-    -- C. THE GENERAL LOG IS STILL WRITTEN, AND IS STILL UNREACHABLE.
+    -- C. THE ROW IS UNREACHABLE FROM THE CLICK SIDE, AND SINCE A41 THAT IS A RULE
+    --    RATHER THAN AN ACCIDENT.
     --
-    --    Shape, not a replay: click_id is NULL on the general row, and
-    --    fetch_audit_log is an equality filter on click_id, so no argument can
-    --    match it. Proved against a Click this caller really does administer,
-    --    so an empty answer is the filter and not the gate.
+    --    This block used to prove that the "general" audit_log row was unreachable
+    --    because click_id was NULL and fetch_audit_log filters on equality -- true,
+    --    but only ever true by luck. There is one log now (0133), so the same row is
+    --    the Organisation's row, and fetch_audit_log states its gate: audience =
+    --    'click' AND organisation_id IS NULL. The assertions below are unchanged and
+    --    still pass, which is the point -- the merge did not open a door.
+    --
+    --    Proved against a Click this caller really does administer, so an empty
+    --    answer is the filter and not the gate.
     -- =====================================================================
     perform pg_temp.become(v_admin);
 
@@ -169,14 +197,28 @@ begin
        and a.target_id = v_org
        and a.click_id is null;
     assert v_n = 1,
-        'C: the general audit_log row should still be written with a null click_id, got ' || v_n;
+        'C: the audit_log row should be written with a null click_id, got ' || v_n;
 
     assert not exists (
         select 1 from public.audit_log a
          where a.action = 'organisation.flow_pack_credited'
            and a.target_id = v_org
            and a.click_id is not null),
-        'C: a pack credit wrote a general row against some Click; it belongs to no Click';
+        'C: a pack credit wrote a row against some Click; it belongs to no Click';
+
+    -- A41: and the gate is now STATED. A Click admin must not reach an Organisation row
+    -- even if one were ever written carrying both ids, so fetch_audit_log requires
+    -- organisation_id IS NULL as well as the audience. Assert the credit's row really
+    -- does carry the organisation_id that predicate turns on -- otherwise the zero at the
+    -- end of this section would be passing for the old accidental reason.
+    select count(*) into v_n
+      from public.audit_log a
+     where a.action = 'organisation.flow_pack_credited'
+       and a.organisation_id = v_org
+       and a.audience = 'organisation';
+    assert v_n = 1,
+        'C: the credit row does not carry its organisation_id, so fetch_audit_log''s explicit '
+        || 'organisation_id IS NULL gate is not the thing excluding it, got ' || v_n;
 
     -- A CONTROL ROW ON THE CLICK, planted through audit_log's single writer (the
     -- same helper the credit uses), so the zero below is demonstrably the
@@ -203,8 +245,9 @@ begin
     perform public.credit_organisation_flow_pack(v_org, 20, v_expiry);
 
     select count(*) into v_n
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.flow_pack_credited';
     assert v_n = 2, 'E: the second credit did not append its own row, got ' || v_n;
 
@@ -215,8 +258,9 @@ begin
     -- credit is its own transaction and the ordering is real; inside a test it is
     -- a coin toss, so the second credit is identified by the 20 GB it bought.
     select a.actor_id, a.detail into v_actor, v_detail
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.flow_pack_credited'
        and (a.detail->>'gb')::numeric = 20;
     assert v_actor = v_admin,
@@ -256,15 +300,43 @@ begin
     assert not has_function_privilege('anon',
         'public.credit_organisation_flow_pack(uuid, numeric, timestamptz)', 'EXECUTE'),
         'H: anon can execute credit_organisation_flow_pack';
+    -- Still asserted although A41 retired this one to a raising stub: the stub is kept
+    -- deliberately (see its canonical file) and a retired function that clients could call
+    -- would be a widened ACL on a name nobody is watching. That it RAISES is 0133's test.
     assert not has_function_privilege('authenticated',
         'public._organisation_audit_append(uuid, text, jsonb, text)', 'EXECUTE'),
         'H: authenticated can execute _organisation_audit_append';
     assert not has_function_privilege('anon',
         'public._organisation_audit_append(uuid, text, jsonb, text)', 'EXECUTE'),
         'H: anon can execute _organisation_audit_append';
+
+    -- A41 GAVE _audit_append THREE MORE ARGUMENTS (audience, organisation_id,
+    -- invoice_number) AND RETIRED THE OLD FIVE. The ACL question below is the same one
+    -- this case has always asked; only the signature it has to be asked about moved.
+    -- Spelled with the old five, has_function_privilege does not return false -- it
+    -- RAISES, on a function name it cannot resolve, which is how this line turned red.
     assert not has_function_privilege('authenticated',
-        'public._audit_append(uuid, text, text, uuid, jsonb)', 'EXECUTE'),
+        'public._audit_append(uuid, text, text, uuid, jsonb, public.audit_audience, uuid, text)',
+        'EXECUTE'),
         'H: authenticated can execute _audit_append';
+
+    -- AND THE FIVE-ARGUMENT SIGNATURE MUST STAY GONE. This is a correctness guard, not
+    -- tidiness, and migration 0133 section 7 is where the reasoning lives: `create or
+    -- replace` cannot change an argument list, it creates a SECOND function. So if that
+    -- drop is ever lost -- a replay from an older chain, a well-meaning restore of 0011's
+    -- definition -- the old body is back ALONGSIDE the current one and every five-argument
+    -- call site breaks. 0133 predicts it breaks by the old function winning overload
+    -- resolution (an exact arity match beats one reached through defaults) and inserting no
+    -- audience into a NOT NULL column with no default. Resurrected on a rig, it breaks
+    -- EARLIER than that: case C's control-row call above passes untyped literals, both
+    -- candidates match, and Postgres refuses it as `_audit_append(...) is not unique`
+    -- before any row is written. Either way the suite is right to stop, and this assertion
+    -- is what says WHY rather than leaving a reader to work it out from an overload error.
+    assert to_regprocedure('public._audit_append(uuid, text, text, uuid, jsonb)') is null,
+        'H: the retired five-argument _audit_append is back. Every five-argument call site '
+        || 'now either resolves to it and inserts without an audience, which audit_log '
+        || 'refuses, or stops resolving at all. See migration 0133 section 7.';
+
     -- The reader stays granted, or the fix reaches nobody.
     assert has_function_privilege('authenticated',
         'public.list_organisation_audit_log(uuid)', 'EXECUTE'),

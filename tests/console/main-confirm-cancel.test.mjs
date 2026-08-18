@@ -582,3 +582,94 @@ test("A BARRED OPTION EXPLAINS ITSELF ON PRESS, which is why it stays focusable"
   assert.equal(slot.textContent, reason);
   assert.deepEqual(slot.classes, ["show"]);
 });
+
+// ---------------------------------------------------------------------------
+// A45 - THE LADDER'S FLOOR, THROUGH THE REAL main.js.
+//
+// The bottom rung is a button now, and it is the one rung whose press can be a no-op:
+// a row already at rung 0 has nowhere below to go. What makes that dangerous is not
+// the write -- set_organisation_member_licence(null) over a row holding null changes
+// nothing and the server is safe -- it is the DIALOG in front of it. setMemberLicence
+// classes `to === null` as losing something, so a wired press at rung 0 would ask
+// "Take parent@greenfield.test's seat back?" about somebody who holds no seat, and
+// confirming it would fire an RPC that does nothing. A false question is worse than a
+// refusal, because the administrator answers it.
+//
+// So the renderer withholds the act on a lit floor and main.js returns on a toggle
+// that carries none. These two cases are the two halves of that: the lit press must
+// reach NOTHING AT ALL -- not the server, not the dialog, not even the handler's own
+// disable -- and the dark press must be an ordinary release.
+// ---------------------------------------------------------------------------
+
+// The floor as the renderer actually paints it. LIT: no act, no account, no blocked
+// sentence -- deliberately nothing for main.js to act on. DARK: the row's ordinary
+// member wiring, because from a held rung this is a real release.
+function floorToggle(accountId, { lit }) {
+  const dataset = lit
+    ? { licence: `licence-${accountId}`, product: "own" }
+    : { act: "licence", account: accountId, licence: `licence-${accountId}`, product: "own" };
+  const control = trackDisabled({ dataset });
+  control.closest = (selector) => (selector.includes("data-licence") ? control : null);
+  return control;
+}
+
+test("PRESSING A LIT FLOOR DOES NOTHING AT ALL - no write, and no dialog about a seat", async () => {
+  // acc-1 is MEMBER, who holds nothing, so this row's floor is the lit one.
+  page.confirmAnswer = "confirm";
+  const control = floorToggle("acc-1", { lit: true });
+  const before = issued.length;
+  const dialogBefore = page.get("confirm-dialog").innerHTML;
+  await press(control);
+  await flush();
+
+  assert.deepEqual(issued.slice(before), [], "a press at the bottom rung reached the server");
+  assert.equal(
+    page.get("confirm-dialog").innerHTML,
+    dialogBefore,
+    "the lit floor opened a confirmation - almost certainly \"Take their seat back?\" over " +
+      "somebody who holds no seat",
+  );
+  // runLicenceChange disables its control on the way in and re-enables it in a
+  // finally, so a control whose `disabled` was never written is proof the handler
+  // returned before it ran at all.
+  assert.equal(control.writes, 0, "runLicenceChange ran on a toggle wired to nothing");
+});
+
+test("AND PRESSING A DARK FLOOR IS THE RELEASE, from the rung above", async () => {
+  // acc-photo holds a photographer seat, so its floor is dark and wired. The press
+  // targets null -- licenceLadderTarget's `rung < 1` guard, reached because "own" is
+  // not on the LADDER at all -- which is the release, and free.
+  page.confirmAnswer = "confirm";
+  const control = floorToggle("acc-photo", { lit: false });
+  const before = args.length;
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the floor toggle");
+  const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
+  assert.equal(write?.name, "set_organisation_member_licence");
+  assert.deepEqual(write.rpcArgs, {
+    p_organisation_id: "org-1",
+    p_account_id: "acc-photo",
+    p_product: null,
+  });
+});
+
+test("the dark floor stops to ask first, because a release ends something they have", async () => {
+  // Same gate every reduction goes through: refusing it must reach the server with
+  // nothing. The floor is free of SEATS, not free of consequence.
+  page.confirmAnswer = "";
+  const control = floorToggle("acc-photo", { lit: false });
+  const before = issued.length;
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the floor toggle");
+  assert.deepEqual(issued.slice(before), [], "a refused release still reached the server");
+  // The apostrophe is escaped by the time it reaches the dialog, exactly as it is in
+  // the browser -- so the assertion reads what a person would see rendered.
+  assert.match(
+    page.get("confirm-dialog").innerHTML,
+    /Take teacher@greenfield\.test&#39;s seat back\?/,
+  );
+});

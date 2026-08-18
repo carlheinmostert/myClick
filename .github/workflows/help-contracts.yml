@@ -72,7 +72,22 @@ jobs:
         run: python scripts/help_contracts.py activation-check
 
       - name: Upload safe projection
+        # AN UPLOAD FAILURE IS NOT A VERDICT. Every gate in this job -- validate,
+        # check-deterministic, the ownership/linked-PR enforcement, and the activation
+        # check -- has already run and passed by the time we get here. This artifact only
+        # lets a human eyeball the projection. Uploads fail for reasons that say nothing
+        # about the contract, most often the account artifact storage quota, and turning
+        # five passing gates red over that teaches readers to dismiss a red check as
+        # "just the artifact thing", which is how a genuine failure gets waved through.
+        # The step still shows as failed, so the loss stays visible.
+        # This is deliberate. Do not tidy it away.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: app-help-contracts
           path: help-contracts/generated/app-contracts.json
+          # A single small JSON (~5 MB across every run currently retained). It is
+          # cross-referenced against the linked Help PR in myclick-help, a human
+          # round-trip across repos that can take weeks, so it gets the longest window of
+          # the three. At this size the cost is noise.
+          retention-days: 30

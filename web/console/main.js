@@ -653,12 +653,17 @@ el("admin-region").addEventListener("click", async (event) => {
     goOverview();
     return;
   }
-  // The steppers, the pack buttons and the basket reset change what is being ASKED
-  // for. They write nothing, so they must not go through runAction, which disables
-  // the control while it awaits an RPC. They do reach the server for a quote --
-  // adjustBasket paints first and asks second, so the seat figure moves under the
-  // finger and only the money waits.
-  if (act === "step" || act === "pack" || act === "clear-basket") {
+  // The steppers and the basket reset change what is being ASKED for. They write
+  // nothing, so they must not go through runAction, which disables the control while
+  // it awaits an RPC. They do reach the server for a quote -- adjustBasket paints
+  // first and asks second, so the stepped figure moves under the finger and only the
+  // money waits.
+  //
+  // "pack" IS GONE, and there is no third case hiding behind it. Flow used to be
+  // bought from a row of round-size buttons with their own act; it is a stepped line
+  // item on the invoice now, so it arrives here as an ordinary "step" on the topupGb
+  // field (the invoice fold, 2026-08-18; ADR-0042 section 2.6 amendment).
+  if (act === "step" || act === "clear-basket") {
     await adjustBasket(act, button);
     return;
   }
@@ -748,8 +753,9 @@ async function copyInviteLink(button) {
 // selector takes both and runLicenceChange branches once, rather than two near-copies
 // of the same disable / confirm / re-read dance.
 
-// Either toggle of a licence pair: wired, blocked, or barred for want of a spare seat.
-// data-licence is on all three, which is why one selector now does what three did.
+// Any toggle of a licence group: wired, blocked, barred for want of a spare seat, or
+// (A45) the lit floor, which is wired to nothing on purpose. data-licence is on all of
+// them, which is why one selector does what three did.
 function licenceToggle(target) {
   return target?.closest?.(`button[data-licence]`) ?? null;
 }
@@ -781,6 +787,18 @@ async function commitLicence(toggle, event) {
     sayTransient(toggle.dataset.licence, toggle.dataset.unavailable);
     return;
   }
+  // A45 -- NO ACT MEANS NO WRITE, AND UNTIL NOW THAT WAS ONLY TRUE BY LUCK.
+  //
+  // The lit floor toggle carries no wiring at all: at rung 0 there is nowhere below to
+  // go, so the press must reach nothing. Withholding the act was already this file's
+  // idiom for that -- but the blocked pair, the only case that had ever used it, was
+  // caught by the data-blocked branch above rather than by the missing act, and the
+  // ternary in runLicenceChange treats "not the invitation act" as the MEMBER act. So
+  // a wiring-less toggle falling through here would have gone to setMemberLicence with
+  // no account and to = null, where `losesSomething` is true: a "Take nobody's seat
+  // back?" dialog in front of a write that could not have worked. The guard makes the
+  // idiom mean what it has always been read as meaning.
+  if (!toggle.dataset.act) return;
   await runLicenceChange(toggle);
 }
 
@@ -915,15 +933,17 @@ el("invite-button").addEventListener("click", async (event) => {
 // names both halves of what is out of the pool -- seats handed out AND seats held for
 // somebody invited -- because sending an administrator to the Members page to find an
 // assignee who does not exist is worse than saying nothing.
+//
+// THREE FIELDS STEP THROUGH HERE NOW, not two. Flow's top-up is a line item with a
+// quantity rather than a row of pack buttons, so topupGb takes the same path as the
+// two seat counts and gets the same live floor -- its sentence being that a pack only
+// goes up. pendingTargets clamps it at zero on the way out, exactly as it clamps the
+// seat counts at assigned + held.
 async function adjustBasket(act, button) {
   const standing = current.billing ?? current.dashboard;
   if (!standing) return;
   if (act === "clear-basket") {
     current.pending = seedPending(standing);
-  } else if (act === "pack") {
-    const gbValue = Number(button.dataset.gb);
-    if (!Number.isFinite(gbValue)) return;
-    current.pending = { ...pendingTargets(current.pending, standing), topupGb: Math.max(0, gbValue) };
   } else {
     const field = button.dataset.field;
     const delta = Number(button.dataset.delta);

@@ -130,11 +130,27 @@
           </div>
         </div>
 
-        <!-- Audit log room (A24). No essay — the table is the room. -->
+        <!--
+          Audit log room (A24). The table is the room — the one line under the heading is
+          not an essay, it is A41 paying a debt.
+
+          Nothing on this surface has ever said how long these rows live, and after A41
+          merged the two audit logs the honest answer is "indefinitely, and one action
+          names a person by their address". A room that displays a removed member's
+          contact address with no word about retention lets an administrator assume a
+          deletion that does not happen, which is the thing ADR-0057 §8 tells this console
+          never to do. A period is owed (A42); until it exists the line says what is true
+          rather than a number nobody has decided.
+        -->
         <div id="audit-room" hidden>
           <div class="room-head">
             <h2>Audit log</h2>
           </div>
+          <p class="room-note">
+            Kept for as long as the Organisation exists, so joins, removals and seat
+            changes can always be traced. A removal names the person by the address you
+            had on record. We never use anything here to contact anybody.
+          </p>
           <div id="audit-notice"></div>
           <div id="audit-region">
             <table>

@@ -14,10 +14,24 @@
 export const NOTICE_FROM_MAILBOX = "support@myclick.camera";
 export const NOTICE_FROM_ADDRESS = `myClick <${NOTICE_FROM_MAILBOX}>`;
 
-// Production default. Staging / portal E2E may override via RESEND_ENDPOINT so
-// a test run can point at a local fake and never mail real parents. The override
-// is read at request-build time (see resolveResendEndpoint); this constant stays
-// the documented default and the value every unit test that does not opt in sees.
+// Production default, AND -- read this before trusting the override -- the value every
+// deployment currently resolves, staging included.
+//
+// RESEND_ENDPOINT is a Supabase secret an operator would have to set by hand on a
+// project. NOTHING IN THIS REPOSITORY SETS IT: not supabase/config.toml, not a
+// workflow, not a deploy script. `grep -rIl RESEND_ENDPOINT` matches only this file,
+// its test, email.ts, and two prose docs that describe the override as though someone
+// had. So the honest reading of "staging may point at a fake" is "staging COULD, and
+// does not" -- staging resolves this constant and posts to real Resend, with the real
+// key, from the verified myclick.camera domain.
+//
+// That is how twelve of fifteen sends from the sending domain came to be hard bounces
+// addressed to the portal E2E rig's throwaway invitees, and it is why the refusal below
+// lives in the request BUILDER rather than in the rig: an endpoint override nobody sets
+// protects nothing.
+//
+// The override still works and is still worth having for a local fake. It is simply not
+// load-bearing, and this comment no longer implies that it is.
 export const DEFAULT_RESEND_ENDPOINT = "https://api.resend.com/emails";
 export const RESEND_ENDPOINT = DEFAULT_RESEND_ENDPOINT;
 
@@ -26,6 +40,105 @@ export function resolveResendEndpoint(getEnv) {
   const raw = typeof getEnv === "function" ? getEnv("RESEND_ENDPOINT") : undefined;
   if (typeof raw === "string" && raw.trim().length > 0) return raw.trim();
   return DEFAULT_RESEND_ENDPOINT;
+}
+
+// ---------------------------------------------------------------------------
+// THE RESERVED-NAME REFUSAL.
+//
+// WHAT IT PROTECTS. Every message this file builds is signed by the verified
+// myclick.camera sending domain -- the same domain that will carry real invitations to
+// real parents. A hard bounce is charged against that domain's reputation at the
+// receiving providers, and reputation is the one asset here that cannot be rebuilt on
+// demand: lose it and Gmail and iCloud begin filing a school's invitations as spam,
+// which looks from the outside exactly like the product not working.
+//
+// WHY THESE NAMES AND NO OTHERS. RFC 6761 and RFC 2606 set aside .test, .invalid,
+// .example and .localhost so they can never be delegated, and park example.com/.net/.org
+// so they can never be registered. Mail addressed into them has exactly one possible
+// outcome. There is no false positive to trade against: an address here is not
+// "probably undeliverable", it is undeliverable by standards-track guarantee, which is
+// what makes a blanket refusal safe where a heuristic would not be.
+//
+// WHY IT LIVES IN THE BUILDER AND NOT IN THE TEST RIG. The rig that caused this was
+// only the first caller to reach for a throwaway address; the next one has not been
+// written yet. A refusal inside the one function every send must pass through holds for
+// callers nobody has thought of, which neither a tidier fixture nor an endpoint
+// override does.
+//
+// IT FAILS LOUD, NOT QUIET. It throws rather than dropping the message, and email.ts
+// turns the throw into a TERMINAL send result so the delivery row lands in 'failed'
+// carrying this sentence in email_last_error -- readable from
+// get_organisation_invitation_email_states and from the Members table. Nothing is
+// swallowed, and nothing retries: a reserved name is not a bad minute, it is a bad
+// address, which is the same reading classifyEmailFailure already gives every other 4xx.
+// ---------------------------------------------------------------------------
+
+// Reserved TOP-level labels (RFC 6761 section 6, RFC 2606 section 2). Never delegable.
+export const RESERVED_RECIPIENT_TLDS = Object.freeze([
+  "test",
+  "invalid",
+  "example",
+  "localhost",
+]);
+
+// Reserved SECOND-level names (RFC 2606 section 3). IANA parks these for documentation:
+// they resolve, but they accept no mail, so a send is still a bounce. Sub-domains count
+// too -- they sit under a delegation nobody can receive on.
+export const RESERVED_RECIPIENT_DOMAINS = Object.freeze([
+  "example.com",
+  "example.net",
+  "example.org",
+]);
+
+// Its own class so email.ts can tell THIS refusal apart from the other things a build
+// can throw (a missing organisation name, an unparseable occurred_at). Those are
+// defects to surface as defects; this one is a known-terminal address, and the two
+// deserve different endings.
+export class UnsendableRecipientError extends Error {
+  constructor(recipient, reservedLabel) {
+    super(
+      `email: refusing to send to ${recipient} - ${reservedLabel} is a reserved name ` +
+        `(RFC 2606 / RFC 6761) that can never receive mail, so the send could only ` +
+        `hard-bounce against the ${NOTICE_FROM_MAILBOX.split("@")[1]} sending domain`,
+    );
+    this.name = "UnsendableRecipientError";
+    this.recipient = recipient;
+    this.reservedLabel = reservedLabel;
+  }
+}
+
+/**
+ * -> the reserved label an address falls under (".test", "example.com"), or null when
+ * the address is sendable.
+ *
+ * A string with no "@" returns null rather than a label: that is a different defect, and
+ * the "no recipient address" guards in the two builders already own it. This answers one
+ * question.
+ */
+export function reservedRecipientLabel(address) {
+  const value = String(address ?? "").trim().toLowerCase();
+  const at = value.lastIndexOf("@");
+  if (at < 0) return null;
+  // A trailing root dot ("parent@example.test.") is legal in a domain name and would
+  // otherwise walk straight past a suffix check.
+  const domain = value.slice(at + 1).replace(/\.+$/, "");
+  if (domain.length === 0) return null;
+
+  for (const reserved of RESERVED_RECIPIENT_DOMAINS) {
+    if (domain === reserved || domain.endsWith(`.${reserved}`)) return reserved;
+  }
+  const tld = domain.slice(domain.lastIndexOf(".") + 1);
+  if (RESERVED_RECIPIENT_TLDS.includes(tld)) return `.${tld}`;
+  return null;
+}
+
+/** Throws UnsendableRecipientError when the address can only bounce. */
+export function assertSendableRecipient(address) {
+  const reservedLabel = reservedRecipientLabel(address);
+  if (reservedLabel) {
+    throw new UnsendableRecipientError(String(address ?? "").trim(), reservedLabel);
+  }
+  return address;
 }
 
 // ---------------------------------------------------------------------------
@@ -426,6 +539,10 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an organisation invitation with no recipient address");
   }
+  // Before a single byte of copy is composed. See THE RESERVED-NAME REFUSAL above: an
+  // address in a reserved name can only hard-bounce, and the bounce is charged to the
+  // domain that will carry real invitations.
+  assertSendableRecipient(delivery.recipient_email);
   // held_product is the seat ACTUALLY reserved for this invitation (A28), read off
   // the licence row by claim_organisation_invitation_emails. Undefined on a delivery
   // shape that predates A28 is read as "no licence", which is the honest reading:
@@ -590,6 +707,9 @@ export function buildResendRequest(delivery, apiKey, opts = {}) {
   if (!delivery.recipient_email) {
     throw new Error("email: refusing to send an account notice with no recipient address");
   }
+  // See THE RESERVED-NAME REFUSAL above. Same guard as the invitation builder, because
+  // the protection is of the SENDING DOMAIN and both lanes sign with it.
+  assertSendableRecipient(delivery.recipient_email);
   return {
     url: resolveResendEndpoint(opts.getEnv),
     init: {

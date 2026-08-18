@@ -169,30 +169,30 @@ begin
     perform public._organisation_flow_reconcile_exhaustion(p_organisation_id, v_period);
 
     -- -----------------------------------------------------------------------
-    -- TWO LOGS, AND ONLY ONE OF THEM HAS EVER BEEN READABLE.
+    -- ONE LOG, ONE ROW, AND THE HISTORY THIS ROW EXISTS TO BE.
     --
-    -- The _audit_append call below passes click_id = NULL, because a Flow pack
-    -- belongs to an ORGANISATION and there is no Click it happened in. The sole
-    -- reader of audit_log is fetch_audit_log, which filters
-    -- `where a.click_id = p_click_id` under a Click-admin gate — and NULL is
-    -- never equal to anything, so every organisation.flow_pack_credited row ever
-    -- written has been unreachable by every client. Not withheld: unreachable.
-    -- It was the one monetary event missing from the twelve actions that reach
-    -- an Organisation admin through list_organisation_audit_log.
+    -- This used to append TWICE under the same action string: an operator-side
+    -- audit_log row carrying gb and expires_at, and an organisation_audit_log
+    -- row carrying gb, expires_at AND the settled balance_gb. A41 merged the two
+    -- tables (0133), so the pair became two rows in one table for the same
+    -- Organisation under the same action — which is precisely what would make
+    -- list_organisation_flow_topups report every purchase twice. There is one
+    -- row now, and it is the richer of the two.
     --
-    -- The general row is KEPT rather than moved. It is the operator-side record,
-    -- readable with the service role, and pairing the two logs is what every
-    -- other organisation event already does — remove_organisation_member,
-    -- revoke_organisation_invitation, reinstate_organisation_member,
-    -- set_organisation_role, withdraw/settle_organisation_seat_change_request
-    -- all append to BOTH with the same action string. Dropping it here would
-    -- make this one event the exception for no reason.
+    -- THE OPERATOR LOSES NOTHING BY THE COLLAPSE. The operator-side row was
+    -- never a separate fact; it was the same fact written to the other table
+    -- because there were two. The operator reads audit_log directly with the
+    -- service role and therefore sees this row at any audience.
+    --
+    -- WORTH RECORDING WHY THE OPERATOR HALF WAS USELESS TO EVERYONE ELSE: it
+    -- passed click_id = NULL, because a Flow pack belongs to an ORGANISATION and
+    -- there is no Click it happened in, and fetch_audit_log filters
+    -- `where a.click_id = p_click_id` — NULL is never equal to anything, so every
+    -- organisation.flow_pack_credited row ever written was unreachable by every
+    -- client. Not withheld: unreachable. That accident is exactly the reason A41
+    -- gave audience an explicit column rather than leaving reach to fall out of
+    -- a null comparison.
     -- -----------------------------------------------------------------------
-    perform public._audit_append(
-        null, 'organisation.flow_pack_credited', 'organisation', p_organisation_id,
-        jsonb_build_object('gb', p_gb, 'expires_at', p_expires_at)
-    );
-
     -- -----------------------------------------------------------------------
     -- THE ORGANISATION-VISIBLE ROW, AND WHY IT CARRIES EXACTLY THESE THREE FACTS.
     --
@@ -221,11 +221,11 @@ begin
     -- price in the design's §5, which must be stored precisely because a
     -- negotiated discount makes it non-derivable.
     --
-    -- INVOICE IS NULL, AND STAYS NULL ON THIS ROW. _organisation_audit_append
-    -- takes invoice_number at INSERT and there is deliberately no updater — the
-    -- log is append-only. There is no payment rail in this slice, so no invoice
-    -- exists at credit time; when one does, it arrives on a LATER row rather
-    -- than being back-filled onto this one.
+    -- INVOICE IS NULL, AND STAYS NULL ON THIS ROW. _audit_append takes
+    -- invoice_number at INSERT and there is deliberately no updater — the log is
+    -- append-only. There is no payment rail in this slice, so no invoice exists
+    -- at credit time; when one does, it arrives on a LATER row rather than being
+    -- back-filled onto this one.
     --
     -- NO PERSON APPEARS IN detail, so the helper's no-invitee-emails rule
     -- (ADR-0057) has nothing to bite on here. A pack credit is a quantity, a
@@ -234,21 +234,20 @@ begin
     -- A NULL ACTOR IS CORRECT HERE, NOT MISSING. The helper stamps
     -- actor_id = auth.uid(). This function is granted to nobody and is reachable
     -- only with the service role, which has no auth.uid(), so an operator credit
-    -- lands with a null actor. organisation_audit_log.actor_id is nullable,
+    -- lands with a null actor. audit_log.actor_id is nullable,
     -- list_organisation_audit_log does not filter on it, and the console falls
     -- through to "Unknown" rather than a blank or a crash. What that cell OUGHT
     -- to say for a myClick operator is a console question, not a schema one.
     -- -----------------------------------------------------------------------
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.flow_pack_credited',
+    perform public._audit_append(
+        null, 'organisation.flow_pack_credited', 'organisation', p_organisation_id,
         jsonb_build_object('gb', p_gb, 'expires_at', p_expires_at, 'balance_gb', v_balance),
-        null
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 end;
 $$;
 
 comment on function public.credit_organisation_flow_pack(uuid, numeric, timestamptz) is
-    'ADR-0042 / ADR-0055 — operator credits a prepaid Flow Expansion Pack to an organisation. The only writer of organisation_flow_pack, which is one row per ORGANISATION and not per period, so the twelve-month runway survives every calendar-month boundary. Every credit settles: the new balance is what was STILL LIVE on the old pack plus what was just bought, and charged_from re-anchors to the current period, so a lapsed balance is never resurrected and over-draw from a period that CLOSED before the credit is never charged against the new purchase. The credit''s own period is deliberately outside that settlement: a top-up settles what the current month has already over-spent before it adds headroom. Replaces the runway; lifts a paused pool back out of pause. Audited to BOTH logs under organisation.flow_pack_credited: the operator-side audit_log row it always wrote (click_id null, so no client can reach it), and an organisation_audit_log row carrying gb, expires_at and the settled balance_gb, which is what makes the credit visible to a Seat-Admin and is the only history the Licences page top-up table can be built from, since the pack row keeps one expiry and every credit overwrites it. Price is deliberately absent: pack pricing is flat R0.50/GB (ADR-0042 section 2.6), so Paid is exactly gb x 0.50. Granted to nobody; service role only, which is why an operator credit carries a null actor.';
+    'ADR-0042 / ADR-0055 — operator credits a prepaid Flow Expansion Pack to an organisation. The only writer of organisation_flow_pack, which is one row per ORGANISATION and not per period, so the twelve-month runway survives every calendar-month boundary. Every credit settles: the new balance is what was STILL LIVE on the old pack plus what was just bought, and charged_from re-anchors to the current period, so a lapsed balance is never resurrected and over-draw from a period that CLOSED before the credit is never charged against the new purchase. The credit''s own period is deliberately outside that settlement: a top-up settles what the current month has already over-spent before it adds headroom. Replaces the runway; lifts a paused pool back out of pause. Audited ONCE under organisation.flow_pack_credited, at audience organisation, carrying gb, expires_at and the settled balance_gb — the row that makes the credit visible to a Seat-Admin and the only history the Licences page top-up table can be built from, since the pack row keeps one expiry and every credit overwrites it. It wrote that fact to TWO logs until A41 (0133) merged them; the operator half is not lost, because the operator reads audit_log directly and this row carries strictly more than the half it replaces. Price is deliberately absent: pack pricing is flat R0.50/GB (ADR-0042 section 2.6), so Paid is exactly gb x 0.50. Granted to nobody; service role only, which is why an operator credit carries a null actor.';
 
 revoke all on function public.credit_organisation_flow_pack(uuid, numeric, timestamptz) from public, anon, authenticated;

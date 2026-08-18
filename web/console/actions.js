@@ -260,6 +260,14 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
                   : // A40 -- THIS DIALOG NOW STANDS BEHIND THE PHOTOGRAPHER TOGGLE
                     // GOING OFF, and the first sentence is what that press costs.
                     //
+                    // A45 RE-POINTED THE WAY OUT. It used to send an administrator to
+                    // Streaming, which does release outright and was the only free
+                    // press on the row when this was written. A member's row now has a
+                    // floor button under Streaming that both releases AND says what it
+                    // means -- "Their own" -- so that is the one to name. The
+                    // invitation version of this dialog below still says Streaming,
+                    // and must: an invitation row gets no floor button.
+                    //
                     // Turning Photographer off does not hand a seat back. It leaves
                     // them holding a REAL streaming licence, taken out of the streaming
                     // seats this Organisation pays for -- one photographer seat
@@ -267,7 +275,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
                     // being spent a moment ago. The screen shows this as a mark going
                     // dark, which is the least expensive-looking thing a press can
                     // look like, so the money is said in words before it is spent.
-                    "They keep a streaming seat, and that seat is taken from this Organisation's streaming seats and billed like any other - turning Photographer off moves them down a step, it does not hand the seat back. To take a seat back altogether, press Streaming instead. They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
+                    "They keep a streaming seat, and that seat is taken from this Organisation's streaming seats and billed like any other - turning Photographer off moves them down a step, it does not hand the seat back. To take a seat back altogether, press Their own instead. They stop being able to publish under this Organisation and can only receive. Any 200 GB this month has already recorded for them is not taken back, so deliveries that run past it still draw this Organisation's pack until the month ends; from next month the 200 GB goes with the seat. Anything they have already published stays where it is.",
               confirmLabel: to === null ? "Take the seat back" : "Move them to streaming",
             }
           : gainingPhotographer
@@ -316,6 +324,16 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
                     // step down is not a hand-back. The photographer seat goes back and
                     // a STREAMING seat is reserved in its place, out of this
                     // Organisation's streaming pool and billed from now.
+                    //
+                    // A45 -- THIS ONE STILL SAYS STREAMING, AND MUST. The member
+                    // dialog above was re-pointed at the floor button A45 added; an
+                    // invitation row does not get one, because "this person is a
+                    // member of the Organisation and funds themselves" is a claim
+                    // about somebody who has ARRIVED (see licenceFloorApplies). So
+                    // Streaming is still the release on this row and still the
+                    // truthful answer -- and the missing button is not mentioned in
+                    // the copy, because naming a control this row does not have
+                    // would be worse than the omission it explained.
                     "The photographer seat returns to the Organisation and a streaming seat is held for them instead, taken from this Organisation's streaming seats and billed like any other - this moves them down a step rather than giving the seat back. To hold nothing for them, press Streaming instead. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
               confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
             }
@@ -569,6 +587,17 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
     // a soft flag and is false now: the row is deleted, there is no Reinstate
     // control, and re-inviting them is the whole of the way back.
     //
+    // AND IT NO LONGER SAYS THE ADDRESS "GOES", BECAUSE IT DOES NOT. A41 (2026-08-15)
+    // merged organisation_audit_log into public.audit_log, so the copy of the address
+    // that remove_organisation_member writes onto its audit row now sits in the retained
+    // log. It always sat in an audit log — nothing has ever deleted an audit row in this
+    // schema — but while there were two tables the sentence was at least arguable. It is
+    // not any more, and ADR-0057 §8 is explicit that this console "must never promise that
+    // anything is forgotten everywhere", so the dialog names the one place it is kept and
+    // why. Retention there is indefinite until A42 lands a period; the copy will need one
+    // more pass when it does, and saying "for now" is what keeps that honest rather than
+    // implying the arrangement is settled.
+    //
     // IT ALSO SAYS WHAT THE INVITATION CANCELLATION CANNOT COVER. Removal cancels
     // live invitations addressed to the address on record, which is what stops a
     // departed member walking back in on a link they already hold. It cannot do that
@@ -592,7 +621,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
       return perform({
         confirmWith: {
           title: `Remove ${memberLabel} from ${organisationName}?`,
-          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
+          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go from your Members table. The audit log keeps this removal, and it names them by the address you had on record, so the entry still says who it was about — we keep that for now, and we never use it to contact anybody. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),

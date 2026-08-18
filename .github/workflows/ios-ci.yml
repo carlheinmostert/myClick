@@ -111,11 +111,25 @@ jobs:
 
       - name: Upload result bundle
         if: ${{ always() && steps.detect.outputs.ios_changed == 'true' }}
+        # AN UPLOAD FAILURE IS NOT A VERDICT. This job's verdict is the xcodebuild test
+        # step above; the result bundle is only a convenience for reading a failure
+        # afterwards. Uploads fail for reasons that say nothing about the code -- most
+        # often the account artifact storage quota, which this bundle is itself the
+        # largest contributor to. Reporting a passing suite as failed because a log
+        # upload died is worse than losing the log: it teaches readers to wave a red
+        # check away as "just the artifact thing", which is exactly how a genuine failure
+        # gets through. The step still shows as failed, so the loss stays visible.
+        # This is deliberate. Do not tidy it away.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: TestResults
           path: ios/TestResults.xcresult
           if-no-files-found: ignore
+          # .xcresult bundles are the bulk of the account's artifact storage (4.4 GB
+          # across ~400 of them). They get opened within hours of a red run and are dead
+          # weight once the PR merges, so they expire fastest of the three uploads.
+          retention-days: 7
 
       - name: No iOS changes — gate satisfied
         if: steps.detect.outputs.ios_changed == 'false'

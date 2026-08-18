@@ -366,6 +366,32 @@ test("the reinstated AUDIT LABEL survives the retirement, because historic rows 
   assert.equal(auditActionLabel("organisation.member_reinstated"), "Reinstated a member");
 });
 
+test("JOINING has a label, because it is now an ongoing row and not only history", () => {
+  // accept_organisation_invitation writes at audience 'organisation', so a Seat-Admin
+  // sees tomorrow's joins and not only the ones A41's backfill promoted. Without an
+  // entry auditActionLabel falls through and the room prints the raw action string.
+  assert.equal(auditActionLabel("organisation.member_joined"), "Joined the Organisation");
+});
+
+test("every action A41's backfill put in front of a school reads as words, not an identifier", () => {
+  // 0133 promoted the historical rows of the five writers that never paired with the
+  // retired table. They are on this surface whether or not their audience ever widens,
+  // and a school reading "organisation.sponsorship_withdrawn" off its own audit page is
+  // the room failing at the one thing it does.
+  for (const action of [
+    "organisation.created",
+    "organisation.member_joined",
+    "organisation.subscription_synced",
+    "organisation.receive_sponsored",
+    "organisation.sponsorship_withdrawn",
+    "organisation.sponsorship_displaced_prior",
+    "organisation.sponsorship_skipped_self_paying",
+    "organisation.streaming_superseded_by_photographer",
+  ]) {
+    assert.notEqual(auditActionLabel(action), action, `${action} falls through to its raw string`);
+  }
+});
+
 test("nothing destructive is offered on your own row", () => {
   // A sole admin is protected by the database, but one admin of two can demote or
   // remove themselves out of the console entirely with a single press, and there

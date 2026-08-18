@@ -100,12 +100,42 @@ begin
          );
     end if;
 
+    -- A41: audited, where since 0010 it wrote nothing. THIS IS THE FUNCTION THAT MINTS
+    -- PAID SEATS OUT OF A PROVIDER'S WORD, and it left no record of doing so — the seats
+    -- appeared and the only evidence was the seats themselves. It is also, exactly, the
+    -- case Carl gave as the reason there is one log: somebody who bought a licence on
+    -- Apple and belongs to no Organisation at all. Neither of the two tables that existed
+    -- before 0133 could hold this row, which is why it was never written.
+    --
+    -- IT RECORDS THE RECONCILE'S EFFECT, NOT ITS INPUT. p_seats is what was asked for;
+    -- minted and reclaimed are what happened, and on a re-delivered StoreKit transaction
+    -- — which is the normal case, since this is idempotent on (provider, external_ref) —
+    -- both are zero and the row says so. "The same notification arrived four times and
+    -- changed nothing" is a thing an operator needs to be able to see.
+    --
+    -- external_ref is a provider transaction reference, not a person: it is the only
+    -- handle that reconciles our seat count against Apple's, and it is what an operator
+    -- has to search on when a subscriber says they paid.
+    --
+    -- Audience operator. The reconcile is between myClick and a payment provider, and an
+    -- Organisation's own funding is sync_organisation_subscription's separate concern.
+    perform public._audit_append(
+        null, 'subscription.synced', 'subscription', v_sub_id,
+        jsonb_build_object('provider', p_provider,
+                           'external_ref', p_external_ref,
+                           'seats', p_seats,
+                           'tier', p_tier,
+                           'seats_minted', coalesce(v_deficit, 0),
+                           'seats_reclaimed', coalesce(v_surplus, 0)),
+        p_audience => 'operator'
+    );
+
     return v_sub_id;
 end;
 $$;
 
 comment on function public.sync_subscription(public.subscription_provider, text, integer, text, timestamptz, timestamptz) is
-    'data-model.md §7.8 — provider-agnostic idempotent subscription reconcile (keyed on provider+external_ref); funds paid licences.';
+    'data-model.md §7.8 / A41 — provider-agnostic idempotent subscription reconcile (keyed on provider+external_ref); funds paid licences. Audited since A41 with the reconcile''s EFFECT (seats minted, seats reclaimed) rather than only its input, so a re-delivered notification that changed nothing says so. This is the function that mints paid seats on a provider''s word and it recorded nothing at all until A41 — and it is precisely the case that motivated one audit log, since a subscriber who belongs to no Organisation had no table that could hold their row.';
 
 -- EXECUTE posture. GRANTED TO NOBODY, AND THAT IS THE POINT.
 -- ===========================================================================
