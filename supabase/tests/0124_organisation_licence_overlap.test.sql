@@ -5,7 +5,10 @@
 -- Contract under test:
 --   A. Assigning an Organisation photographer seat DROPS any Organisation
 --      streaming seat on that account immediately (same org), with an honest
---      organisation_audit_log row, and receive still admits via photographer.
+--      organisation-audience audit row, and receive still admits via photographer.
+--      (That row was written to organisation_audit_log when this test was authored;
+--      A41/0133 merged that table into public.audit_log and dropped it, so the reads
+--      below are audit_log filtered by audience.)
 --   B. Cross-Organisation: Org B photographer assign drops Org A's streaming seat;
 --      Org A still gets the supersession audit row.
 --   C. sponsor_stream_seat REFUSES when the account already holds a paid

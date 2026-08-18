@@ -60,7 +60,11 @@
 --   H. The ACL is unchanged by this edit. credit_organisation_flow_pack stays
 --      granted to nobody, and the two audit helpers stay internal. Restated here
 --      because this file edits a granted-to-nobody function and 0018 is this
---      repo's scar for an ACL that quietly widened and stayed wide.
+--      repo's scar for an ACL that quietly widened and stayed wide. A41 moved
+--      _audit_append's signature underneath this case -- three arguments added, the
+--      old five retired -- so it now asks about the eight-argument one AND asserts
+--      that the five-argument one has stayed dropped, which is the thing 0133
+--      section 7 says must never come back.
 
 begin;
 
@@ -296,15 +300,43 @@ begin
     assert not has_function_privilege('anon',
         'public.credit_organisation_flow_pack(uuid, numeric, timestamptz)', 'EXECUTE'),
         'H: anon can execute credit_organisation_flow_pack';
+    -- Still asserted although A41 retired this one to a raising stub: the stub is kept
+    -- deliberately (see its canonical file) and a retired function that clients could call
+    -- would be a widened ACL on a name nobody is watching. That it RAISES is 0133's test.
     assert not has_function_privilege('authenticated',
         'public._organisation_audit_append(uuid, text, jsonb, text)', 'EXECUTE'),
         'H: authenticated can execute _organisation_audit_append';
     assert not has_function_privilege('anon',
         'public._organisation_audit_append(uuid, text, jsonb, text)', 'EXECUTE'),
         'H: anon can execute _organisation_audit_append';
+
+    -- A41 GAVE _audit_append THREE MORE ARGUMENTS (audience, organisation_id,
+    -- invoice_number) AND RETIRED THE OLD FIVE. The ACL question below is the same one
+    -- this case has always asked; only the signature it has to be asked about moved.
+    -- Spelled with the old five, has_function_privilege does not return false -- it
+    -- RAISES, on a function name it cannot resolve, which is how this line turned red.
     assert not has_function_privilege('authenticated',
-        'public._audit_append(uuid, text, text, uuid, jsonb)', 'EXECUTE'),
+        'public._audit_append(uuid, text, text, uuid, jsonb, public.audit_audience, uuid, text)',
+        'EXECUTE'),
         'H: authenticated can execute _audit_append';
+
+    -- AND THE FIVE-ARGUMENT SIGNATURE MUST STAY GONE. This is a correctness guard, not
+    -- tidiness, and migration 0133 section 7 is where the reasoning lives: `create or
+    -- replace` cannot change an argument list, it creates a SECOND function. So if that
+    -- drop is ever lost -- a replay from an older chain, a well-meaning restore of 0011's
+    -- definition -- the old body is back ALONGSIDE the current one and every five-argument
+    -- call site breaks. 0133 predicts it breaks by the old function winning overload
+    -- resolution (an exact arity match beats one reached through defaults) and inserting no
+    -- audience into a NOT NULL column with no default. Resurrected on a rig, it breaks
+    -- EARLIER than that: case C's control-row call above passes untyped literals, both
+    -- candidates match, and Postgres refuses it as `_audit_append(...) is not unique`
+    -- before any row is written. Either way the suite is right to stop, and this assertion
+    -- is what says WHY rather than leaving a reader to work it out from an overload error.
+    assert to_regprocedure('public._audit_append(uuid, text, text, uuid, jsonb)') is null,
+        'H: the retired five-argument _audit_append is back. Every five-argument call site '
+        || 'now either resolves to it and inserts without an audience, which audit_log '
+        || 'refuses, or stops resolving at all. See migration 0133 section 7.';
+
     -- The reader stays granted, or the fix reaches nobody.
     assert has_function_privilege('authenticated',
         'public.list_organisation_audit_log(uuid)', 'EXECUTE'),

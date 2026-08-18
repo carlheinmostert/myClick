@@ -5,10 +5,12 @@
 --   B. list_organisation_invitations always raises with the retirement sentence.
 --   C. A live unaddressed invitation is revoked by migration 0123's predicate
 --      (simulated here by applying the same UPDATE).
---   D. invite_organisation_members_by_email writes an organisation_audit_log row
---      with counts, never an address.
+--   D. invite_organisation_members_by_email writes ONE organisation-audience audit
+--      row with counts, never an address. (A24 put that row in
+--      organisation_audit_log; A41/0133 merged that table into public.audit_log and
+--      dropped it, so the reads below are audit_log filtered by audience.)
 --   E. set_organisation_member_licence writes organisation.licence_set and rolls
---      back if the org-audit insert cannot land (fail-loud).
+--      back if the audit insert cannot land (fail-loud).
 --   F. list_organisation_audit_log is Seat-Admin only (stranger gets empty).
 
 begin;
