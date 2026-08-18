@@ -4283,6 +4283,11 @@
               "id": "A-T31",
               "text": "The ladder's rungs still work on the build you have now, before the Apple mark exists. Pick a member with no licence - both marks dark. Press Streaming: it lights. Press Photographer: BOTH light. Press Photographer off: Photographer darkens, Streaming STAYS LIT. Press Streaming: both go dark. This is A40 as shipped, and A-T29 replaces it once A45 lands [A40]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T32",
+              "text": "After migration 0132 applies to staging, the permissions count query returns 0 where it returns 31 today - and nothing in the product changes: sign in to the console, open Members and Licences, both still load and still show real data. [A50]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4514,7 +4519,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8740bc7a",
+      "tip": "5a97a8da",
       "deviceBuild": null
     }
   ],
