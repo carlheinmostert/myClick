@@ -174,20 +174,35 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   assert.match(css, /td\.comment \.line \{[\s\S]*?max-width: 200px;[\s\S]*?text-overflow: ellipsis;[\s\S]*?white-space: nowrap;/);
   assert.match(css, /td\.role-cell \{ white-space: nowrap; \}/, "Seat Admin is free to wrap again");
   assert.match(css, /\.flowstrip \{[\s\S]*?height: 14px;/, "the Flow strip is no longer a fixed height");
-  // A35: THE CONTROL GOT 38px NARROWER AND THE TABLE GOT 2.89px NARROWER, and the
-  // gap between those two numbers is worth writing down rather than rounding away.
+  // A35 TOOK THE CONTROL FROM 110px TO 72px. A45 PUT IT BACK, AND THE GOVERNOR MOVED.
   //
-  // Measured in Chromium at a 1280 viewport, the same twelve-row worst case on both
-  // branches in one run: the control went 110px -> 72px (two 34px boxes and a 4px gap,
-  // where there were three boxes and two gaps), the Licence column went 147.63px ->
-  // 145.03px, and the table's max-content width went 1210.02px -> 1207.13px inside the
-  // same 1232px region. Neither branch scrolls sideways.
+  // A35's measurement, kept because the arithmetic below is still read against it:
+  // in Chromium at a 1280 viewport, the same twelve-row worst case on both branches in
+  // one run, the control went 110px -> 72px (two 34px boxes and a 4px gap, where there
+  // had been three boxes and two gaps), the Licence column went 147.63px -> 145.03px,
+  // and the table's max-content width went 1210.02px -> 1207.13px inside the same
+  // 1232px region. Neither branch scrolled sideways.
   //
-  // SO THE CONTROL IS NOT WHAT SETS THIS COLUMN'S WIDTH -- the Flow strip is, at its
-  // 150px cap, with the hint mark beside it. Dropping the None button bought 38px of
-  // slack INSIDE the column and 2.89px of table. That is still the right trade (the
-  // column now has room it did not have), but a later change that widens the Flow
-  // strip will cost the table directly, and this is where a reader finds out why.
+  // A45 GAVE THE LADDER'S FLOOR A BUTTON AND WALKED THOSE THREE NUMBERS BACK EXACTLY.
+  // Re-measured the same way, staging against this branch in one run at 1280: the
+  // licence group 72.00 -> 110.00px, the Licence column 145.03 -> 147.63px, the table's
+  // max-content 1207.12 -> 1210.01px, unique row heights [75] on both, and no scrollbar
+  // on either -- #members-region reports clientWidth 1232 == scrollWidth 1232 before
+  // and after. NO CSS CHANGED to do it: the group is emergent from
+  // `.licence { display: inline-flex; gap: 4px }` and `.licence button { width: 34px }`,
+  // and there is no 72px pin anywhere in the stylesheet to update.
+  //
+  // AND THIS IS WHERE WHAT SETS THE COLUMN'S WIDTH CHANGES HANDS, which is a real
+  // change in the arithmetic and not a rounding. Under A35 the control was NOT the
+  // governor -- the Flow strip was, which is why dropping a whole button bought 38px of
+  // slack INSIDE the column and only 2.89px of table. Measured at 1280 on both
+  // branches: a photographer row's Flow strip contributes 130.11px either way (it is
+  // measured at width:max-content, because the strip STRETCHES to its cell and its
+  // laid-out width is not its contribution), while the control's line -- the group plus
+  // the hint mark beside it -- went 95.00px -> 133.00px. 133 > 130.11, so the CONTROL is
+  // now the widest thing in the cell and it is the control that decides this column. A
+  // later change that widens the Flow strip no longer costs the table until it passes
+  // the group; a fourth rung would cost the table immediately.
   //
   // The 30px height is what keeps .lic-cell at 48 (30 for the control, 4, then 14 for
   // the Flow strip), and that is what keeps every row exactly 75px tall -- measured,
@@ -208,10 +223,20 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   assert.match(css, /\.lic-cell \{[\s\S]*?height: 48px;/);
 });
 
-test("A35: THE LICENCE CELL IS TWO CONTROLS WIDE, NOT THREE", () => {
-  // The None button is gone -- neither pressed IS no licence -- so this column carries
-  // one control fewer on every admin row. It is the width budget's only slack, and a
-  // third control appearing here is what would spend it again.
+test("A45: THE LICENCE CELL IS THREE CONTROLS WIDE ON A MEMBER, TWO ON AN INVITATION", () => {
+  // A35 took the None button out and this case pinned the two that were left, because
+  // the slack it bought was the width budget's only slack. A45 spends that slack back:
+  // the ladder's floor is a button now, and on a member's row there are three.
+  //
+  // THE COUNT IS PER ROW KIND, WHICH IS THE ASSERTION AND NOT AN EXEMPTION. "This
+  // person is a member of the Organisation and funds themselves" is a claim about
+  // somebody who has ARRIVED, so an invitation row does not get the floor -- and a
+  // uniform count here would hide the row kind that must not have grown.
+  //
+  // A FOURTH RUNG IS WHAT THIS CASE NOW EXISTS TO CATCH. Measured at 1280, the group
+  // is 110px and the Licence column is 147.63px, which is what it was before A35 and
+  // fits with no sideways scroll. The control is the widest thing in the cell again,
+  // so the next button added here comes straight off the table.
   const html = renderMemberRows(HARD_ROWS, null, { canAdmin: true, dash: DASH });
   const licenceCells = rows(html)
     .map((row) => cells(row)[3])
@@ -219,12 +244,28 @@ test("A35: THE LICENCE CELL IS TWO CONTROLS WIDE, NOT THREE", () => {
   // Eight of the nine hard rows: everything but the cancelled invitation, which is
   // the word None and no control at all.
   assert.equal(licenceCells.length, 8, "the fixture stopped covering the rows that get a control");
-  for (const [index, cell] of licenceCells.entries()) {
+  // Five members and three live invitations, told apart by the write each is wired to
+  // rather than by position -- the fixture's order is not a contract.
+  const memberCells = licenceCells.filter((cell) => cell.includes(`data-act="licence"`));
+  const invitationCells = licenceCells.filter((cell) =>
+    cell.includes(`data-act="invitation-licence"`),
+  );
+  assert.equal(memberCells.length + invitationCells.length, 8, "a cell is wired to neither write");
+  assert.equal(invitationCells.length, 3);
+  for (const [index, cell] of memberCells.entries()) {
+    assert.equal(
+      (cell.match(/data-product="/g) ?? []).length,
+      3,
+      `member licence cell ${index} does not carry exactly three rungs`,
+    );
+  }
+  for (const [index, cell] of invitationCells.entries()) {
     assert.equal(
       (cell.match(/data-product="/g) ?? []).length,
       2,
-      `licence cell ${index} does not carry exactly two toggles`,
+      `invitation licence cell ${index} grew a rung it must not have`,
     );
+    assert.ok(!cell.includes(`data-product="own"`));
   }
 });
 
