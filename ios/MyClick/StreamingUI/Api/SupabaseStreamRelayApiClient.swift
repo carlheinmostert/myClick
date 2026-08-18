@@ -225,11 +225,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let rows = try await Backend.api.listMyClicks()
         var out: [StreamClick] = []
         for row in rows where row.streamingEnabled {
-            // Decrypt the Click name on-device (the exact pattern the Clicks list uses); fall back to the
+            // The SERVER-VISIBLE name first when the Click has one (migration 0134): ADR-0063 §3.6
+            // resolves the sealed and readable names by PRECEDENCE — where a readable name exists it
+            // IS the Click's name, on every surface, and this is one of the surfaces. Otherwise
+            // decrypt on-device (the exact pattern the Clicks list uses); then fall back to the
             // member-only legacy plaintext, then to an id stub — never a blank.
-            let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
-            let decrypted = try? await crypto.openClickName(bytes, forClick: row.clickID)
-            let name = decrypted ?? row.namePlaintextForBackfill ?? String(row.clickID.uuidString.prefix(8))
+            let name: String
+            if row.nameServerVisibleIsSet,
+               let published = row.nameServerVisible?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !published.isEmpty {
+                name = published
+            } else {
+                let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+                let decrypted = try? await crypto.openClickName(bytes, forClick: row.clickID)
+                name = decrypted ?? row.namePlaintextForBackfill ?? String(row.clickID.uuidString.prefix(8))
+            }
             out.append(StreamClick(id: row.clickID,
                                    name: name,
                                    streamingEnabled: true,

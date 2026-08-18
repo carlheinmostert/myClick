@@ -225,16 +225,25 @@ final class ApiClient {
     /// here, in the same transaction as the Click — there is no mutate path, so this is the ONLY
     /// moment a Click can ever acquire a purpose. Defaults to EMPTY, which is the norm today (the
     /// family auto-create declares none, and the purposes screen is a later slice, #817).
+    ///
+    /// `nameServerVisible` (migration 0134, ADR-0063 Decision 1) optionally publishes the SAME name in
+    /// readable form. It does not replace the ciphertext and does not relax anything: `create_click`
+    /// still refuses to mint a Click without a sealed name, which is what keeps every phone-created
+    /// Click sealed. Default `nil` = no server-visible name, the state of every Click today. Send nil
+    /// rather than `""` — the RPC refuses a blank name, because "" and nil are different facts about a
+    /// Click.
     @discardableResult
     func createClick(
         nameCiphertextBase64: String,
         category: ClickCategory,
-        purposes: [ClickPurpose] = []
+        purposes: [ClickPurpose] = [],
+        nameServerVisible: String? = nil
     ) async throws -> UUID {
         try await callReturning(
             "create_click",
             params: CreateClickParams(
-                nameCiphertextBase64: nameCiphertextBase64, category: category, purposes: purposes))
+                nameCiphertextBase64: nameCiphertextBase64, category: category, purposes: purposes,
+                nameServerVisible: nameServerVisible))
     }
 
     /// Read back a Click's IMMUTABLE purpose set (`get_click_purposes`, migration 0078 / slice 812) —
@@ -749,13 +758,31 @@ final class ApiClient {
 
     // MARK: - Family 3 remainder: click governance (data-model.md §7.4)
 
-    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged. The name
-    /// arrives as BASE64 CIPHERTEXT (re-sealed under the Click's group key client-side, migration
-    /// 0023); the server stores only ciphertext. This is also the lazy-migration backfill write.
-    func updateClick(clickID: UUID, nameCiphertextBase64: String? = nil, category: ClickCategory? = nil) async throws {
+    /// Edit a Click's name and/or category. Admin-gated. `nil` args leave fields unchanged. The sealed
+    /// name arrives as BASE64 CIPHERTEXT (re-sealed under the Click's group key client-side, migration
+    /// 0023). This is also the lazy-migration backfill write.
+    ///
+    /// `nameServerVisible` / `clearNameServerVisible` (migration 0134, ADR-0063 Decision 1) publish or
+    /// drop the Click's name in READABLE form. Passing `nil` for `nameServerVisible` leaves a published
+    /// name standing — it does not clear it; clearing is the separate flag, because "" and nil are
+    /// different facts about a Click and a sentinel would collapse them. The RPC refuses a blank name
+    /// and refuses set-and-clear together, both fail-loud.
+    ///
+    /// There is no "send both names together" requirement: the two are resolved by PRECEDENCE
+    /// (ADR-0063 §3.6) — where a readable name exists it IS the Click's name — so a rename that sends
+    /// only the ciphertext is legal and leaves the published name standing.
+    func updateClick(clickID: UUID,
+                     nameCiphertextBase64: String? = nil,
+                     category: ClickCategory? = nil,
+                     nameServerVisible: String? = nil,
+                     clearNameServerVisible: Bool? = nil) async throws {
         try await callVoid(
             "update_click",
-            params: UpdateClickParams(clickID: clickID, nameCiphertextBase64: nameCiphertextBase64, category: category)
+            params: UpdateClickParams(clickID: clickID,
+                                      nameCiphertextBase64: nameCiphertextBase64,
+                                      category: category,
+                                      nameServerVisible: nameServerVisible,
+                                      clearNameServerVisible: clearNameServerVisible)
         )
     }
 
@@ -1373,8 +1400,18 @@ extension ApiClient: ActionableCountsApi {}
 /// conformance adds nothing. Mirrors the person-name backfill, which re-seals a local-roster name and
 /// writes it via `update_person`; here the legacy plaintext arrives from `list_my_clicks` (member-only)
 /// because Click names have no local store.
+///
+/// The two migration-0134 arguments are on the requirement only because Swift protocols cannot carry
+/// default argument values and the witness must match `ApiClient`'s method exactly. The backfill
+/// itself never uses them: it re-seals a legacy plaintext under the group key and has nothing to say
+/// about a Click's readable name, so it passes `nil` / `nil` and leaves any published name standing —
+/// which is correct under ADR-0063 §3.6's precedence rule.
 protocol ClickNameWriteApi: Sendable {
-    func updateClick(clickID: UUID, nameCiphertextBase64: String?, category: ClickCategory?) async throws
+    func updateClick(clickID: UUID,
+                     nameCiphertextBase64: String?,
+                     category: ClickCategory?,
+                     nameServerVisible: String?,
+                     clearNameServerVisible: Bool?) async throws
 }
 
 extension ApiClient: ClickNameWriteApi {}

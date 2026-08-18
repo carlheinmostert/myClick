@@ -416,7 +416,8 @@ private final class SucceedingAccountApi: AccountProvisioningApi, @unchecked Sen
 /// A `create_click` double that never runs (the tests using it never reach `ensureFirstClick`).
 private final class NoopClickApi: ClickProvisioningApi {
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]) async throws -> UUID { UUID() }
+    func createClick(nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose],
+                     nameServerVisible: String?) async throws -> UUID { UUID() }
     func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {}
     func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {}
 }
@@ -425,7 +426,8 @@ private final class NoopClickApi: ClickProvisioningApi {
 /// AFTER the durability-recovery call site, so the network tail is never reached.
 private final class ThrowingClickApi: ClickProvisioningApi {
     @discardableResult
-    func createClick(nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]) async throws -> UUID {
+    func createClick(nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose],
+                     nameServerVisible: String?) async throws -> UUID {
         throw SentinelError()
     }
     func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {}

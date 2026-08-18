@@ -102,7 +102,8 @@ final class AccountProvisionerTests: XCTestCase {
 
         @discardableResult
         func createClick(
-            nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+            nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose],
+            nameServerVisible: String?
         ) async throws -> UUID {
             if let errorToThrow { throw errorToThrow }
             if artificialDelayNanos > 0 { try? await Task.sleep(nanoseconds: artificialDelayNanos) }
