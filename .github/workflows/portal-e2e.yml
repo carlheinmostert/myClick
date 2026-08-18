@@ -2,10 +2,25 @@ name: Portal E2E
 
 # A19 — Organisation console Playwright suite (tests/portal/).
 #
-# Always runs harness smoke (env.js shape, no secrets).
-# Live cases run only when the three staging secrets are present — Carl allowed
+# Always runs harness smoke (harness/*.test.mjs — env.js shape and the run verdict, no
+# secrets). Live cases run only when the three staging secrets are present — Carl allowed
 # GitHub Actions to hold a staging secret (2026-08-13). Missing secrets is a
 # deliberate skip of the live half, not a silent green-wash of the cases.
+#
+# THE LIVE STEP HAS THREE OUTCOMES, NOT TWO, and the step below is what keeps the third
+# one visible:
+#
+#   exit 0  every live case ran and passed          -> green
+#   exit 1  a live case failed                       -> red
+#   exit 2  nothing failed, but a case NEVER RAN     -> green, with a warning annotation
+#           (a SKIP_ condition on shared staging)       and the reasons in the job summary
+#
+# Exit 2 is deliberately not red: a case skips on a staging condition it cannot fix (no
+# spare seats, a seat held in another Organisation), and that is the operator's to clear,
+# not a defect in the console. It is equally deliberately not a silent green: run.mjs used
+# to record a skip as `ok: true` and exit 0, so a licence case that never ran reported the
+# whole run as passing. The annotation is what makes "green" and "green except the cases
+# that did not run" two different things a reader can tell apart.
 #
 # Do NOT put `secrets.*` in step `if:` — GitHub rejects the whole workflow at
 # parse time ("workflow file issue", 0 jobs). Map secrets to env, then gate on env.
@@ -58,10 +73,41 @@ jobs:
             echo "live=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Exit 2 (a live case never ran) must not read as a pass and must not read as a
+      # failure. `set +e` around the run because the default shell is `bash -e`, which
+      # would abort on 2 before this step could tell 2 from 1.
       - name: Live portal cases (staging secrets)
         if: steps.secrets.outputs.live == 'true'
         working-directory: tests/portal
-        run: npm test
+        run: |
+          LOG="${RUNNER_TEMP}/portal-e2e.log"
+          set +e
+          npm test 2>&1 | tee "$LOG"
+          status="${PIPESTATUS[0]}"
+          set -e
+
+          if [ "$status" -eq 0 ]; then
+            echo "Portal E2E: every live case ran and passed." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ "$status" -eq 2 ]; then
+            {
+              echo "### Portal E2E — INCOMPLETE (exit 2)"
+              echo
+              echo "Nothing failed, but at least one live case **never ran**."
+              echo "A skipped case is not a pass: this run does not show the console works."
+              echo
+              echo '```'
+              grep '^portal-e2e:' "$LOG" || echo "(summary lines missing from the log)"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            skipped="$(grep -c 'SKIPPED' "$LOG" || true)"
+            echo "::warning title=Portal E2E did not fully run::${skipped} live case(s) skipped on a staging condition. See the job summary for what to clear."
+            exit 0
+          fi
+
+          exit "$status"
 
       - name: Note when live cases were skipped
         if: steps.secrets.outputs.live != 'true'

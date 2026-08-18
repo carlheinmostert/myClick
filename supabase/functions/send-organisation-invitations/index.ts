@@ -130,7 +130,13 @@ async function mark(
   return (data as string | null) ?? null;
 }
 
+// status 0 means the send never reached Resend -- sendOrganisationInvitationEmail
+// refused it locally, today only for a reserved-name recipient that could not have been
+// delivered to. The reason is already a whole sentence naming the address and the rule,
+// so prefixing "Resend 0:" would put Resend's name on a refusal it never saw and send
+// the next reader to the wrong dashboard.
 function emailError(status: number, reason?: string): string {
+  if (status === 0) return reason ?? "refused before send";
   return reason ? `Resend ${status}: ${reason}` : `Resend ${status}`;
 }
 

@@ -11,7 +11,13 @@ export async function ensureTestOrganisation(page, accessToken) {
 
   let row = orgs.find((o) => o.name === orgName);
   if (!row) {
-    const billing = `billing+a19@example.test`;
+    // Resend's sandbox rather than a reserved TLD, for the reason set out at the
+    // invitee address in cases/invite-mint-revoke.mjs. Nothing mails the billing
+    // address today -- no edge function reads billing_email -- but "nothing mails it
+    // yet" is the assumption that put the invitee address on the bounce list, and the
+    // rig should not be seeding a reserved-name address into the staging database for a
+    // future lane to pick up.
+    const billing = `delivered+billing-a19@resend.dev`;
     const orgId = await userRpc(
       accessToken,
       "create_organisation",

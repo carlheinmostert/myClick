@@ -28,9 +28,14 @@ import {
   organisationInviteAcceptLine,
   organisationInviteLicenceSentence,
   organisationInviteUrl,
+  assertSendableRecipient,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
+  RESERVED_RECIPIENT_DOMAINS,
+  RESERVED_RECIPIENT_TLDS,
+  reservedRecipientLabel,
   resolveResendEndpoint,
+  UnsendableRecipientError,
 } from "./email-core.mjs";
 
 const delivery = {
@@ -39,7 +44,7 @@ const delivery = {
   channel: "email",
   organisation_id: "55555555-5555-4555-8555-555555555555",
   organisation_name: "Greenfield Preparatory",
-  recipient_email: "parent@example.test",
+  recipient_email: "delivered+parent@resend.dev",
   occurred_at: "2026-07-29T09:00:00Z",
   undeliverable_reason: null,
 };
@@ -106,7 +111,7 @@ const inviteDelivery = {
   invitation_id: "77777777-7777-4777-8777-777777777777",
   organisation_id: "55555555-5555-4555-8555-555555555555",
   organisation_name: "Greenfield Preparatory",
-  recipient_email: "newparent@example.test",
+  recipient_email: "delivered+newparent@resend.dev",
   occurred_at: "2026-08-13T09:00:00Z",
   undeliverable_reason: null,
 };
@@ -195,6 +200,120 @@ test("RESEND_ENDPOINT env override wins for a local fake", () => {
   assert.equal(request.url, fake);
 });
 
+// ---------------------------------------------------------------------------
+// THE RESERVED-NAME REFUSAL.
+//
+// The defect these lock down was real and it was live: staging's portal E2E rig minted
+// invitations to a19-invitee-<timestamp>@example.test, the every-minute drain claimed
+// them, and the edge function posted them to REAL Resend -- because RESEND_ENDPOINT is
+// set nowhere in this repository and resolves to the production default on every
+// deployment. Twelve of fifteen sends from the verified myclick.camera domain were hard
+// bounces, all of them the rig's.
+//
+// These tests are the half of the fix that holds no matter what a future caller does.
+// They run in .github/workflows/console-tests.yml on every PR, which matters here: the
+// portal E2E live path does NOT run in CI (its three PORTAL_* secrets are absent, and
+// run.mjs exits before the cases load), so a guard that could only be exercised there
+// would be a guard nobody ever runs.
+// ---------------------------------------------------------------------------
+
+test("every reserved name is refused, and the refusal names the address and the rule", () => {
+  for (const address of [
+    "a19-invitee-1755500000000@example.test", // the exact shape that bounced
+    "someone@thing.invalid",
+    "someone@thing.example",
+    "root@localhost",
+    "someone@example.com", // RFC 2606 second-level, IANA-parked
+    "someone@example.net",
+    "someone@example.org",
+    "someone@mail.example.com", // and anything delegated beneath one
+    "SOMEONE@EXAMPLE.TEST", // case is not a way round it
+    "someone@example.test.", // nor is a trailing root dot
+  ]) {
+    assert.notEqual(reservedRecipientLabel(address), null, `${address} was let through`);
+    assert.throws(
+      () => assertSendableRecipient(address),
+      (error) => {
+        assert.ok(error instanceof UnsendableRecipientError, "wrong error class");
+        assert.equal(error.recipient, address.trim());
+        assert.match(error.message, /refusing to send/);
+        assert.match(error.message, /reserved name/);
+        assert.match(error.message, /myclick\.camera/);
+        return true;
+      },
+      `${address} did not throw`,
+    );
+  }
+});
+
+test("an ordinary address, and Resend's own sandbox, are left alone", () => {
+  for (const address of [
+    "parent@gmail.com",
+    "parent@icloud.com",
+    "admin@greenfield-preparatory.co.za",
+    // The addresses the portal E2E rig now uses. If this ever starts failing, the rig
+    // has no safe address left and the fix has eaten itself.
+    "delivered@resend.dev",
+    "delivered+a19-invitee-1755500000000@resend.dev",
+  ]) {
+    assert.equal(reservedRecipientLabel(address), null, `${address} was wrongly refused`);
+    assert.equal(assertSendableRecipient(address), address);
+  }
+});
+
+test("the reserved TLD and domain lists are the RFC ones, and are frozen", () => {
+  assert.deepEqual([...RESERVED_RECIPIENT_TLDS].sort(), [
+    "example",
+    "invalid",
+    "localhost",
+    "test",
+  ]);
+  assert.deepEqual([...RESERVED_RECIPIENT_DOMAINS].sort(), [
+    "example.com",
+    "example.net",
+    "example.org",
+  ]);
+  assert.ok(Object.isFrozen(RESERVED_RECIPIENT_TLDS));
+  assert.ok(Object.isFrozen(RESERVED_RECIPIENT_DOMAINS));
+});
+
+test("NO REQUEST IS BUILT for a reserved name, in either lane", () => {
+  // The point is not that the throw happens. It is that there is no url, no
+  // Authorization header and no body for anything downstream to post -- so the guard
+  // cannot be defeated by a caller that catches the throw and sends anyway.
+  for (const [lane, build] of [
+    ["account notice", () => buildResendRequest({ ...delivery, recipient_email: "x@example.test" }, "re_test_key")],
+    [
+      "organisation invitation",
+      () =>
+        buildOrganisationInvitationResendRequest(
+          { ...inviteDelivery, recipient_email: "x@example.test" },
+          "re_test",
+        ),
+    ],
+  ]) {
+    let request = "NOTHING WAS ASSIGNED";
+    assert.throws(
+      () => {
+        request = build();
+      },
+      UnsendableRecipientError,
+      `${lane} built a request for a reserved name`,
+    );
+    assert.equal(request, "NOTHING WAS ASSIGNED", `${lane} produced a sendable request`);
+  }
+});
+
+test("a string with no @ is not this guard's business", () => {
+  // Deliberately null, not a label: "no address at all" is a different defect, and the
+  // two builders' own no-recipient guards already own it. A guard that answers two
+  // questions is a guard whose failures cannot be read.
+  assert.equal(reservedRecipientLabel("not-an-address"), null);
+  assert.equal(reservedRecipientLabel(""), null);
+  assert.equal(reservedRecipientLabel(null), null);
+  assert.equal(reservedRecipientLabel(undefined), null);
+});
+
 test("organisation invite Resend request uses the invitation id for idempotency", () => {
   const request = buildOrganisationInvitationResendRequest(inviteDelivery, "re_test");
   assert.equal(request.url, RESEND_ENDPOINT);
@@ -206,7 +325,7 @@ test("organisation invite Resend request uses the invitation id for idempotency"
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
   assert.equal(body.from, "myClick <support@myclick.camera>");
   assert.match(body.from, new RegExp(NOTICE_FROM_MAILBOX.replace(".", "\\.")));
-  assert.deepEqual(body.to, ["newparent@example.test"]);
+  assert.deepEqual(body.to, ["delivered+newparent@resend.dev"]);
   assert.equal(body.subject, "Invitation from Greenfield Preparatory");
   assert.equal(typeof body.text, "string");
   assert.equal(typeof body.html, "string");
@@ -379,7 +498,7 @@ test("A30: the mail is three numbered steps, in order, in both halves", () => {
   const email = invite({ heldProduct: "photographer" });
 
   assert.match(email.text, /\n1\. GET THE APP\n/);
-  assert.match(email.text, /\n2\. SIGN IN AS newparent@example\.test\n/);
+  assert.match(email.text, /\n2\. SIGN IN AS delivered\+newparent@resend\.dev\n/);
   assert.match(email.text, /\n3\. OPEN YOUR INVITATION\n/);
   assert.ok(
     email.text.indexOf("1. GET THE APP") < email.text.indexOf("2. SIGN IN AS") &&
@@ -391,7 +510,7 @@ test("A30: the mail is three numbered steps, in order, in both halves", () => {
   assert.match(email.html, /<ol[ >]/);
   assert.equal((email.html.match(/<li[ >]/g) ?? []).length, 3);
   assert.match(email.html, /<strong>Get the app<\/strong>/);
-  assert.match(email.html, /<strong>Sign in as newparent@example\.test<\/strong>/);
+  assert.match(email.html, /<strong>Sign in as delivered\+newparent@resend\.dev<\/strong>/);
   assert.match(email.html, /<strong>Open your invitation<\/strong>/);
 });
 
@@ -399,9 +518,9 @@ test("A30: STEP 2 NAMES THE ADDRESS THE INVITATION WORKS FROM", () => {
   // The whole change. Naming it costs nothing, because the mail is already sitting in
   // that inbox — and not naming it is what let somebody accept while signed in as
   // somebody else and be told it worked.
-  const email = invite({ recipientEmail: "someone.else@example.test", heldProduct: "streaming" });
+  const email = invite({ recipientEmail: "delivered+someone.else@resend.dev", heldProduct: "streaming" });
   for (const [part, body] of [["text", email.text], ["html", email.html]]) {
-    assert.match(body, /someone\.else@example\.test/, `${part} never names the address`);
+    assert.match(body, /delivered\+someone\.else@resend\.dev/, `${part} never names the address`);
     // \s+ rather than a literal space: the plain-text half hard-wraps the step details
     // at around seventy columns so the hanging indent survives a client that would
     // otherwise re-wrap them to column zero, and the sentence straddles a break.
@@ -579,11 +698,11 @@ test("A30: the Resend request carries the address in the body AND the envelope",
     "re_test",
   );
   const body = JSON.parse(request.init.body);
-  assert.deepEqual(body.to, ["newparent@example.test"]);
+  assert.deepEqual(body.to, ["delivered+newparent@resend.dev"]);
   // The envelope alone was the old state of affairs, and it is what somebody signed in
   // as a different account never saw.
-  assert.match(body.text, /2\. SIGN IN AS newparent@example\.test/);
-  assert.match(body.html, /<strong>Sign in as newparent@example\.test<\/strong>/);
+  assert.match(body.text, /2\. SIGN IN AS delivered\+newparent@resend\.dev/);
+  assert.match(body.html, /<strong>Sign in as delivered\+newparent@resend\.dev<\/strong>/);
   assert.match(body.text, /Message from Greenfield Preparatory/);
   assert.match(body.html, /Message from Greenfield Preparatory/);
 });
@@ -730,7 +849,7 @@ test("the Resend request carries the idempotency header, the from address and th
   assert.equal(body.from, NOTICE_FROM_ADDRESS);
   assert.equal(body.from, "myClick <support@myclick.camera>");
   assert.equal(NOTICE_FROM_MAILBOX, "support@myclick.camera");
-  assert.deepEqual(body.to, ["parent@example.test"]);
+  assert.deepEqual(body.to, ["delivered+parent@resend.dev"]);
   assert.match(body.subject, /^Greenfield Preparatory has stopped funding/);
   assert.match(body.text, /Greenfield Preparatory/);
 });
