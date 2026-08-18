@@ -4373,6 +4373,11 @@
               "id": "A-T49",
               "text": "Remove a member and read the confirmation wording carefully. It must NOT promise the address is gone everywhere - it is kept in the audit record deliberately, for child-safety traceability, and the words now say so. [A41]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T50",
+              "text": "Have somebody accept an invitation to the Organisation TODAY, then open the Audit log room as a school admin. The join appears - once. Historical joins from the Organisation's first weeks are still there, also once each. [A57]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4604,7 +4609,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0cd6ea49",
+      "tip": "edac899b",
       "deviceBuild": null
     }
   ],
