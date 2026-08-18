@@ -431,9 +431,12 @@ begin
            set used_count = used_count + 1
          where id = v_invitation.id;
 
-        -- The payload deliberately does NOT carry the address. audit_log is not
-        -- erasable through any RPC, so a copy there would outlive every erasure
-        -- ADR-0057 promises.
+        -- The payload deliberately does NOT carry the address. The audit log is retained
+        -- and no RPC erases a row from it, so a copy there would outlive every erasure
+        -- ADR-0057 promises. A41 merged the two audit logs and did not relax this: the ONE
+        -- exception permitted to store a person's address is remove_organisation_member,
+        -- which needs it because removal deletes the row its subject could otherwise be
+        -- resolved from. Joining deletes nothing, so this row stays nameless by id only.
         perform public._audit_append(
             null, 'organisation.member_joined', 'organisation', v_invitation.organisation_id,
             jsonb_build_object('account_id', v_account, 'role', v_invitation.role)

@@ -370,8 +370,9 @@ begin
     -- to the live members table, finds nothing, and renders a bare UUID for the one
     -- act that most needs a name on it.
     select a.detail ->> 'subject_address' into v_email
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.member_removed'
      order by a.created_at desc, a.id desc
      limit 1;

@@ -59,14 +59,11 @@ begin
     get diagnostics v_changed = row_count;
 
     if v_changed then
+        -- A41: one log, one row, same detail as the pair it replaces.
         perform public._audit_append(
             null, 'organisation.seat_change_withdrawn', 'organisation', v_org,
-            jsonb_build_object('request_id', p_request_id)
-        );
-        perform public._organisation_audit_append(
-            v_org,
-            'organisation.seat_change_withdrawn',
-            jsonb_build_object('request_id', p_request_id)
+            jsonb_build_object('request_id', p_request_id),
+            p_audience => 'organisation', p_organisation_id => v_org
         );
     end if;
 end;

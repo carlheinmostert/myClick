@@ -52,11 +52,29 @@ begin
     update public.licence set assignee_id = null where id = p_licence_id;
 
     perform public._release_sponsored_receive(p_licence_id, v_previous);
+
+    -- A41: audited, where since 0010 it wrote nothing. WHO WAS DISPLACED IS THE WHOLE
+    -- POINT of the row: after this returns, assignee_id is null and the database no longer
+    -- holds the answer anywhere, so an unrecorded revoke made a person's seat vanish with
+    -- nothing left to say whose it had been.
+    --
+    -- v_previous is NULL on a revoke of an already-free seat, which is the idempotent
+    -- no-op path. The row is still written, and deliberately: "an owner pressed revoke on
+    -- a seat that was already free" is a real event and an audit that only records the
+    -- effective calls cannot be reconciled against what anybody actually did.
+    --
+    -- Audience operator, no Organisation named — see accept_licence's header for why the
+    -- generic licence family stays out of the Seat-Admin's room.
+    perform public._audit_append(
+        null, 'licence.revoked', 'licence', p_licence_id,
+        jsonb_build_object('previous_assignee_id', v_previous),
+        p_audience => 'operator'
+    );
 end;
 $$;
 
 comment on function public.revoke_licence(uuid) is
-    'data-model.md §7.8 / ADR-0055 — revokes (unassigns) a licence seat (is_licence_owner-gated; idempotent). Locks the seat row before reading its assignee. A sponsored receive entitlement riding on the seat is released with it.';
+    'data-model.md §7.8 / ADR-0055 / A41 — revokes (unassigns) a licence seat (is_licence_owner-gated; idempotent). Locks the seat row before reading its assignee. A sponsored receive entitlement riding on the seat is released with it. Audited since A41 with the DISPLACED assignee, which is the point of the row: once this returns the seat names nobody and the database holds that answer nowhere else. A no-op revoke of an already-free seat is audited too, with a null previous assignee — an audit that recorded only the effective calls could not be reconciled against what an owner actually did.';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.revoke_licence(uuid)           from public, anon;

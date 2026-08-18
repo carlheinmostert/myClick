@@ -89,9 +89,12 @@ begin
         v_org, array['a23-member@test.local'], 'member'::public.organisation_role,
         now() + interval '14 days');
 
+    -- A41: one audit log. The audience predicate is what the Seat-Admin read applies,
+    -- so the test asserts against the same rows the console actually gets.
     select a.action, a.detail into v_action, v_detail
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.members_invited'
      order by a.created_at desc
      limit 1;
@@ -111,8 +114,9 @@ begin
 
     perform public.set_organisation_member_licence(v_org, v_member, 'photographer');
     select count(*) into v_n
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org
+       and a.audience = 'organisation'
        and a.action = 'organisation.licence_set'
        and a.detail->>'to' = 'photographer'
        and a.detail->>'account_id' = v_member::text;

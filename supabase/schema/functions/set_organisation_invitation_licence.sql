@@ -228,18 +228,13 @@ begin
            set held_for_invitation_id = null
          where id = v_current.id;
 
+        -- A41: one log, one row. Same detail as the pair it replaces.
         perform public._audit_append(
             null, 'organisation.seat_reservation_released', 'organisation', p_organisation_id,
             jsonb_build_object('invitation_id', p_invitation_id,
                                'licence_id', v_current.id,
-                               'product', v_current.product)
-        );
-        perform public._organisation_audit_append(
-            p_organisation_id,
-            'organisation.seat_reservation_released',
-            jsonb_build_object('invitation_id', p_invitation_id,
-                               'licence_id', v_current.id,
-                               'product', v_current.product)
+                               'product', v_current.product),
+            p_audience => 'organisation', p_organisation_id => p_organisation_id
         );
     end if;
 
@@ -272,18 +267,13 @@ begin
        set held_for_invitation_id = p_invitation_id
      where id = v_spare;
 
+    -- A41: one log, one row. Same detail as the pair it replaces.
     perform public._audit_append(
         null, 'organisation.seat_reserved', 'organisation', p_organisation_id,
         jsonb_build_object('invitation_id', p_invitation_id,
                            'licence_id', v_spare,
-                           'product', p_product)
-    );
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.seat_reserved',
-        jsonb_build_object('invitation_id', p_invitation_id,
-                           'licence_id', v_spare,
-                           'product', p_product)
+                           'product', p_product),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 
     -- A28. LAST, and on purpose: the reservation above is written first, so a no-spare

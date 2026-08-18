@@ -31,11 +31,27 @@
 --   address — see 0112's header). It goes now, in the same transaction that stamps
 --   closed_at.
 --
---   THIS IS THE ONLY ERASER, and that is deliberate. Removal from an Organisation
---   does NOT erase (ADR-0057 §6): the address is a historical fact about a
---   relationship, and it ends when the person's account ends rather than when one
---   Organisation ejects them. Nothing can re-record afterwards either, because
---   _organisation_contact_email resolves a closed account to NULL.
+--   THIS IS THE ONLY ERASER IN THE TRANSACTIONAL ENVIRONMENT, and that is deliberate.
+--   Removal from an Organisation does NOT erase (ADR-0057 §6): the address is a
+--   historical fact about a relationship, and it ends when the person's account ends
+--   rather than when one Organisation ejects them. Nothing can re-record afterwards
+--   either, because _organisation_contact_email resolves a closed account to NULL.
+--
+--   IT DOES NOT REACH THE AUDIT ENVIRONMENT, AND THE QUALIFIER ABOVE IS NEW BECAUSE OF
+--   A41. "The only eraser" was always a claim about live rows, but while there were two
+--   audit logs it was easy to read as a claim about everything. There is one log now
+--   (0133), and remove_organisation_member writes a removed member's recorded address
+--   onto its audit row so the entry can still name who it was about once the membership
+--   row is gone (A29 / ADR-0059). Closing an account does not delete that row.
+--
+--   That is the founder's settled carve-out, not an oversight: erasure clears the
+--   TRANSACTIONAL environment, and the AUDIT environment is retained for child-safety
+--   traceability, never used to populate a list and never used to contact anybody
+--   (ADR-0057 §8, amended 2026-08-17). A retention period for audit rows carrying an
+--   address is OWED and not set; it is backlogged as A42. Until it lands, this function
+--   is the answer to "erase my address" for every live surface and is NOT the answer for
+--   the audit trail — which is what a POPIA s.24 response has to be told, and why this
+--   header says so instead of leaving the stronger reading available.
 -- ---------------------------------------------------------------------------
 create or replace function public.close_account()
 returns void
@@ -73,7 +89,7 @@ end;
 $$;
 
 comment on function public.close_account() is
-    'data-model.md §7.2 — soft-deletes the caller''s account (30-day window precedes hard-delete; PROTOCOL.md §8.5). ADR-0057: it ALSO erases, immediately, every address an Organisation holds for this account, because the hard-delete sweep that window refers to has never been built. The membership rows survive: belonging is the Organisation''s record, the address is the account holder''s.';
+    'data-model.md §7.2 — soft-deletes the caller''s account (30-day window precedes hard-delete; PROTOCOL.md §8.5). ADR-0057: it ALSO erases, immediately, every address an Organisation holds for this account, because the hard-delete sweep that window refers to has never been built. The membership rows survive: belonging is the Organisation''s record, the address is the account holder''s. IT IS THE ONLY ERASER IN THE TRANSACTIONAL ENVIRONMENT AND REACHES NO FURTHER: since A41 (0133) there is one audit log, and a removed member''s recorded address written onto an organisation.member_removed row (A29 / ADR-0059) is retained under the audit carve-out — erasure clears the transactional environment, the audit environment is kept for child-safety traceability and never used to contact anybody (ADR-0057 §8). A retention period for those rows is owed and not set (A42).';
 
 -- EXECUTE posture, replayed in migration order. Never widen these.
 revoke execute on function public.close_account()                              from public, anon;

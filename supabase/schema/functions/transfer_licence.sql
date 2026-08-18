@@ -136,6 +136,22 @@ begin
     if v_previous is distinct from p_new_assignee then
         perform public._release_sponsored_receive(p_licence_id, v_previous);
     end if;
+
+    -- A41: audited, where since 0010 it wrote nothing. BOTH ENDS ON ONE ROW, because a
+    -- transfer is the one licence act that is only legible as a pair: this function is
+    -- deliberately unguarded on the occupied slot — re-pointing a seat somebody holds is
+    -- its entire job — so "who lost it" and "who got it" are equally the event, and a row
+    -- naming only the arrival would describe a displacement as a grant.
+    --
+    -- Audience operator, no Organisation named — see accept_licence's header.
+    perform public._audit_append(
+        null, 'licence.transferred', 'licence', p_licence_id,
+        jsonb_build_object('previous_assignee_id', v_previous,
+                           'assignee_id', p_new_assignee,
+                           'product', v_product,
+                           'kind', v_kind),
+        p_audience => 'operator'
+    );
 end;
 $$;
 

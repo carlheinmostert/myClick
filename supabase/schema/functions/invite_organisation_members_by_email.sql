@@ -176,16 +176,26 @@
 -- sets email_state = 'pending'; the drain (claim_organisation_invitation_emails)
 -- sends through the shared Resend rail (ADR-0056).
 --
--- ONE AUDIT ROW FOR THE WHOLE BATCH, AND NO ADDRESS IN IT. public.audit_log is not
--- erasable through any RPC, so an address written there would outlive every erasure
+-- ONE AUDIT ROW FOR THE WHOLE BATCH, AND NO ADDRESS IN IT. public.audit_log is retained
+-- and no RPC erases a row from it, so an address written there would outlive every erasure
 -- ADR-0057 promises. The count, the number actually invited and the role are enough
--- to answer "who did this and how big was it" without creating an inerasable PII
--- store. accept_organisation_invitation states the same rule for the same reason.
+-- to answer "who did this and how big was it" without turning the log into an address
+-- book. accept_organisation_invitation states the same rule for the same reason.
 -- A28 adds the product asked for and how many seats it actually reserved — both are
 -- counts and a product name, so the rule is untouched, and "we bought twelve seats
 -- and forty people were invited" is exactly the question an audit is for.
 --
--- EVERY RESERVATION IS ALSO AUDITED INDIVIDUALLY, with the same two events
+-- A41 (2026-08-15) DID NOT RELAX THIS, AND IT IS WORTH SAYING WHY, BECAUSE IT NARROWED THE
+-- ONE EXCEPTION RATHER THAN WIDENING IT. Merging organisation_audit_log into audit_log means
+-- there is no longer a "less permanent" audit table to put personal data in — A29's carve-out
+-- for a REMOVED MEMBER's recorded address now lands in the retained log, on the founder's
+-- settled reasoning that erasure clears the transactional environment while the audit
+-- environment is kept for child-safety traceability. That exception stays exactly one writer
+-- wide (remove_organisation_member, which destroys the row its subject could otherwise be
+-- resolved from). An INVITEE is not that case: nothing about inviting somebody deletes a
+-- record, so nothing here needs a name to stay legible, and this batch row still carries none.
+--
+-- EVERY RESERVATION IS ALSO AUDITED INDIVIDUALLY, with the same event
 -- set_organisation_invitation_licence writes (organisation.seat_reserved). "Who gave
 -- this person a seat" must be answerable whether the seat was allocated at the invite
 -- modal or from the Members row a week later, and a batch-level count cannot answer
@@ -398,18 +408,13 @@ begin
                set held_for_invitation_id = v_new
              where id = v_spare;
 
+            -- A41: one log, one row. Same detail as the pair it replaces.
             perform public._audit_append(
                 null, 'organisation.seat_reserved', 'organisation', p_organisation_id,
                 jsonb_build_object('invitation_id', v_new,
                                    'licence_id', v_spare,
-                                   'product', p_product)
-            );
-            perform public._organisation_audit_append(
-                p_organisation_id,
-                'organisation.seat_reserved',
-                jsonb_build_object('invitation_id', v_new,
-                                   'licence_id', v_spare,
-                                   'product', p_product)
+                                   'product', p_product),
+                p_audience => 'organisation', p_organisation_id => p_organisation_id
             );
 
             v_reserved := v_reserved + 1;
@@ -439,8 +444,10 @@ begin
         return next;
     end loop;
 
-    -- ONE row for the batch, and NO ADDRESS in it. See the header: audit_log is not
-    -- erasable through any RPC.
+    -- ONE row for the batch, and NO ADDRESS IN IT. See the header. A41 collapsed the pair
+    -- that used to write this identical detail to both logs; the rule about what may go in
+    -- it is unchanged and, if anything, firmer, since there is now only one destination and
+    -- it is the retained one.
     perform public._audit_append(
         null, 'organisation.members_invited', 'organisation', p_organisation_id,
         jsonb_build_object('count', array_length(p_addresses, 1),
@@ -449,32 +456,14 @@ begin
                            'product', p_product,
                            'seats_reserved', v_reserved,
                            'awaiting_seat', v_awaiting,
-                           -- A30: WHETHER there was a message, never WHAT it said.
-                           -- audit_log is not erasable through any RPC, so the
-                           -- administrator's own words written here would outlive
-                           -- every erasure ADR-0057 promises, exactly as an address
-                           -- would. A boolean answers "was one attached" and stores
-                           -- nothing a person wrote.
-                           'message', v_message is not null)
-    );
-
-    -- Organisation audit (A24): counts only — never addresses (ADR-0057).
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.members_invited',
-        jsonb_build_object('count', array_length(p_addresses, 1),
-                           'invited', v_invited,
-                           'role', v_role,
-                           'product', p_product,
-                           'seats_reserved', v_reserved,
-                           'awaiting_seat', v_awaiting,
-                           -- A30: WHETHER there was a message, never WHAT it said.
-                           -- audit_log is not erasable through any RPC, so the
-                           -- administrator's own words written here would outlive
-                           -- every erasure ADR-0057 promises, exactly as an address
-                           -- would. A boolean answers "was one attached" and stores
-                           -- nothing a person wrote.
-                           'message', v_message is not null)
+                           -- A30: WHETHER there was a message, never WHAT it said. The
+                           -- audit environment is retained and there is no RPC that erases
+                           -- a row from it, so an administrator's own words written here
+                           -- would outlive every erasure ADR-0057 promises, exactly as an
+                           -- invitee's address would. A boolean answers "was one attached"
+                           -- and stores nothing a person wrote.
+                           'message', v_message is not null),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 
     -- Kick the Resend drain in the same transaction as the mint. Cron remains the

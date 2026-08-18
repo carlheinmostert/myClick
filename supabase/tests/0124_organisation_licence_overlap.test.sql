@@ -105,8 +105,9 @@ begin
         'A: receive no longer admits after photographer assign';
 
     select count(*) into v_n
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org_a
+       and a.audience = 'organisation'
        and a.action = 'organisation.streaming_superseded_by_photographer'
        and a.detail->>'account_id' = v_member::text;
     assert v_n >= 1, 'A: no streaming_superseded_by_photographer audit on org A';
@@ -158,8 +159,9 @@ begin
     assert v_assg is null, 'B: Org A streaming seat survived Org B photographer assign';
 
     select count(*) into v_n
-      from public.organisation_audit_log a
+      from public.audit_log a
      where a.organisation_id = v_org_a
+       and a.audience = 'organisation'
        and a.action = 'organisation.streaming_superseded_by_photographer'
        and a.detail->>'licence_id' = v_stream::text;
     assert v_n >= 1, 'B: Org A did not get a supersession audit for its dropped streaming seat';

@@ -338,6 +338,18 @@ begin
      where organisation_id = p_organisation_id
        and state = 'open';
 
+    -- A41: ONE row, and this pair was ASYMMETRIC, so the collapse had a choice to make.
+    -- The operator half carried the BEFORE counts; the Organisation half did not. The
+    -- surviving row carries them, because they are the school's own inventory a moment
+    -- before its own order and reading "eight photographer seats became twelve" is the
+    -- whole point of auditing a target-count order — an order that states only the target
+    -- cannot be checked against what it replaced. Nothing withheld from a Seat-Admin was
+    -- withheld for a privacy reason; the asymmetry was an artefact of writing the same
+    -- event twice by hand.
+    --
+    -- invoice_number is null and stays null on this row. _audit_append takes it at INSERT
+    -- and the log is append-only, so an invoice raised later arrives on a LATER row --
+    -- settle_organisation_seat_order's -- rather than being back-filled onto this one.
     perform public._audit_append(
         null, 'organisation.seat_order_placed', 'organisation', p_organisation_id,
         jsonb_build_object('order_id', v_order_id,
@@ -346,22 +358,8 @@ begin
                            'photographer_seats_after', p_photographer_seats,
                            'streaming_seats_after', p_streaming_seats,
                            'flow_pack_topup_gb', v_topup,
-                           'monthly_total_incl_vat', q.monthly_total_incl_vat)
-    );
-
-    -- The Organisation-visible half. invoice_number is null and stays null on this
-    -- row: _organisation_audit_append takes it at INSERT and the log is append-only,
-    -- so an invoice raised later arrives on a LATER row rather than being back-filled
-    -- onto this one.
-    perform public._organisation_audit_append(
-        p_organisation_id,
-        'organisation.seat_order_placed',
-        jsonb_build_object('order_id', v_order_id,
-                           'photographer_seats_after', p_photographer_seats,
-                           'streaming_seats_after', p_streaming_seats,
-                           'flow_pack_topup_gb', v_topup,
                            'monthly_total_incl_vat', q.monthly_total_incl_vat),
-        null
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 
     -- THE SOFT CAP IS AN ALERT, NOT A BRAKE. The order above has already provisioned;
@@ -369,19 +367,13 @@ begin
     -- on the one above, so a query for "which schools crossed the cap" is a filter on
     -- action rather than a search inside a jsonb blob.
     if q.exceeds_soft_cap then
+        -- A41: one log, one row. Same detail as the pair it replaces.
         perform public._audit_append(
             null, 'organisation.seat_order_over_soft_cap', 'organisation', p_organisation_id,
             jsonb_build_object('order_id', v_order_id,
                                'monthly_total_incl_vat', q.monthly_total_incl_vat,
-                               'soft_cap_amount_incl_vat', q.soft_cap_amount_incl_vat)
-        );
-        perform public._organisation_audit_append(
-            p_organisation_id,
-            'organisation.seat_order_over_soft_cap',
-            jsonb_build_object('order_id', v_order_id,
-                               'monthly_total_incl_vat', q.monthly_total_incl_vat,
                                'soft_cap_amount_incl_vat', q.soft_cap_amount_incl_vat),
-            null
+            p_audience => 'organisation', p_organisation_id => p_organisation_id
         );
     end if;
 

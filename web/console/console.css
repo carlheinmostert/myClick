@@ -438,6 +438,18 @@
     letter-spacing: -0.02em;
   }
 
+  /* A standing statement about the room itself — not a notice, which is about a write
+     that just happened and clears. This is always there and must read as background:
+     muted, one size down, and it sits between the heading and whatever the room shows.
+     A41 added the first one, on the Audit log room, to say how long those rows live. */
+  .room-note {
+    margin: -6px 0 20px;
+    max-width: 62ch;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--muted);
+  }
+
   /* Quiet breadcrumb: Org / Room. Org is the overview link. */
   .crumb {
     display: flex;

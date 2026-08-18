@@ -569,6 +569,17 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
     // a soft flag and is false now: the row is deleted, there is no Reinstate
     // control, and re-inviting them is the whole of the way back.
     //
+    // AND IT NO LONGER SAYS THE ADDRESS "GOES", BECAUSE IT DOES NOT. A41 (2026-08-15)
+    // merged organisation_audit_log into public.audit_log, so the copy of the address
+    // that remove_organisation_member writes onto its audit row now sits in the retained
+    // log. It always sat in an audit log — nothing has ever deleted an audit row in this
+    // schema — but while there were two tables the sentence was at least arguable. It is
+    // not any more, and ADR-0057 §8 is explicit that this console "must never promise that
+    // anything is forgotten everywhere", so the dialog names the one place it is kept and
+    // why. Retention there is indefinite until A42 lands a period; the copy will need one
+    // more pass when it does, and saying "for now" is what keeps that honest rather than
+    // implying the arrangement is settled.
+    //
     // IT ALSO SAYS WHAT THE INVITATION CANCELLATION CANNOT COVER. Removal cancels
     // live invitations addressed to the address on record, which is what stops a
     // departed member walking back in on a link they already hold. It cannot do that
@@ -592,7 +603,7 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
       return perform({
         confirmWith: {
           title: `Remove ${memberLabel} from ${organisationName}?`,
-          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
+          body: `${seatSentence(seatsHeld)} Their record here is deleted, not archived: what they held, when they joined and the address we had for them all go from your Members table. The audit log keeps this removal, and it names them by the address you had on record, so the entry still says who it was about — we keep that for now, and we never use it to contact anybody. Any live invitation to that address is cancelled too, so they cannot let themselves back in.${gap} Bringing them back means inviting them again, like anybody else. Any streaming access those seats were funding ends unless the person pays for themselves, and everybody affected is emailed.`,
           confirmLabel: "Remove them",
         },
         call: () => api.removeOrganisationMember(organisationId, accountId),
