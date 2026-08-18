@@ -22,6 +22,10 @@ Removal from the Organisation does **not** erase it; closing the account does, i
 **Amended 2026-08-14 by [ADR-0059](0059-removing-an-organisation-member-deletes-the-record.md):**
 removal now **deletes the membership row**, so the address goes with it — see
 [§6](#6-removal-deletes-the-record-a29-and-closing-the-account-erases-what-survives).
+**Amended 2026-08-18 (founder decision A41):** there is now **one** audit log, and the copy of the
+address that removal writes onto the audit row persists in it **indefinitely, until a retention
+policy is decided** — §6.2's two limits are corrected in place and neither promise survives as
+written.
 **Neither a member-facing view of the recorded address nor a member-facing erasure right is shipped;
 both are owed** — see [§8](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right).
 Implemented by migration `0112`. Amends
@@ -214,10 +218,31 @@ and that reading has to survive the delete or the delete is not acceptable. It s
 onto `organisation_audit_log`. ADR-0059 §4 carries that decision and its cost. Two limits belong
 here, because they are limits on *this* ADR's promises:
 
-- The audit copy goes to `organisation_audit_log` **only**, never to `public.audit_log`, which no RPC
-  can erase and which would therefore outlive every erasure this ADR promises.
+- ~~The audit copy goes to `organisation_audit_log` **only**, never to `public.audit_log`, which no RPC
+  can erase and which would therefore outlive every erasure this ADR promises.~~
+  **SUPERSEDED 2026-08-18 by founder decision A41.** Migration `0133` merged
+  `organisation_audit_log` into `public.audit_log` and dropped it, so there is one audit log and the
+  address is written into that one. The distinction this limit rested on **was never real**: nothing
+  has ever deleted an audit row in this schema, in either table, so `organisation_audit_log` was not
+  erasable and never had been. The merge did not take away a protection — it removed a distinction
+  that existed only on paper. Carl's reason for merging is structural rather than tidiness: audit is
+  owed to accounts in **no** Organisation at all — somebody who just bought a licence on Apple — and
+  a table keyed on a NOT NULL `organisation_id` can never hold that person's row. See
+  [ADR-0059 §4.1](0059-removing-an-organisation-member-deletes-the-record.md#41-amendment-2026-08-18-a41-the-two-logs-merged-and-limit-1-is-superseded).
 - **A retention period for those rows is owed and is not set.** ADR-0059 §5 records it as an open
-  obligation rather than inventing a number.
+  obligation rather than inventing a number. **Still true on 2026-08-18, and now the whole of the
+  answer.** No period has been decided and nothing sweeps audit rows, so a removed member's recorded
+  address is **retained indefinitely until a retention policy is decided**; it is backlogged as A42.
+
+  **What this ADR can and cannot promise about that copy, stated plainly.** This section's promise is
+  scoped to the **transactional** environment. Removal deletes the membership row and the address on
+  it; `close_account` clears the address from every Organisation the person is still a member of.
+  Neither reaches the audit row, and no RPC does. That is not an oversight — it is the carve-out
+  settled on 2026-08-17 and recorded in
+  [§8](#8-what-is-owed-the-members-own-view-of-it-and-their-erasure-right): the audit environment is
+  retained deliberately, for child-safety traceability and evidence, and is never used to populate a
+  list or to contact anybody. §8's rule that this product must never promise that anything is
+  forgotten everywhere is what these two paragraphs exist to obey.
 
 ### 6.3 What removal now destroys, stated plainly
 

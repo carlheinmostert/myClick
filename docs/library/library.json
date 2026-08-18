@@ -1043,6 +1043,11 @@
           "desc": "Defines myClick's two obscuring concepts and keeps them distinct: the FACE MOSAIC is the privacy floor (an unknown face is always obscured), while the OBSCURE EXTENT beyond the face (whole-body vs face-only) is aesthetic. Makes the depth-of-field Refine brush bidirectional (soften and sharpen) and specifies that sharpening a whole-body-melted stranger narrows their extent to face-only — body back in the composition, face still mosaic'd — never below. Records the invariant (face-only is the hard floor; a stranger's face is never sharp; aesthetic only; per-person independence), how it is enforced structurally, the render mechanics, scope boundaries, and the tests that prove it. Approved 2026-07-12."
         },
         {
+          "file": "docs/engineering/org-a19-portal-e2e-note.md",
+          "title": "Organisation portal E2E \u2014 branch note (A19)",
+          "desc": "What the A19 Playwright harness landed for the Organisation portal, how to run it, and the empirical leftovers \u2014 including the correction that RESEND_ENDPOINT is set nowhere in the repository, so every deployment including staging sends through real Resend, and the reserved-name guard that now refuses undeliverable test addresses at the request builder."
+        },
+        {
           "file": "docs/engineering/2026-07-13-r2-blob-storage-migration-plan.md",
           "title": "R2 blob-storage migration plan",
           "desc": "The phased plan to move encrypted stream-blob bytes from Supabase Storage to Cloudflare R2 (ADR-0041) and wire in the ADR-0042 Flow delivery meter, built on X69's live v7 edge function. Supabase stays the control plane (gates, metadata, meter); R2 is the blind data plane; bytes flow device-to-R2 directly, never proxied. Covers the edge-fn S3 pre-signing swap, the crypto-shred re-route (discard the wrapped key immediately, queue the R2 object delete), the Flow meter placed in fetch_stream_blob_ciphertext once per recipient, and the Swift upload change — phased with per-phase device round-trip verification."
