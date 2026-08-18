@@ -25,21 +25,49 @@ enum PublishDebugLog {
     static let sessionID = "569bca"
     static let ingestURL = "http://192.168.0.189:7334/ingest/18e74430-9d6f-4516-9f07-a8b8699ece5b"
 
-    /// Emit one event. `hypothesisId` tags the hypothesis this line tests (H1/H2/H3/H4/H5).
-    /// `payload` is the structured body — keep values primitive (String/Int/Bool/UUID) so it
-    /// serialises cleanly to JSON.
-    static func event(_ event: String,
+    /// Emit one event. `eventName` is the durable label the log analysis greps for. `hypothesisId`
+    /// tags the hypothesis this line tests (H1/H2/H3/H4/H5). `payload` is the structured body —
+    /// keep values primitive (String/Int/Bool/UUID) so it serialises cleanly to JSON.
+    static func event(_ eventName: String,
                       hypothesisId: String,
                       clickID: UUID? = nil,
                       clickName: String? = nil,
                       captureID: UUID? = nil,
                       payload: [String: Any] = [:]) {
+        emit(eventName, hypothesisId: hypothesisId, clickID: clickID,
+             clickName: clickName, captureID: captureID, payload: payload)
+    }
+
+    /// A convenience for the fail-loud catch blocks: capture the EXACT error type + reason so H5
+    /// (reason discarded) is refuted or confirmed with cited evidence. The `errorDescription` is
+    /// merged into the payload under the `errorDescription` key.
+    static func failure(_ eventName: String,
+                        hypothesisId: String,
+                        clickID: UUID? = nil,
+                        clickName: String? = nil,
+                        captureID: UUID? = nil,
+                        errorDescription: String,
+                        payload: [String: Any] = [:]) {
+        var p = payload
+        p["errorDescription"] = errorDescription
+        emit(eventName, hypothesisId: hypothesisId, clickID: clickID,
+             clickName: clickName, captureID: captureID, payload: p)
+    }
+
+    /// The actual emit — shared by `event` and `failure`. Builds the NDJSON body and fire-and-forgets
+    /// the POST. Never throws, never blocks the caller's actor (the detached Task hops off).
+    private static func emit(_ eventName: String,
+                             hypothesisId: String,
+                             clickID: UUID?,
+                             clickName: String?,
+                             captureID: UUID?,
+                             payload: [String: Any]) {
         let seq = counter.increment()
         var body: [String: Any] = [
             "sessionId": sessionID,
             "seq": seq,
             "ts": ISO8601DateFormatter().string(from: Date()),
-            "event": event,
+            "event": eventName,
             "hypothesisId": hypothesisId
         ]
         if let clickID { body["clickID"] = clickID.uuidString }
@@ -47,19 +75,6 @@ enum PublishDebugLog {
         if let captureID { body["captureID"] = captureID.uuidString }
         for (k, v) in payload { body[k] = v }
         post(body)
-    }
-
-    /// A convenience for the fail-loud catch blocks: capture the EXACT error type + reason so H5
-    /// (reason discarded) is refuted or confirmed with cited evidence.
-    static func failure(_ event: String,
-                        hypothesisId: String,
-                        clickID: UUID? = nil,
-                        clickName: String? = nil,
-                        errorDescription: String,
-                        payload: [String: Any] = [:]) {
-        var p = payload
-        p["errorDescription"] = errorDescription
-        event(event, hypothesisId: hypothesisId, clickID: clickID, clickName: clickName, payload: p)
     }
 
     private static func post(_ body: [String: Any]) {
@@ -75,8 +90,8 @@ enum PublishDebugLog {
     }
 }
 
-/// A monotonic int counter (thread-safe). `OSAtomicIncrement32` is deprecated but the simplest
-/// zero-dependency counter; roll our own via a lock to stay clean.
+/// A thread-safe monotonic int counter — the per-session event sequence so out-of-order arrivals
+/// at the ingest server are sortable. Zero-dependency (a lock + an int).
 private final class Counter {
     private var value = 0
     private let lock = NSLock()

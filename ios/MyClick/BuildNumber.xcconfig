@@ -1,4 +1,4 @@
 // GENERATED FILE — do not edit, do not commit.
 // Written by ios/scripts/generate-build-info.sh; keeps CFBundleVersion in lock-step
 // with the on-screen build number (both derive from the git commit count).
-CURRENT_PROJECT_VERSION = 1112
+CURRENT_PROJECT_VERSION = 1116
