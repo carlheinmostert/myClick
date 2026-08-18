@@ -75,6 +75,23 @@ export function productLabel(product) {
   return PRODUCT_LABELS[product] || String(product);
 }
 
+// WHAT A PLAIN MEMBER READS IN THE LICENCE COLUMN (A45).
+//
+// It used to be productLabel alone, which printed the bare word "None" over a member
+// the Organisation funds nothing for -- the exact blank this whole item exists to
+// remove, and worse without a control: an admin at least has three marks to read,
+// while a plain member had one word conflating "nobody has decided" with "they are on
+// their own". So the floor's own words go here too.
+//
+// AND THE SAME PREDICATE DECIDES IT. A dead invitation and a residue row still read
+// "None", because the positive statement is a claim about an arrived member and
+// licenceFloorApplies is where that is settled once.
+export function readOnlyLicenceLabel(row) {
+  const product = row.licence_product ?? null;
+  if (product !== null) return productLabel(product);
+  return licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : productLabel(null);
+}
+
 // A timestamp shown as a plain date. No locale, no relative phrasing: an
 // administrator comparing this against a database row wants the same characters
 // on both screens.
@@ -480,6 +497,53 @@ export function irisGlyph(px, key) {
   );
 }
 
+// THE FLOOR'S MARK (A45), and the only one of the three that does not draw a
+// product -- because at this rung there is no product. The rung says the Organisation
+// funds nothing for this person and that they are here on their own, so the mark is
+// the person: a head and shoulders, alone in the frame.
+//
+// APPLE'S LOGO IS RULED OUT AND THE WORDS CARRY THE APP STORE INSTEAD. The button is a
+// DECLARATION of what the Organisation is doing, never an INDICATOR that anybody has
+// bought anything -- this console cannot see a member's App Store account and must
+// never look as though it can. An Apple mark on a lit button would read as a receipt,
+// which is both a lie and a leak of somebody's private purchasing onto their
+// Organisation's screen. The mechanism is named in the title and the aria-label, in
+// words that cannot be mistaken for a verification.
+//
+// SAME FRAME AND SAME INK AS THE OTHER TWO. `px` is the HEIGHT and the width follows
+// the canonical 22:38 frame, exactly as streamGlyph and irisGlyph do, so all three
+// marks are optically one size in the group and none has to be nudged against the
+// others. Everything is `currentColor` at full strength, so the mark inverts with the
+// button when `aria-pressed="true"` fills it and sets `color: var(--bg)`.
+//
+// NO DEFS AND NO ids, WHICH IS THE POINT RATHER THAN AN OMISSION. irisGlyph has to
+// mint a per-instance id because its blade is drawn once and `<use>`d seven times, and
+// a `<use>` resolves against the WHOLE DOCUMENT -- forty rows sharing one name would
+// have thirty-nine of them referencing the first row's path. This mark is two closed
+// paths and references nothing, so it carries no document-wide name to collide on and
+// needs no key.
+//
+// TWO PATHS, AND THE HEAD IS DELIBERATELY NOT A `<circle>`. The rain owns every
+// `<circle>` in this cell, which is what makes "36 dots and nothing else" a statement
+// worth asserting; a head drawn as a circle element would quietly cost the suite that
+// invariant for no gain in the drawing.
+//
+// IT IS BUILT TO BE SWAPPED. The geometry is two named constants and the drawing is
+// four lines -- if a later eye reads something else more clearly at 34x30, this is the
+// whole of what changes.
+const SOLO_HEAD = "M4.8 11.5a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0Z";
+const SOLO_SHOULDERS = "M1.6 35.5C1.6 26.9 5.8 20.9 11 20.9C16.2 20.9 20.4 26.9 20.4 35.5Z";
+
+export function soloGlyph(px) {
+  const w = px * (22 / 38);
+  return (
+    `<svg class="glyph" data-solo width="${w.toFixed(1)}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
+    `<path d="${SOLO_HEAD}" fill="currentColor"/>` +
+    `<path d="${SOLO_SHOULDERS}" fill="currentColor"/>` +
+    `</svg>`
+  );
+}
+
 // THE CHANGE COLUMN'S MARKS. Line drawings on a 22x20 box, monochrome, inheriting
 // the button's colour so hover and focus move them with everything else.
 //
@@ -763,10 +827,20 @@ export function awaitingSeatNote(status) {
   // licenceWords, and tip() escapes each line -- a <span> here would render as
   // literal angle brackets inside the hint.
   //
-  // "Release both" rather than "pick None": A33 replaced the three-way select with
-  // two toggles, so withdrawing the promise is now two releases and there is no None
-  // to pick. The copy has to describe the control that is actually on the row.
-  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. Give them one here and the email goes straight out; release both and the invitation goes with no licence.`;
+  // A45 -- IT NAMES CANCEL, BECAUSE "RELEASE BOTH" WAS AN ACT THIS ROW CANNOT DO.
+  // The line used to end "release both and the invitation goes with no licence",
+  // written when A33 replaced the three-way select with two toggles. On an awaiting
+  // row BOTH TOGGLES ARE ALREADY DARK -- that is what awaiting means, licence_product
+  // is null -- so there is nothing on this row to release, and neither toggle sends
+  // null from the bottom rung. It was pointing at a way out that does not exist.
+  //
+  // A45 GIVES MEMBERS A FLOOR BUTTON AND DELIBERATELY DOES NOT GIVE ONE TO THIS ROW.
+  // "This person is a member of the Organisation and funds themselves" is a claim
+  // about somebody who has ARRIVED; on an invitation it would assert something
+  // unknowable. So this row keeps two rungs, and the only other way it ends is the
+  // Cancel button memberActions puts beside it -- which is true, reachable, and the
+  // one act an awaiting row actually offers.
+  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. Give them one here and the email goes straight out; cancel it instead and the promise is withdrawn.`;
 }
 
 export function heldSeatNote(product) {
@@ -826,18 +900,28 @@ export function noSpareSentence(product) {
 // be honoured, so it is barred rather than allowed and refused.
 //
 // IT NAMES THE WAY OUT, because there is one and an administrator who is not told it
-// concludes the seat is stuck. Streaming's own toggle still releases outright, and
-// releasing costs nothing.
-export function noStepDownSentence() {
+// concludes the seat is stuck. Releasing outright costs nothing, whichever button
+// does it.
+//
+// A45 -- WHICH BUTTON THAT IS NOW DEPENDS ON THE ROW, so the sentence takes the row
+// rather than pointing everybody at Streaming. A member's row has a floor button
+// under Streaming and it is the one that SAYS what the press does; an invitation's
+// row does not get one (see licenceFloorApplies), so on that row Streaming is still
+// the release and still the truthful answer. One sentence naming the wrong control
+// on half the table would be worse than the two it replaces.
+export function noStepDownSentence(row) {
+  const release = licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : "Streaming";
   return (
     "Photographer cannot be turned off here: stepping down leaves them on a streaming " +
-    "seat and no streaming seat is spare. Press Streaming to take the seat back " +
+    `seat and no streaming seat is spare. Press ${release} to take the seat back ` +
     "altogether, which costs nothing."
   );
 }
 
-// THE LADDER (A40). One axis, three rungs -- no licence, then streaming, then
-// photographer -- and the two buttons are the two rungs above the bottom.
+// THE LADDER (A40, given its bottom rung a button in A45). One axis, three rungs --
+// their own, then streaming, then photographer -- and since A45 a member's row draws
+// a button for each of the three. The bottom rung was always in this array; what it
+// lacked was somewhere to press.
 //
 // A PHOTOGRAPHER LICENCE INCLUDES STREAMING (ADR-0042: R99 includes R49), and until A40
 // this column said the opposite with its shape. Two mutually exclusive toggles drew
@@ -850,6 +934,63 @@ const rungOf = (product) => {
   return rung < 0 ? 0 : rung;
 };
 
+// THE FLOOR RUNG'S NAME, IN THE DOM AND IN PROSE (A45).
+//
+// WHAT IT IS: a positive statement that this person is a member of the Organisation
+// and funds themselves. Both marks dark used to say that by saying nothing, which
+// left an administrator to infer the App Store from an absence -- and left the same
+// blank standing for "we have not decided yet".
+//
+// WHAT IT IS NOT: an indicator that anybody has actually subscribed. It is a
+// DECLARATION of admin intent and nothing else. It is lit by default for every
+// member the Organisation funds nothing for, which is correct precisely because it
+// says what the ORGANISATION is doing rather than what the member has done -- reading
+// a member's App Store account would leak their private purchasing to their
+// Organisation, and this console cannot and must not see it.
+//
+// THE DOM TOKEN IS DELIBERATELY NOT ON THE LADDER. licenceLadderTarget does
+// `LADDER.indexOf(product)` and guards `rung < 1`, so "own" resolves to -1 and the
+// press targets null -- the same answer rung 0 gives, and the only answer this button
+// can ever have. It is not spelled "null" because a data attribute holding the string
+// "null" is the kind of thing that reads as a bug in devtools.
+export const LICENCE_FLOOR_PRODUCT = "own";
+export const LICENCE_FLOOR_LABEL = "Their own";
+
+// WHOSE ROW GETS THE FLOOR, asked in one place because the control and the plain
+// member's read-only cell have to agree about it.
+//
+// AN INVITATION DOES NOT GET IT. "This person is a member of the Organisation and
+// funds themselves" is a claim about somebody who has ARRIVED; on a row for somebody
+// who has not, it would assert something nobody can know -- they may have no Apple
+// account, no device, and no intention of joining. A held seat is a promise the
+// Organisation has made; "they are on their own" is a fact about a person, and this
+// table only has that fact once they are in it.
+//
+// NOR DOES RESIDUE. member_status is asked directly rather than through
+// licenceIsWritable because this predicate is also read on the plain member's cell,
+// where no control is drawn and licenceIsWritable is never consulted.
+export function licenceFloorApplies(row) {
+  return row.row_kind !== "invitation" && row.member_status === "active";
+}
+
+// WHAT THE FLOOR SAYS ON HOVER AND TO A SCREEN READER (A45).
+//
+// IT NAMES THE RUNG, NOT THE CURRENT TRUTH, which is the rule the other two toggles
+// already follow: "Streaming for alice@..." is the name of that rung whether the mark
+// is lit or dark, and aria-pressed is what says which way it is set. A declarative
+// "the Organisation funds nothing for them" as the whole name would contradict itself
+// the moment the button was dark.
+//
+// AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK. "Whatever they use" is
+// careful: this console has not checked and cannot check whether they have bought
+// anything, so the sentence names where they would pay for it and claims no purchase.
+export function licenceFloorWords(who) {
+  return (
+    `${LICENCE_FLOOR_LABEL}, for ${who} - this Organisation funds nothing for them. ` +
+    "Whatever they use, they pay for themselves through the App Store."
+  );
+}
+
 // WHAT A PRESS ASKS THE SERVER FOR. Each button owns a rung: pressing it while the row
 // is AT OR ABOVE that rung steps down to the rung below, and pressing it from below
 // climbs to it. That one rule is every case the founder settled --
@@ -858,6 +999,12 @@ const rungOf = (product) => {
 //   Photographer while held                      -> streaming     (a REAL seat, kept)
 //   Streaming while held, at either rung         -> null          (both go dark)
 //   Streaming from nothing                       -> streaming
+//   Their own, from either rung above            -> null          (the release)
+//
+// A45 -- THE FLOOR NEEDED NO CODE HERE AND STILL DOES NOT. Its data-product is "own",
+// which is not on the LADDER, so `indexOf` answers -1 and the `rung < 1` guard below
+// returns null: the release, free, whatever the row holds and whatever is spare. The
+// guard was already the floor's arithmetic; A45 only gave the rung a button.
 //
 // -- and it INVERTS what the two buttons used to send, deliberately. The pressed
 // Photographer sent null and now sends streaming; Streaming on a photographer row sent
@@ -875,9 +1022,20 @@ export function licenceLadderTarget(current, product) {
   return rungOf(current) >= rung ? LADDER[rung - 1] : product;
 }
 
-// THE LICENCE COLUMN (A35, made a LADDER in A40). TWO TOGGLES AND NO None BUTTON --
-// Streaming and Photographer, each one `<button type="button" aria-pressed>` inside a
-// `role="group"`. NEITHER PRESSED IS NO LICENCE.
+// THE LICENCE COLUMN (A35, made a LADDER in A40, given its floor a button in A45).
+// THREE TOGGLES ON A MEMBER'S ROW AND STILL NO None BUTTON -- Their own, Streaming and
+// Photographer, each one `<button type="button" aria-pressed>` inside a `role="group"`.
+//
+// A45 -- THE BOTTOM RUNG IS A POSITIVE STATEMENT, WHICH IS WHY IT IS NOT None. Both
+// marks dark used to mean "the Organisation funds nothing for this person", said by
+// saying nothing -- and an administrator was left to infer the App Store from an
+// absence, with the same blank standing for "we have not decided yet". The floor says
+// it: this person is a member here and funds themselves. It is a DECLARATION of what
+// the Organisation is doing, never an INDICATOR that anybody has bought anything --
+// see LICENCE_FLOOR_PRODUCT.
+//
+// AND IT IS ON MEMBERS ONLY. An invitation row keeps two rungs, because the claim is
+// about somebody who has arrived. See licenceFloorApplies.
 //
 // THEY ARE A LADDER, NOT A PAIR OF RIVALS, AND THAT IS THE MODEL RATHER THAN THE
 // WIDGET. A paid Photographer licence already INCLUDES Streaming (ADR-0042 -- the R99
@@ -969,8 +1127,13 @@ export function licenceControl(row, dash) {
   //
   // A28: the three awaiting-a-seat standings are LIVE and MUST keep this control. It
   // is the only way a held invitation's email is ever released -- picking a product
-  // reserves the seat and sends it, releasing both withdraws the promise and sends it
-  // anyway. licenceIsWritable asks that question as a SET for exactly this reason.
+  // reserves the seat and sends it. licenceIsWritable asks that question as a SET for
+  // exactly this reason.
+  //
+  // A45 corrected the second half of that sentence, which used to read "releasing
+  // both withdraws the promise and sends it anyway". An awaiting row holds nothing,
+  // so both its marks are already dark and there is nothing on it to release --
+  // awaitingSeatNote now names Cancel, which is the act that row actually has.
   if (!licenceIsWritable(row)) return `<span class="muted">None</span>`;
 
   // An invitation names an ADDRESS and has no account, so accountLabel would fall all
@@ -1018,7 +1181,7 @@ export function licenceControl(row, dash) {
     // always the product on the button: a barred Photographer on a photographer row is
     // short of a STREAMING seat.
     const stepDown = target !== null && target !== product;
-    const why = stepDown ? noStepDownSentence() : noSpareSentence(product);
+    const why = stepDown ? noStepDownSentence(row) : noSpareSentence(product);
     // THE NAME IS THE THING, NOT THE VERB. aria-pressed already says which way this
     // is set, so an accessible name of "Release Photographer" would say it twice and
     // disagree with itself the moment the state changed.
@@ -1040,12 +1203,54 @@ export function licenceControl(row, dash) {
     )}" aria-label="${escapeHtml(optionLabel)}">${mark}</button>`;
   };
 
+  // THE FLOOR (A45), AND IT IS NOT BUILT BY toggle(). Two of the four things toggle()
+  // decides -- what is lit, and what wiring goes on -- are different at the bottom rung,
+  // and both of them are load-bearing.
+  //
+  // LIT IS `rungOf(current) === 0`, NOT THE SHARED `>=`. toggle() asks "is this row at
+  // or above this rung", which is exactly right for the two rungs above and catches
+  // fire at the bottom: LADDER.indexOf(null) is 0, and `rungOf(anything) >= 0` is true
+  // of every row in the table. Reusing that expression here would light the floor on
+  // a photographer's row and on a streaming row alike, which is the one thing this
+  // button may never do.
+  //
+  // AND A LIT FLOOR CARRIES NO WIRING AT ALL, which is what stops a press that means
+  // nothing from LOOKING like it means something. With the shared `wiring` attached, a
+  // press at rung 0 reaches commitLicence, then runLicenceChange, then
+  // setMemberLicence with from = null and to = null -- where `losesSomething` is
+  // `to === null` and therefore TRUE. The administrator gets "Take Alice's seat back?"
+  // over somebody who holds no seat, and confirming it fires a no-op RPC. The server
+  // is safe and the dialog is a lie, which is worse. Withholding the act is this
+  // console's own idiom for "this press reaches nothing" -- it is how a blocked pair
+  // already refuses to write -- and main.js returns on a toggle with no act.
+  //
+  // IT IS NOT aria-disabled. Nothing is barred here: the press simply has nowhere to
+  // go, exactly as clicking the radio you already hold had nowhere to go. A greyed
+  // mark would say "this option is unavailable to you", which is the opposite of what
+  // a lit floor means.
+  //
+  // WHEN IT IS DARK IT TAKES THE ORDINARY WIRING, including data-blocked when the seat
+  // totals could not be read: from a held rung it is a real release, and a release is
+  // still a write.
+  const floor = () => {
+    const lit = rungOf(current) === 0;
+    const words = licenceFloorWords(who);
+    return `<button type="button" class="lic" data-licence="${group}" data-product="${LICENCE_FLOOR_PRODUCT}"${
+      lit ? "" : wiring
+    } aria-pressed="${lit}" title="${escapeHtml(words)}" aria-label="${escapeHtml(
+      words,
+    )}">${soloGlyph(22)}</button>`;
+  };
+
   // The iris is keyed on the row, because its blades reference a def by id and forty
-  // rows in one document would otherwise share one name. Same key the group uses.
-  return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${toggle(
-    "streaming",
-    streamGlyph(22),
-  )}${toggle("photographer", irisGlyph(22, invitation ? row.invitation_id : row.account_id))}</span>`;
+  // rows in one document would otherwise share one name. Same key the group uses. The
+  // floor's mark needs no key at all -- it references nothing.
+  return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${
+    licenceFloorApplies(row) ? floor() : ""
+  }${toggle("streaming", streamGlyph(22))}${toggle(
+    "photographer",
+    irisGlyph(22, invitation ? row.invitation_id : row.account_id),
+  )}</span>`;
 }
 
 // WHAT THE LICENCE CELL'S HINT SAYS, in the order a reader needs it: what this seat
@@ -1074,7 +1279,7 @@ export function licenceWords(row, dash) {
   //
   // A28 — WAITING IS NOT "NO SEAT HELD", and this sentence is the only place the
   // difference can be seen. Both render a null product: one is an administrator who
-  // released both toggles, the other an invitation minted PROMISING a licence and
+  // gave the held seat back, the other an invitation minted PROMISING a licence and
   // sitting unsent for want of a seat. "No seat held for them yet" over that state
   // would hide the one thing on this row the admin has to act on.
   if (row.row_kind === "invitation") {
@@ -1101,7 +1306,7 @@ export function licenceWords(row, dash) {
     if (target === null) continue;
     const count = target === "photographer" ? spare.photographer : spare.streaming;
     if (count > 0) continue;
-    words.push(target === product ? noSpareSentence(product) : noStepDownSentence());
+    words.push(target === product ? noSpareSentence(product) : noStepDownSentence(row));
   }
   return words;
 }
@@ -1630,7 +1835,7 @@ export function renderMemberRows(rows, viewerAccountId, options = {}) {
       // in the same cell, and the strip is reserved on every row -- including rows
       // that have no bar -- so eleven rows are eleven identical heights.
       const licence = `<td class="lic"><span class="lic-cell">${
-        canAdmin ? licenceControl(row, dash) : escapeHtml(productLabel(row.licence_product ?? null))
+        canAdmin ? licenceControl(row, dash) : escapeHtml(readOnlyLicenceLabel(row))
       }${tip(licenceWords(row, dash), "About this licence")}<span class="flowstrip">${renderFlowBar(
         row,
       )}</span>${

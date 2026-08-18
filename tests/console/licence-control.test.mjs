@@ -1,5 +1,11 @@
-// THE LICENCE COLUMN. TWO TOGGLES -- Streaming and Photographer -- on the member's
-// own row, replacing the seat table entirely.
+// THE LICENCE COLUMN. A LADDER OF THREE RUNGS on the member's own row, replacing the
+// seat table entirely: Their own, Streaming, Photographer.
+//
+// A45: THE BOTTOM RUNG HAS A BUTTON, AND IT IS NOT THE None BUTTON A35 DELETED. It is
+// a positive statement -- this person is a member of the Organisation and funds
+// themselves through the App Store -- and it is a DECLARATION of what the Organisation
+// is doing, never an INDICATOR that anybody has bought anything. An invitation row does
+// not get it, because the claim is about somebody who has arrived.
 //
 // A35: NEITHER PRESSED IS NO LICENCE, so the None button is gone and with it the
 // radios. Pressing the one a row holds RELEASES it; pressing the other REPLACES it;
@@ -176,23 +182,155 @@ test("a dashboard we could not read is UNKNOWN spare, which is not the same as n
 });
 
 // ---------------------------------------------------------------------------
-// TWO TOGGLES, NO None (A35)
+// THE SHAPE OF THE CONTROL (A35, three rungs since A45)
 // ---------------------------------------------------------------------------
 
-test("THERE ARE EXACTLY TWO CONTROLS AND NEITHER OF THEM IS None", () => {
-  // The whole shape of the change, pinned in one place. A third button would be a
-  // None button whatever it was called, and a radio anywhere would be a control that
-  // cannot be un-chosen -- which is the affordance this column is built on.
+test("A MEMBER'S ROW IS THREE RUNGS, AND THE BOTTOM ONE IS STILL NOT None", () => {
+  // The whole shape of the control, pinned in one place. A45 gave the ladder's floor
+  // a button, so the count moved from two to three -- and the guard that matters is
+  // the one that did NOT move: the third button is a POSITIVE STATEMENT about what
+  // the Organisation is doing, not the None option A35 deleted. The moment it renders
+  // the bare word None between tags it has become that option again under a new name.
+  //
+  // A radio anywhere would be a control that cannot be un-chosen, which is the
+  // affordance this whole column is built on, so that guard stands unchanged too.
   const html = licenceControl(MEMBER, BOTH_SPARE);
-  assert.equal((html.match(/<button/g) ?? []).length, 2, "the pair is not a pair");
+  assert.equal((html.match(/<button/g) ?? []).length, 3, "the ladder is not three rungs");
   assert.ok(!html.includes("<input"), "a radio survived");
-  assert.ok(!/>None</.test(html), "there is still a None button");
+  assert.ok(!/>None</.test(html), "the floor has turned back into a None button");
   assert.match(html, /<span class="licence" role="group" aria-label="Licence for [^"]+"/);
+  // And the floor is the FIRST rung, drawn to the left of Streaming, because a ladder
+  // read left to right is the only reason lighting two marks says "contains".
+  assert.match(html, /<span class="licence"[^>]*>\s*<button[^>]*data-product="own"/);
 });
 
-test("NEITHER PRESSED IS NO LICENCE, which is what a member with no seat shows", () => {
+// ---------------------------------------------------------------------------
+// THE FLOOR (A45)
+//
+// The rung has always existed -- LADDER[0] is null and licenceLadderTarget has always
+// answered null for it. What it lacked was somewhere to press, so "the Organisation
+// funds nothing for this person" was said by saying nothing, and an administrator was
+// left to infer the App Store from an absence.
+//
+// IT IS A DECLARATION, NEVER AN INDICATOR. It says what the Organisation is doing. It
+// does not and must not say what the member has bought -- reading somebody's App Store
+// account onto their Organisation's screen would leak their private purchasing, and
+// this console cannot see it. That is why it is lit by default on a row that holds
+// nothing, and why that is correct rather than a false claim.
+// ---------------------------------------------------------------------------
+
+test("THE FLOOR IS LIT ONLY AT RUNG 0, and the shared `>=` would light it everywhere", () => {
+  // The subtlety the whole item turns on. The two rungs above are lit by
+  // `rungOf(current) >= LADDER.indexOf(product)`, which is right for them and catches
+  // fire at the bottom: LADDER.indexOf(null) is 0, and `rungOf(anything) >= 0` is true
+  // of every row in this table. Reusing that expression for the floor would have lit
+  // it on the photographer's row, on the streaming row, and on every row between.
+  assert.equal(optionHeld(licenceControl(MEMBER, BOTH_SPARE), "own"), true);
+  const streaming = { ...MEMBER, licence_id: "lic-9", licence_product: "streaming" };
+  assert.equal(
+    optionHeld(licenceControl(streaming, BOTH_SPARE), "own"),
+    false,
+    "the floor lit on a row holding a streaming seat",
+  );
+  assert.equal(
+    optionHeld(licenceControl(PHOTOGRAPHER, BOTH_SPARE), "own"),
+    false,
+    "the floor lit on a row holding a photographer seat",
+  );
+});
+
+test("A LIT FLOOR IS WIRED TO NOTHING, so the press cannot open a dialog about a seat", () => {
+  // THE TRAP THIS PINS SHIPS A LIE RATHER THAN A FAULT. With the shared wiring on it,
+  // a press at rung 0 reaches commitLicence, then runLicenceChange, then
+  // setMemberLicence with from = null and to = null -- where `losesSomething` is
+  // `to === null` and therefore TRUE. The administrator is asked "Take Alice's seat
+  // back?" over somebody who holds no seat, and confirming it fires a no-op RPC. The
+  // server is safe; the dialog is false, which is worse than a refusal.
+  //
+  // Withholding the act is this console's own idiom for "this press reaches nothing",
+  // and main.js returns on a toggle carrying none.
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  const floor = toggleTag(html, "own");
+  assert.equal(optionHeld(html, "own"), true, "the premise of this test is missing");
+  assert.ok(!/data-act=/.test(floor), "the lit floor is wired to a write");
+  assert.ok(!/data-blocked=/.test(floor), "the lit floor would flash a seat-totals message");
+  assert.ok(!/aria-disabled=/.test(floor), "the lit floor was greyed, which says it is unavailable");
+  // The other two rungs on the same row keep their wiring -- this is the floor's rule,
+  // not a row-wide one.
+  assert.match(toggleTag(html, "streaming"), /data-act="licence"/);
+});
+
+test("AND A DARK FLOOR IS THE RELEASE, from either rung above", () => {
+  // Its data-product is not on the LADDER, so licenceLadderTarget's `rung < 1` guard
+  // answers null: the release, free, whatever the row holds and whatever is spare.
+  assert.equal(licenceLadderTarget("streaming", "own"), null);
+  assert.equal(licenceLadderTarget("photographer", "own"), null);
+  assert.equal(licenceLadderTarget(null, "own"), null);
+  for (const row of [{ ...MEMBER, licence_product: "streaming" }, PHOTOGRAPHER]) {
+    const floor = toggleTag(licenceControl(row, NEITHER), "own");
+    assert.match(floor, /data-act="licence"/, "a held row could not reach the floor");
+    // Releasing consumes nothing, so an exhausted Organisation never bars it.
+    assert.ok(!/aria-disabled=/.test(floor), "the release was barred for want of a spare seat");
+  }
+});
+
+test("the floor names the App Store in WORDS and carries no Apple mark", () => {
+  // The mechanism has to be said, or a lit button is an unexplained assertion. It may
+  // not be said with Apple's logo: an Apple mark on a lit button reads as a receipt,
+  // which is both a claim this console cannot make and a leak of somebody's private
+  // purchasing onto their Organisation's screen.
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  const floor = toggleTag(html, "own");
+  assert.match(floor, /title="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. Whatever they use, they pay for themselves through the App Store\."/);
+  assert.match(floor, /aria-label="Their own, for parent@greenfield\.test - this Organisation funds nothing/);
+  // The mark is two closed paths in currentColor, so it inverts with the button like
+  // the other two, and it mints no document-wide id to collide with a second row's.
+  assert.match(html, /<svg class="glyph" data-solo /);
+  const solo = html.slice(html.indexOf("<svg class=\"glyph\" data-solo"), html.indexOf("data-rain"));
+  assert.match(solo, /fill="currentColor"/, "the floor's mark cannot invert with the button");
+  assert.ok(!/#[0-9a-f]{3,6}/i.test(solo), "the floor's mark carries a hard-coded colour");
+  assert.ok(!/url\(#/.test(solo), "the floor's mark mints a document-wide name to collide on");
+  // Two closed paths and no <circle>: the rain owns every circle in this cell, which
+  // is what makes "36 dots and nothing else" worth asserting one test below.
+  assert.equal((solo.match(/<path /g) ?? []).length, 2);
+  assert.ok(!/<circle/.test(solo));
+});
+
+test("AN INVITATION ROW GETS NO FLOOR, because the claim is about somebody who arrived", () => {
+  // "This person is a member of the Organisation and funds themselves" is unknowable
+  // about an address nobody has answered from. So the invited row keeps two rungs, and
+  // the wiring count that proves it is the one the whole-table case below asserts.
+  for (const row of [INVITATION, HELD_INVITATION]) {
+    const html = licenceControl(row, BOTH_SPARE);
+    assert.equal((html.match(/<button/g) ?? []).length, 2, "an invitation row grew a third rung");
+    assert.ok(!/data-product="own"/.test(html));
+  }
+});
+
+test("a plain member reads the floor as words, because None was the whole problem", () => {
+  // The read-only cell rendered productLabel(null) -- the bare word None -- over
+  // somebody the Organisation funds nothing for. That blank conflating "nobody has
+  // decided" with "they are on their own" is why this item exists, and a reader with
+  // no control to look at had even less to go on than an admin.
+  const html = renderMemberRows([MEMBER], null, { canAdmin: false, dash: DASH });
+  assert.match(html, />Their own</);
+  assert.ok(!/>None</.test(html));
+  // A dead invitation still says None, and must: the positive statement is a claim
+  // about an arrived member, and there is no member here.
+  const dead = renderMemberRows([CANCELLED_INVITATION], null, { canAdmin: false, dash: DASH });
+  assert.match(dead, />None</);
+  assert.ok(!/Their own/.test(dead));
+});
+
+test("NEITHER PRODUCT PRESSED IS NO LICENCE, which is what a member with no seat shows", () => {
+  // A35's assertion, unchanged and still the schema's truth: no licence is the absence
+  // of one, not a third product. What A45 added is that the absence is now SAID -- the
+  // floor rung is lit on exactly this row -- rather than left to be inferred. Both
+  // facts are asserted, because the second one is only interesting while the first
+  // stays true.
   const html = licenceControl(MEMBER, BOTH_SPARE);
   assert.equal(nothingHeld(html), true, "a member holding nothing showed something held");
+  assert.equal(optionHeld(html, "own"), true, "the absence was left unsaid again");
 });
 
 // A40 REVERSED THIS CASE, AND THE REVERSAL IS THE FEATURE.
@@ -318,8 +456,12 @@ test("BUT STEPPING DOWN NEEDS A STREAMING SEAT, so Photographer greys when none 
     toggleTag(html, "photographer"),
     /aria-label="Photographer for [^"]*no streaming seat is spare to step down to"/,
   );
-  // The way out is named, or an administrator concludes the seat is stuck.
-  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /Press Streaming to take the seat back/);
+  // The way out is named, or an administrator concludes the seat is stuck -- and A45
+  // moved which button it is. A member's row now has a floor rung that releases AND
+  // says what the release means, so that is the one named. Streaming still releases
+  // too; it is simply no longer the only free press, and it is not the one that says
+  // what the row becomes.
+  assert.match(said(PHOTOGRAPHER, NO_STREAMING), /Press Their own to take the seat back/);
   // Which is true: the release is still open.
   assert.equal(optionBarred(html, "streaming"), false);
 });
@@ -570,12 +712,25 @@ test("the whole Members table offers a licence control only on rows that can tak
     "a licence control appeared on a row the database would refuse, or is missing " +
       "from one it would accept",
   );
-  // And each kind is wired to the write that can actually act on it -- TWICE each,
-  // because the wiring is on the toggles and there are two of them. It was three when
-  // there was a None button; that count moving is the change, and a count that did
-  // not move would mean a third control survived somewhere.
+  // And each kind is wired to the write that can actually act on it. Both counts are
+  // exactly what they were before A45, and that is the assertion rather than an
+  // accident:
+  //
+  //   invitation-licence stays 4 -- two live invitations, two rungs each, no floor.
+  //   licence stays 2 -- one active member on this fixture, holding nothing, so its
+  //   floor is LIT and therefore carries no act at all.
+  //
+  // A count of 3 here would mean the lit floor had been handed the shared wiring, and
+  // a press on it would open "Take their seat back?" over somebody with no seat.
   assert.equal((html.match(/data-act="invitation-licence"/g) ?? []).length, 4);
   assert.equal((html.match(/data-act="licence"/g) ?? []).length, 2);
+  // The same table one rung up: a member holding streaming has a DARK floor, which is
+  // a real release and does carry the act. Three rungs, three acts.
+  const holding = renderMemberRows([{ ...MEMBER, licence_product: "streaming" }], null, {
+    canAdmin: true,
+    dash: BOTH_SPARE,
+  });
+  assert.equal((holding.match(/data-act="licence"/g) ?? []).length, 3);
 });
 
 // ---------------------------------------------------------------------------
@@ -606,8 +761,11 @@ test("each row's pair carries its OWN name, so main.js can never act on the row 
     canAdmin: true,
     dash: DASH,
   });
-  assert.equal((html.match(/data-licence="licence-acc-1"/g) ?? []).length, 2);
-  assert.equal((html.match(/data-licence="licence-acc-2"/g) ?? []).length, 2);
+  // THREE PER MEMBER ROW SINCE A45, because the floor carries the group name too --
+  // it has to, or main.js cannot find this row's transient slot from it and cannot put
+  // the keyboard back on it after a repaint.
+  assert.equal((html.match(/data-licence="licence-acc-1"/g) ?? []).length, 3);
+  assert.equal((html.match(/data-licence="licence-acc-2"/g) ?? []).length, 3);
 });
 
 test("the held licence is FILLED, and blue is left to mean the thing you press", () => {

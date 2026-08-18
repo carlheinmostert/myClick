@@ -753,8 +753,9 @@ async function copyInviteLink(button) {
 // selector takes both and runLicenceChange branches once, rather than two near-copies
 // of the same disable / confirm / re-read dance.
 
-// Either toggle of a licence pair: wired, blocked, or barred for want of a spare seat.
-// data-licence is on all three, which is why one selector now does what three did.
+// Any toggle of a licence group: wired, blocked, barred for want of a spare seat, or
+// (A45) the lit floor, which is wired to nothing on purpose. data-licence is on all of
+// them, which is why one selector does what three did.
 function licenceToggle(target) {
   return target?.closest?.(`button[data-licence]`) ?? null;
 }
@@ -786,6 +787,18 @@ async function commitLicence(toggle, event) {
     sayTransient(toggle.dataset.licence, toggle.dataset.unavailable);
     return;
   }
+  // A45 -- NO ACT MEANS NO WRITE, AND UNTIL NOW THAT WAS ONLY TRUE BY LUCK.
+  //
+  // The lit floor toggle carries no wiring at all: at rung 0 there is nowhere below to
+  // go, so the press must reach nothing. Withholding the act was already this file's
+  // idiom for that -- but the blocked pair, the only case that had ever used it, was
+  // caught by the data-blocked branch above rather than by the missing act, and the
+  // ternary in runLicenceChange treats "not the invitation act" as the MEMBER act. So
+  // a wiring-less toggle falling through here would have gone to setMemberLicence with
+  // no account and to = null, where `losesSomething` is true: a "Take nobody's seat
+  // back?" dialog in front of a write that could not have worked. The guard makes the
+  // idiom mean what it has always been read as meaning.
+  if (!toggle.dataset.act) return;
   await runLicenceChange(toggle);
 }
 
