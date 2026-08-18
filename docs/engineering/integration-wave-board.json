@@ -4288,6 +4288,11 @@
               "id": "A-T32",
               "text": "After migration 0132 applies to staging, the permissions count query returns 0 where it returns 31 today - and nothing in the product changes: sign in to the console, open Members and Licences, both still load and still show real data. [A50]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T33",
+              "text": "Regression on the phone after 0132 applies - sign in, recognise a face, publish to a stream. Everything still works, because nothing legitimate ever read those tables directly. If any screen goes blank or errors, 0132 revoked something that WAS load-bearing. [A50]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4519,7 +4524,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5a97a8da",
+      "tip": "335caee6",
       "deviceBuild": null
     }
   ],
