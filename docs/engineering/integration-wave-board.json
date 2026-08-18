@@ -4363,6 +4363,11 @@
               "id": "A-T47",
               "text": "Open the Audit log room as a school admin. You can now see the Organisation's FIRST WEEKS - 21 events that were invisible before, because the old log only ever showed things from the day it was switched on. Nothing appears twice. [A41]",
               "status": "Pending"
+            },
+            {
+              "id": "A-T48",
+              "text": "Check the Flow top-up history. Every top-up appears ONCE, with its balance filled in - not twice with one of the pair showing an empty balance. [A41]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4594,7 +4599,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "70fd02e5",
+      "tip": "de819261",
       "deviceBuild": null
     }
   ],
