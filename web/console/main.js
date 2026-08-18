@@ -653,12 +653,17 @@ el("admin-region").addEventListener("click", async (event) => {
     goOverview();
     return;
   }
-  // The steppers, the pack buttons and the basket reset change what is being ASKED
-  // for. They write nothing, so they must not go through runAction, which disables
-  // the control while it awaits an RPC. They do reach the server for a quote --
-  // adjustBasket paints first and asks second, so the seat figure moves under the
-  // finger and only the money waits.
-  if (act === "step" || act === "pack" || act === "clear-basket") {
+  // The steppers and the basket reset change what is being ASKED for. They write
+  // nothing, so they must not go through runAction, which disables the control while
+  // it awaits an RPC. They do reach the server for a quote -- adjustBasket paints
+  // first and asks second, so the stepped figure moves under the finger and only the
+  // money waits.
+  //
+  // "pack" IS GONE, and there is no third case hiding behind it. Flow used to be
+  // bought from a row of round-size buttons with their own act; it is a stepped line
+  // item on the invoice now, so it arrives here as an ordinary "step" on the topupGb
+  // field (the invoice fold, 2026-08-18; ADR-0042 section 2.6 amendment).
+  if (act === "step" || act === "clear-basket") {
     await adjustBasket(act, button);
     return;
   }
@@ -915,15 +920,17 @@ el("invite-button").addEventListener("click", async (event) => {
 // names both halves of what is out of the pool -- seats handed out AND seats held for
 // somebody invited -- because sending an administrator to the Members page to find an
 // assignee who does not exist is worse than saying nothing.
+//
+// THREE FIELDS STEP THROUGH HERE NOW, not two. Flow's top-up is a line item with a
+// quantity rather than a row of pack buttons, so topupGb takes the same path as the
+// two seat counts and gets the same live floor -- its sentence being that a pack only
+// goes up. pendingTargets clamps it at zero on the way out, exactly as it clamps the
+// seat counts at assigned + held.
 async function adjustBasket(act, button) {
   const standing = current.billing ?? current.dashboard;
   if (!standing) return;
   if (act === "clear-basket") {
     current.pending = seedPending(standing);
-  } else if (act === "pack") {
-    const gbValue = Number(button.dataset.gb);
-    if (!Number.isFinite(gbValue)) return;
-    current.pending = { ...pendingTargets(current.pending, standing), topupGb: Math.max(0, gbValue) };
   } else {
     const field = button.dataset.field;
     const delta = Number(button.dataset.delta);

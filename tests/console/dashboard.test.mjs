@@ -24,7 +24,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   renderLicences,
-  renderOwnedTable,
+  renderInvoice,
   pendingTargets,
   packStatement,
   rands,
@@ -45,13 +45,24 @@ const render = (over = {}) =>
     ...over,
   });
 
+// The invoice on its own, with the reads the page always has. renderInvoice draws the
+// Flow line and the pack's own state as well as the seats now, so it is given the
+// dashboard and a clock rather than being asked to guess at either.
+const invoice = (billing = BILLING, over = {}) =>
+  renderInvoice(billing, { dash: DASH, nowMs: NOW, ...over });
+
 // The stepper for one field, sliced out so a test can talk about its own buttons
 // rather than about every button on the page.
+//
+// THE OPENING TAG IS MATCHED BY PREFIX, because the div carries a second class while
+// the figure is stepped -- `stepper stepping` is the state in which the value is a
+// request rather than a holding, and a helper that insisted on the bare class would
+// find the wrong stepper exactly when a test was asking about a stepped one.
 function stepperFor(html, field) {
   const marker = `data-field="${field}"`;
   const first = html.indexOf(marker);
   assert.notEqual(first, -1, `no stepper for ${field}`);
-  const open = html.lastIndexOf(`<div class="stepper">`, first);
+  const open = html.lastIndexOf(`<div class="stepper`, first);
   const close = html.indexOf("</div>", html.indexOf(`data-delta`, first));
   return html.slice(open, close + 6);
 }
@@ -63,25 +74,62 @@ const downButton = (html, field) =>
 // The money block
 // ---------------------------------------------------------------------------
 
-test("the owned table shows owned, used, available, the unit price and the line", () => {
-  const html = renderOwnedTable(BILLING);
+test("THE INVOICE IS DESCRIPTION, USED, OWNED, EACH, AMOUNT -- and Available is gone", () => {
+  // FIVE COLUMNS, NOT SIX. Available was owned minus used, which is a subtraction the
+  // eye does on its own, and a column spending width to say it made the row harder to
+  // scan rather than easier. The same fact is structural now: Used IS the floor the
+  // stepper cannot go below.
+  //
+  // USED COMES BEFORE OWNED, because what is in use is the fact an administrator
+  // arrives with and what is owned is the thing they are about to change.
+  const html = invoice();
+  const columns = ["Description", ">Used<", ">Owned<", ">Each<", ">Amount<"].map((s) =>
+    html.indexOf(s),
+  );
+  for (const [i, at] of columns.entries()) {
+    assert.notEqual(at, -1, `column ${i} is missing`);
+    if (i > 0) assert.ok(at > columns[i - 1], `column ${i} is out of order`);
+  }
+  assert.ok(!/>Available</.test(html), "the Available column came back");
   assert.match(html, /Photographer/);
   assert.match(html, /Streaming/);
-  // Used is assigned PLUS held, and available is what the server said is genuinely
-  // spare. Neither is worked out here.
-  assert.match(html, /<td class="num">8<\/td>/);
-  assert.match(html, /<td class="num">40<\/td>/);
+  // Owned is a STEPPER now, not a plain cell: the figure is stepped in place, between
+  // a minus and a plus, and the page applies the whole invoice once at its foot.
+  assert.match(stepperFor(html, "photographer"), /<b class="val">8<\/b>/);
+  assert.match(stepperFor(html, "streaming"), /<b class="val">40<\/b>/);
+  // Used is assigned PLUS held, and it is not worked out here.
+  assert.match(html, /<td class="num">3<span class="tip"/, "the photographer Used cell is missing");
+  assert.match(html, /<td class="num">12<span class="tip"/, "the streaming Used cell is missing");
   assert.ok(html.includes("R99.00"), "the photographer unit price is missing");
   assert.ok(html.includes("R49.00"), "the streaming unit price is missing");
   assert.ok(html.includes("R792.00"), "the photographer line total is missing");
   assert.ok(html.includes("R1 960.00"), "the streaming line total is missing");
 });
 
+test("ONE HEADING AND ONE TABLE, in two groups -- what recurs and what is once off", () => {
+  // Carl, 2026-08-18: the page should read like the invoice somebody would receive,
+  // and "Add to it" should be folded INTO Licences and Flow rather than sitting under
+  // it as a second thing. An invoice does not have an order form stapled to the back.
+  const html = render({});
+  assert.equal(html.split("<h2>").length - 1, 1, "the page still has more than one heading");
+  assert.match(html, /<h2>Licences and Flow/);
+  assert.ok(!/What you own/.test(html), "the old owned-table heading survived");
+  assert.ok(!/Add to it/.test(html), "the adder is still its own section");
+  const groups = ["Every month", "Once off"].map((s) => html.indexOf(s));
+  assert.ok(groups[0] > -1 && groups[1] > groups[0], "the two invoice groups are missing or reversed");
+  // And Flow got the same treatment: one line item in the once-off group, with the
+  // pack's own state drawn under it, rather than a region of its own.
+  assert.match(html, /Flow top-up/);
+  assert.match(html, /380 GB left in the shared pack/);
+  assert.match(html, /Total a month/);
+  assert.match(html, /Total once off/);
+});
+
 test("THE FOUR FOOT LINES ARE SUBTOTAL, DISCOUNT, VAT, TOTAL -- and the total is the GROSS", () => {
   // A page that summed net prices and labelled the result the monthly commitment
   // would be understating the bill by the tax, on the one screen in the product built
   // for somebody spending money.
-  const html = renderOwnedTable(BILLING);
+  const html = invoice();
   const order = ["Subtotal", "Discount, 10%", "VAT, 15%", "Total a month"].map((s) =>
     html.indexOf(s),
   );
@@ -98,7 +146,7 @@ test("THE FOUR FOOT LINES ARE SUBTOTAL, DISCOUNT, VAT, TOTAL -- and the total is
 test("A SCHOOL WITH NO DISCOUNT SEES NO DISCOUNT LINE, not a zero", () => {
   // A row reading "Discount R0.00" invites "how do I get one?", which is a sales
   // conversation rather than a console.
-  const html = renderOwnedTable(BILLING_NO_DISCOUNT);
+  const html = invoice(BILLING_NO_DISCOUNT);
   assert.ok(!/Discount/.test(html), "an undiscounted school was shown a discount line");
   assert.ok(!html.includes("R0.00"), "a zero money line was rendered");
   // And the tax is computed on the plain subtotal, which is the server's job and is
@@ -110,7 +158,7 @@ test("A SCHOOL WITH NO DISCOUNT SEES NO DISCOUNT LINE, not a zero", () => {
 test("A ZERO VAT RATE RENDERS NO TAX LINE EITHER, for the same reason", () => {
   // If myClick is not a registered VAT vendor on the day a school is first invoiced,
   // the rate is zero and the line is a question rather than information.
-  const html = renderOwnedTable({
+  const html = invoice({
     ...BILLING_NO_DISCOUNT,
     vat_rate_percent: 0,
     monthly_vat_amount: 0,
@@ -121,7 +169,7 @@ test("A ZERO VAT RATE RENDERS NO TAX LINE EITHER, for the same reason", () => {
 });
 
 test("the discount line says where the number came from and that this console cannot change it", () => {
-  const html = renderOwnedTable(BILLING);
+  const html = invoice();
   assert.match(html, /Agreed with myClick/);
   assert.match(html, /cannot be changed from this console/);
 });
@@ -129,7 +177,7 @@ test("the discount line says where the number came from and that this console ca
 test("THE PAGE NEVER WORKS OUT A FIGURE ITSELF -- a server that sends nothing prints nothing", () => {
   // Every money column absent. A renderer that multiplied seats by the unit price
   // would happily print a total here, and it would be a total no invoice agrees with.
-  const html = renderOwnedTable({
+  const html = invoice({
     ...BILLING,
     photographer_monthly_ex_vat: undefined,
     streaming_monthly_ex_vat: undefined,
@@ -159,7 +207,7 @@ test("USED IS ASSIGNED PLUS HELD, and its hint names both halves", () => {
   // A seat reserved for somebody who has been invited is out of the pool exactly as
   // an assigned one is. A hint that said only "handed out" would send an
   // administrator hunting the Members page for an assignee who does not exist.
-  const html = renderOwnedTable({
+  const html = invoice({
     ...BILLING,
     photographer_seats_assigned: 3,
     photographer_seats_held: 2,
@@ -170,13 +218,16 @@ test("USED IS ASSIGNED PLUS HELD, and its hint names both halves", () => {
 });
 
 test("with nothing held the hint omits the held clause", () => {
-  const html = renderOwnedTable(BILLING);
+  const html = invoice();
   assert.match(html, /3 of 8 handed out\./);
   assert.ok(!/held for/.test(html), "a school with no reservations was told about them");
 });
 
-test("the Licence column carries the one piece of doctrine this page owes", () => {
-  const html = renderOwnedTable(BILLING);
+test("the heading carries the one piece of doctrine this page owes", () => {
+  // It used to hang off a column called Licence. That column heads a Flow row as well
+  // as two licence rows now, so it is called Description, and the doctrine moved up to
+  // the heading the whole invoice sits under.
+  const html = invoice();
   assert.match(html, /A licence is the right to a role, never the grant of it/);
   assert.match(html, /they still ask, and the Click&#39;s admin still approves/);
 });
@@ -343,11 +394,25 @@ test("the two products floor independently", () => {
 test("EACH FLOOR HAS ITS OWN SLOT, so two messages within four seconds cannot fight", () => {
   // There was one module-level timer for the whole console. Harmless while transients
   // lived only on member rows an administrator presses one at a time; on this page the
-  // two floors are centimetres apart, and hitting the second inside four seconds
-  // cleared the FIRST message's timer and left it on screen for good.
+  // floors are centimetres apart, and hitting the second inside four seconds cleared
+  // the FIRST message's timer and left it on screen for good.
+  //
+  // THREE SLOTS NOW, NOT TWO. Flow's top-up is a stepped line item with a floor of its
+  // own since the invoice fold, so it needs the same slot for the same reason -- and
+  // the three sit in one table rather than spread down a page, which makes two presses
+  // inside four seconds more likely rather than less.
+  //
+  // THE SLOT LIVES INSIDE THE QUANTITY CELL, absolutely positioned, so a row that has
+  // something to say is not a row that changes height.
   const html = render({ pending: { photographer: 3, streaming: 12, topupGb: 0 } });
   assert.match(html, /class="floor transient" data-transient="photographer"/);
   assert.match(html, /class="floor transient" data-transient="streaming"/);
+  assert.match(html, /class="floor transient" data-transient="topupGb"/);
+  assert.match(
+    html,
+    /<td class="qty"><div class="stepper[^>]*>.*?<\/div><p class="floor transient"/s,
+    "a floor slot escaped the cell it hangs from",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -389,18 +454,55 @@ test("pendingTargets survives a read that failed, without producing NaN", () => 
 // The Flow pack
 // ---------------------------------------------------------------------------
 
-test("THE PACK IS BOUGHT IN PACKS, NOT STEPPED -- and there is no way down at all", () => {
-  // A pack is a purchase rather than a level, and ADR-0042 §2.6 sells them at exactly
-  // these sizes. A permanently disabled minus on a thing that can never be reduced is
-  // furniture, not information.
+test("THE PACK IS A STEPPED LINE ITEM NOW, in 50 GB, and this reverses ADR-0042 §2.6", () => {
+  // THIS TEST ASSERTED THE OPPOSITE UNTIL 2026-08-18, and the reversal is the change
+  // rather than collateral damage. It read "THE PACK IS BOUGHT IN PACKS, NOT STEPPED"
+  // and pinned a row of five round-size buttons, which was right while ADR-0042 §2.6
+  // sold packs at 100 / 250 / 500 / 1000 GB and Flow had a region of its own.
+  //
+  // Carl's instruction was that the page read as ONE invoice, and a pack that cannot
+  // be stepped cannot be a line item on one: an invoice line has a quantity, a price
+  // each and an amount, and a row of buttons has none of the three. So Flow is a line
+  // with a stepper like the seats, and ADR-0042 §2.6 carries the amendment that says
+  // so. The rate does not move -- it is still flat and proportional at R0.50/GB, which
+  // is what made the round sizes arbitrary rather than load-bearing.
+  //
+  // Fifty is the step because it reaches every one of the retired pack sizes exactly,
+  // so nothing an Organisation could buy before is now unreachable.
   const html = render({ pending: { photographer: 8, streaming: 40, topupGb: 250 }, quote: QUOTE });
-  assert.ok(!html.includes(`data-field="topupGb"`), "the pack still has a stepper");
-  for (const size of [0, 100, 250, 500, 1000]) {
-    assert.ok(html.includes(`data-gb="${size}"`), `the ${size} GB pack button is missing`);
-  }
-  assert.match(html, /data-gb="250" aria-pressed="true"/);
-  assert.match(html, /data-gb="100" aria-pressed="false"/);
-  assert.match(html, /R0\.50 a GB, flat/);
+  assert.ok(html.includes(`data-field="topupGb"`), "the pack line has no stepper");
+  assert.ok(!/data-gb="/.test(html), "the round-size pack buttons are still there");
+  assert.match(stepperFor(html, "topupGb"), /data-delta="-50"/, "the pack does not step down in 50 GB");
+  assert.match(stepperFor(html, "topupGb"), /data-delta="50"/, "the pack does not step up in 50 GB");
+  assert.match(stepperFor(html, "topupGb"), /<b class="val">250<\/b>/);
+  assert.match(html, /R0\.50/);
+  assert.match(html, /a GB, flat, before VAT/);
+});
+
+test("THE PACK'S MINUS IS LIVE AT NOTHING-TO-ADD, and says why a pack only goes up", () => {
+  // The third floor on the page, and it obeys the same founder decision as the other
+  // two: a greyed-out control tells an administrator something is wrong and refuses to
+  // say what. The pack used to have no minus at all, which was defensible while it was
+  // bought from buttons; a line item with a quantity and no way back down is not.
+  const html = render({});
+  assert.ok(
+    !/ disabled/.test(downButton(html, "topupGb")[0]),
+    "the pack's minus went dead at nothing-to-add",
+  );
+  assert.match(downButton(html, "topupGb")[0], /data-floor="/);
+  assert.match(html, /A pack only goes up\. Nothing you have already bought can be given back\./);
+});
+
+test("AT REST THE ONCE-OFF GROUP IS EM DASHES, NOT R0.00", () => {
+  // Nothing has been added, so there is no figure. "R0.00" on four lines of an invoice
+  // reads as a charge of nothing rather than as an absence, and it is the same reason
+  // the discount and tax lines are not rendered when they do not apply. rands(null)
+  // already yields the em dash the rest of the console uses for a figure that is not
+  // there, so the Flow stepper stays visible with nothing priced beside it.
+  const html = render({});
+  assert.match(html, /Total once off/);
+  assert.ok(!html.includes("R0.00"), "the once-off group printed a zero at rest");
+  assert.ok(html.includes("—"), "the once-off group printed no em dash either");
 });
 
 test("the Flow region shows one balance, one runway and the top-up history", () => {
@@ -625,7 +727,12 @@ test("A FAILED MONEY READ SHOWS NO MONEY AT ALL, rather than a screen of honest 
   // Organisation INCLUDING one that has bought nothing, so an absent row is a fault
   // and never an empty state. main.js writes the reason into the notice above.
   const html = renderLicences({ dash: DASH, billing: null, nowMs: NOW });
-  assert.ok(!/What you own/.test(html), "a failed money read still drew the owned table");
+  // The invoice IS the money, so a failed money read draws no invoice at all: no
+  // heading, no table, no steppers and nothing to apply. This used to name the old
+  // "What you own" heading, which exists nowhere now and so could never have failed
+  // again.
+  assert.ok(!/Licences and Flow/.test(html), "a failed money read still drew the invoice");
+  assert.ok(!/data-act="step"/.test(html), "a failed money read left the steppers on screen");
   assert.ok(!/Update licences/.test(html), "a failed money read left an order button live");
   assert.ok(!/R0\.00/.test(html), "a failed money read printed a zero");
   // The seat-independent half of the page still renders, because that read succeeded.
@@ -695,7 +802,14 @@ test("NO PACK says so, rather than showing a confident zero", () => {
     NOW,
   );
   assert.match(s.headline, /No prepaid Flow pack/);
-  assert.match(s.body, /Top one up below/);
+  // THE BODY NO LONGER POINTS ANYWHERE, and that is the invoice fold's doing. It read
+  // "Top one up below · each seat still carries its own 200 GB", which was true while
+  // the top-up controls were a region beneath the pack. The pack is drawn INSIDE the
+  // invoice now, directly under the Flow line that tops it up, so "below" pointed
+  // backwards -- and the same sentence is printed on the fallback that renders when
+  // the billing read failed, where there is nothing to top up with at all.
+  assert.match(s.body, /Each seat still carries its own 200 GB/);
+  assert.ok(!/below/.test(s.body), "the pack still directs the reader downwards");
 });
 
 test("a REAL pack with no runway set is not described as no pack at all", () => {

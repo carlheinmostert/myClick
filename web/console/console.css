@@ -489,10 +489,12 @@
     font-size: 13px;
     color: var(--muted);
   }
-  /* .basket, .card, .dash and .stat are gone with the room they described. The
-     Licences page is a table, a bar and a bordered adder; the overview keeps its
-     own .nav-card rules below. Leaving orphan selectors behind is how a stylesheet
-     stops being readable as a description of the page. */
+  /* .basket, .card, .dash and .stat are gone with the room they described, and
+     .adder, .addrow and .packs went the same way with the invoice fold of
+     2026-08-18. The Licences page is ONE table now, with the pack bar drawn inside
+     it and the order control at its foot; the overview keeps its own .nav-card rules
+     below. Leaving orphan selectors behind is how a stylesheet stops being readable
+     as a description of the page. */
 
   /* A23 overview cards — visual language from the locked mock. */
   .nav-cards {
@@ -557,21 +559,90 @@
   .minted p { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
 
   /* ---- The Licences page -------------------------------------------------
-     Built entirely from the tokens above. No new palette, and the only --accent on
-     this whole block is on the controls: the steppers, the pack buttons and the one
-     button that places the order. Every figure is data, so every figure is fg or
-     muted -- a total that carried the action colour would be a number that looked
-     pressable. */
+     Built entirely from the tokens above. No new palette, and almost every --accent
+     on this block is on a control: the stepper glyphs and the one button that places
+     the order. Every figure is data, so every figure is fg or muted -- a total that
+     carried the action colour would be a number that looked pressable.
 
-  /* The owned table can be wider than a phone. It scrolls inside its own box rather
-     than putting a scrollbar under the whole page. */
-  .lic-table { overflow-x: auto; margin-top: 14px; }
-  .lic-table th.num, .lic-table td.num,
+     ONE FIGURE IS A DELIBERATE EXCEPTION TO THAT RULE, and it earns it by not being
+     a figure yet (the invoice fold, 2026-08-18). A stepped Owned value is a REQUEST,
+     not a holding: the Organisation does not own it, is not billed for it, and will
+     not be until Update licences is pressed. Blue is what says so -- it reads as "you
+     are still holding this in your hand", and the value returns to fg the instant the
+     order is placed and the number becomes true. The rule survives intact for
+     everything that IS a figure: the floor marker (.atfloor) is fg, every line
+     Amount is fg, every subtotal and tax line is muted, and both totals are fg. The
+     exception is exactly one selector, .stepper.stepping .figure .val, and it applies
+     only while the target differs from what is owned. */
+
+  /* THE INVOICE. One table, two groups, and a rule between them. It can be wider than
+     a phone, so it scrolls inside its own box rather than putting a scrollbar under
+     the whole page. */
+  .inv { overflow-x: auto; margin-top: 14px; }
+  .inv table { width: 100%; border-collapse: collapse; }
+  .inv th.num, .inv td.num,
   .topups th.num, .topups td.num,
   .orders th.num, .orders td.num {
-    text-align: right; padding-right: 0; font-variant-numeric: tabular-nums;
+    text-align: right; font-variant-numeric: tabular-nums;
   }
-  .lic-table td.name { font-weight: 500; white-space: nowrap; }
+  /* A RIGHT-ALIGNED FIGURE ENDS WHERE ITS CELL ENDS, so only the LAST column may
+     give up its right padding -- there it sits on the table's own edge, which is
+     what the alignment is for. A middle column that gave it up welded itself to the
+     column after it: measured at 1280, "R57.50" in the top-up history's Paid column
+     and "2027-08-02" in Runway ran to shared an x to the pixel, header and row
+     alike. The old rule zeroed the padding on every .num cell, which was harmless on
+     the owned table (whose money was the last column) and wrong on the two history
+     tables from the day they were written. */
+  .inv th.num:last-child, .inv td.num:last-child,
+  .topups th.num:last-child, .topups td.num:last-child,
+  .orders th.num:last-child, .orders td.num:last-child { padding-right: 0; }
+  .inv td.name { font-weight: 500; white-space: nowrap; }
+  /* Middle, not the table default of top: every cell in a line row is one or two
+     short lines, and a quantity control aligned to the top of a taller neighbour
+     reads as a different row. */
+  .inv td, .inv th { vertical-align: middle; }
+
+  /* The two group rules. An invoice separates what is charged every month from what
+     is charged once, and the reader needs to know which block a line sits in before
+     they read its amount. */
+  tr.group td {
+    border-bottom: none; padding: 26px 0 6px;
+    font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--muted); font-weight: 500;
+  }
+  tr.group.first td { padding-top: 6px; }
+
+  /* Quantity sits in the middle of its own cell: minus, figure, plus. It is
+     positioned so the floor sentence -- a .transient, absolute, anchored to the
+     right -- hangs from this cell rather than from the page. */
+  .inv td.qty, .inv th.qty { text-align: center; padding-right: 0; }
+  .inv td.qty { position: relative; }
+  .inv td.qty .stepper { margin: 0 auto; }
+
+  /* What a line used to cost, under what it costs now, and the same slot carries
+     "working out the new total…" while a quote is in flight. Muted, because it is
+     history rather than the figure being read -- and it lands in a cell that is
+     already two lines tall, so filling it moves nothing. */
+  .inv td.num small, .inv td.qty small {
+    display: block; font-size: 12px; color: var(--muted);
+    line-height: 1.3; font-weight: 400;
+  }
+  .inv td.num small.was { font-variant-numeric: tabular-nums; }
+
+  /* The pack, drawn inside the invoice under the line it belongs to, because "what is
+     already on the pack" is the context for "how much to add" and a separate Flow
+     section is what put them on two different screensful. */
+  tr.packcap td { border-bottom: none; padding: 0 0 14px; }
+  tr.packcap .packbar { margin: 2px 0 8px; }
+  tr.packcap .packline { font-size: 14px; }
+  tr.packcap .status-line { margin: 6px 0 0; }
+
+  /* The soft cap, on the line it is about. It blocks nothing, so it is neither red
+     nor a border -- it is a sentence that appears and goes again. */
+  tr.foot.capnote-row td {
+    color: var(--muted); font-size: 13px; padding-top: 10px;
+    max-width: 60ch; border-bottom: none; text-align: left;
+  }
 
   /* The invoice block: subtotal, discount, tax, total. Borderless until the total,
      which takes a rule above it, because that is the shape every person who has read
@@ -583,6 +654,7 @@
     color: var(--fg); font-weight: 600; font-size: 17px;
     padding-top: 10px; border-top: 1px solid var(--line);
   }
+  tr.foot.total td small.was { font-weight: 400; font-size: 12px; }
 
   /* Flow: one bar, one balance, one date. Monochrome, and the same material as the
      per-photographer bar below -- solid fill on a hairline track. */
@@ -596,47 +668,52 @@
   .topups, .orders { margin-top: 18px; font-size: 14px; max-width: 640px; overflow-x: auto; }
   .topups td, .topups th, .orders td, .orders th { padding: 7px 12px 7px 0; }
 
-  /* Add to it. A bordered block rather than three separate cards, because the three
-     rows are one decision. */
-  .adder { border: 1px solid var(--line); border-radius: 10px; padding: 4px 20px 20px; margin-top: 14px; }
-  .addrow {
-    display: flex; align-items: center; gap: 16px;
-    padding: 16px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap;
-    position: relative;
-  }
-  .addrow .what { flex: 1 1 220px; min-width: 0; }
-  .addrow .what b { font-weight: 500; }
-  .addrow .each { color: var(--muted); font-size: 14px; }
-  .packs { display: flex; gap: 8px; flex-wrap: wrap; }
-  .packs .btn[aria-pressed="true"] {
-    background: var(--accent); color: var(--on-accent); border-color: var(--accent);
-  }
-
+  /* THE STEPPER GLYPHS ARE BLUE BECAUSE THEY ARE THE ACTION, and they are the only
+     thing in the quantity column that is. */
   .stepper { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
-  .stepper .btn { margin-top: 0; padding: 2px 11px; font-size: 15px; line-height: 1.4; border-radius: 6px; }
-  .stepper .figure { min-width: 74px; text-align: center; font-variant-numeric: tabular-nums; font-size: 15px; }
+  .stepper .btn {
+    margin-top: 0; padding: 2px 11px; font-size: 15px; line-height: 1.4;
+    border-radius: 6px; color: var(--accent-text); border-color: var(--line);
+    font-weight: 500;
+  }
+  .stepper .btn:hover { border-color: var(--accent-text); }
+  /* Wide enough for the longest caption this column carries ("120 GB drawn" and the
+     floor marker beside it) on ONE line. A caption that wraps on one row and not the
+     others makes that row taller, and this table is scanned down a column. */
+  .stepper .figure {
+    min-width: 136px; text-align: center;
+    font-variant-numeric: tabular-nums; font-size: 15px;
+  }
+  .stepper .figure .val { font-weight: 500; font-size: 17px; }
   /* The standing fact, always visible, under the number it constrains. The floor
      MESSAGE is the explanation and only the explanation is on demand. */
-  .stepper .figure small { display: block; font-size: 12px; color: var(--muted); line-height: 1.2; }
-
-  /* The floor sentence. It is a .transient, so it inherits the fade and the timer;
-     what this adds is where it sits -- across the row, under the control, rather
-     than anchored to the right of a table cell. */
-  .addrow .floor {
-    position: static; flex: 1 1 100%; margin: 0; padding-top: 8px;
-    max-width: none; text-align: left;
+  .stepper .figure small {
+    display: block; font-size: 12px; color: var(--muted); line-height: 1.2;
+    white-space: nowrap;
   }
+  /* THE FLOOR MARKER IS NOT BLUE. Blue on this console is the action colour, and a
+     floor is a standing fact about the data -- it is not pressable, and a reader who
+     tried to press it would have been told a small lie. It lifts out of the muted
+     caption by going to full colour instead. */
+  .stepper .figure small .atfloor { color: var(--fg); }
+  /* THE ONE PLACE A FIGURE IS ALLOWED THE ACTION COLOUR -- see the exception recorded
+     at the top of this block. It is allowed it only while it is NOT YET TRUE. */
+  .stepper.stepping .figure .val { color: var(--accent-text); }
 
-  /* The pending order. Not tinted: it is the consequence of what you have just
-     chosen, sitting in the same block as the controls that chose it, rather than a
-     separate thing to read. */
+  /* The floor sentence. It is a .transient, so it inherits the fade, the timer and
+     the absolute positioning that keeps a row which has something to say from being
+     a row that changes height. It hangs off the right of the quantity cell and grows
+     leftwards, so it cannot be the thing that puts a scrollbar under the table. */
+
+  /* The pending order, at the foot of the invoice. Not tinted: it is the consequence
+     of what you have just stepped, sitting under the table that shows it, rather than
+     a separate thing to read. */
   .pending { padding: 16px 0 0; font-size: 15px; }
   .pending .lines { margin: 0 0 10px; padding: 0; list-style: none; color: var(--muted); }
   .pending .lines li { padding: 2px 0; }
   .pending .newtotal { font-weight: 600; }
   .pending .newtotal.muted { font-weight: 400; }
   .pending .newtotal span { font-variant-numeric: tabular-nums; }
-  .pending .capnote { margin: 10px 0 0; color: var(--muted); font-size: 13px; max-width: 52ch; }
   .pending .actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding-top: 14px; }
   .pending .terms { margin: 0; color: var(--muted); font-size: 13px; flex: 1 1 240px; }
 
