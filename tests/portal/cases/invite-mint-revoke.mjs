@@ -78,7 +78,25 @@ export async function run({ page, signIn, ensureOrg, adminEmail, baseUrl, userRp
 
   // Unique per run so a prior cancelled row for the same address cannot satisfy
   // the wait (reset revokes live invites but leaves cancelled history visible).
-  const invitee = `a19-invitee-${Date.now()}@example.test`;
+  //
+  // RESEND'S SANDBOX, NOT A RESERVED TLD. This line used to read
+  // `a19-invitee-${Date.now()}@example.test`, and it was mailed for real: minting an
+  // invitation queues it on the row, the every-minute drain claims it, and the edge
+  // function posts to REAL Resend -- RESEND_ENDPOINT is set on no deployment, staging
+  // included. .test is reserved and can never resolve, so every one of those sends was a
+  // guaranteed hard bounce charged against myclick.camera, the same verified domain that
+  // will carry real invitations to real parents. Twelve of the last fifteen sends from it
+  // were this rig's.
+  //
+  // delivered@resend.dev is Resend's own sandbox address: it is meant to be sent to,
+  // reports as delivered, and does not touch domain reputation. The +label keeps the
+  // per-run uniqueness this wait depends on, and survives the RPC's lower(btrim(...))
+  // normalisation unchanged.
+  //
+  // The builder-side refusal in supabase/functions/_shared/email-core.mjs is what makes
+  // this line's correctness non-load-bearing: a reserved address here would now be
+  // refused before a request is shaped, rather than mailed.
+  const invitee = `delivered+a19-invitee-${Date.now()}@resend.dev`;
 
   await page.locator("#invite-addresses").fill(invitee);
   await page.locator("#invite-licence").selectOption(product);

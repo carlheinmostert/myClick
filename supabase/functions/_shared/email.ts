@@ -12,9 +12,11 @@ import {
   buildOrganisationInvitationResendRequest,
   buildResendRequest,
   classifyEmailFailure,
+  UnsendableRecipientError,
 } from "./email-core.mjs";
 
 export {
+  assertSendableRecipient,
   buildAccountNoticeEmail,
   buildOrganisationInvitationEmail,
   buildOrganisationInvitationResendRequest,
@@ -30,7 +32,11 @@ export {
   organisationInviteUrl,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
+  RESERVED_RECIPIENT_DOMAINS,
+  RESERVED_RECIPIENT_TLDS,
+  reservedRecipientLabel,
   resolveResendEndpoint,
+  UnsendableRecipientError,
 } from "./email-core.mjs";
 
 export type AccountNoticeKind = "sponsorship-withdrawn";
@@ -82,12 +88,43 @@ function denoGetEnv(name: string): string | undefined {
   return Deno.env.get(name);
 }
 
+// THE REFUSAL IS TERMINAL, AND THAT IS THE WHOLE POINT OF CATCHING IT HERE.
+//
+// Left to propagate, the dispatchers' generic catch marks the row 'pending' and the
+// cron retries it five times over an hour before giving up. A reserved name will not
+// have become deliverable in that hour -- it cannot -- so those retries only delay the
+// honest verdict and hide the reason behind four more attempts. classifyEmailFailure
+// already draws exactly this line for HTTP statuses ("a bad address ... fails
+// immediately with the reason attached"); this is that same line drawn one step earlier,
+// before the request is even shaped.
+//
+// status 0 is deliberate and is read by emailError() in both dispatchers: it means the
+// send NEVER REACHED RESEND. Any real HTTP status here would blame Resend in
+// email_last_error for a refusal it never saw.
+//
+// It catches THIS class only. Every other build failure -- a missing organisation name,
+// an unparseable occurred_at -- still throws, because those are defects and must stay
+// loud rather than being reshaped into a tidy delivery outcome.
+function unsendableRecipientResult(error: unknown): EmailSendResult | null {
+  if (!(error instanceof UnsendableRecipientError)) return null;
+  return { ok: false, status: 0, retry: false, reason: error.message };
+}
+
 export async function sendAccountNoticeEmail(
   delivery: AccountNoticeDelivery,
 ): Promise<EmailSendResult> {
   const apiKey = requiredEnv("RESEND_API_KEY");
-  // RESEND_ENDPOINT is optional: unset -> real Resend; set (e.g. portal E2E) -> fake.
-  const request = buildResendRequest(delivery, apiKey, { getEnv: denoGetEnv });
+  // RESEND_ENDPOINT is optional and, on every deployment today, unset -> real Resend.
+  // The reserved-name refusal in the builder is what actually keeps a throwaway address
+  // off the sending domain; the endpoint override is a convenience for a local fake.
+  let request: { url: string; init: RequestInit };
+  try {
+    request = buildResendRequest(delivery, apiKey, { getEnv: denoGetEnv });
+  } catch (error) {
+    const refused = unsendableRecipientResult(error);
+    if (refused) return refused;
+    throw error;
+  }
   return sendResend(request);
 }
 
@@ -98,9 +135,16 @@ export async function sendOrganisationInvitationEmail(
   // Optional override for preview / staging origins; production leaves it unset
   // so the email carries https://myclick.camera/org-invite?...
   const baseOrigin = Deno.env.get("ORGANISATION_INVITE_ORIGIN") ?? undefined;
-  const request = buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, {
-    getEnv: denoGetEnv,
-  });
+  let request: { url: string; init: RequestInit };
+  try {
+    request = buildOrganisationInvitationResendRequest(delivery, apiKey, baseOrigin, {
+      getEnv: denoGetEnv,
+    });
+  } catch (error) {
+    const refused = unsendableRecipientResult(error);
+    if (refused) return refused;
+    throw error;
+  }
   return sendResend(request);
 }
 

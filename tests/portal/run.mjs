@@ -5,12 +5,23 @@
 // With PORTAL_SUPABASE_URL + SERVICE_ROLE_KEY + ADMIN_EMAIL: runs the live cases
 // against the console (local static server by default).
 //
+// EXIT CODES -- three, not two, because there are three outcomes:
+//   0  every live case ran and passed
+//   1  at least one live case failed
+//   2  nothing failed, but at least one live case never ran (a SKIP_ condition)
+//
+// Two used to be enough only because a skip was recorded as `ok: true` and exited 0,
+// which made a licence case that never ran indistinguishable from one that passed. The
+// verdict now lives in harness/outcome.mjs -- pure, and therefore testable by the smoke
+// step, which is the only portal step CI actually runs.
+//
 // Usage:
 //   cd tests/portal && npm install && npm test
 //   PORTAL_*=... npm test
 
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
@@ -19,6 +30,7 @@ import { startStaticServer } from "./harness/static-server.mjs";
 import { signIn } from "./harness/auth.mjs";
 import { ensureTestOrganisation } from "./harness/org.mjs";
 import { userRpc } from "./harness/db.mjs";
+import { EXIT_PASS, skipMarkerIn, summariseRun } from "./harness/outcome.mjs";
 
 import * as signinOverview from "./cases/signin-overview.mjs";
 import * as inviteMintRevoke from "./cases/invite-mint-revoke.mjs";
@@ -27,11 +39,30 @@ import * as licenceAllocateReturn from "./cases/licence-allocate-return.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CASES = [signinOverview, inviteMintRevoke, licenceAllocateReturn];
 
+// EVERY harness test file, enumerated rather than named one at a time.
+//
+// This used to run harness/env.test.mjs and nothing else, so `npm test` disagreed with
+// `npm run test:smoke` (which globs the directory) about what the smoke actually is --
+// and a harness test added beside env.test.mjs would have been run by CI and skipped by
+// the local command that looks like the fuller one. readdirSync rather than a shell glob
+// because spawn does not go through a shell.
+function harnessTestFiles() {
+  const dir = join(HERE, "harness");
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith(".test.mjs"))
+    .sort()
+    .map((name) => join(dir, name));
+  if (files.length === 0) {
+    throw new Error("portal-e2e: harness/ carries no *.test.mjs - the smoke would be a no-op");
+  }
+  return files;
+}
+
 async function runSmoke() {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["--test", join(HERE, "harness", "env.test.mjs")],
+      ["--test", ...harnessTestFiles()],
       { stdio: "inherit" },
     );
     child.on("exit", (code) => {
@@ -180,20 +211,25 @@ async function runLive() {
           baseUrl: cfg.baseUrl,
           userRpc,
         });
-        results.push({ name: c.name, ok: true, ms: Date.now() - started, detail });
+        results.push({ name: c.name, status: "pass", ms: Date.now() - started, detail });
         console.log(`PASS ${c.name} (${Date.now() - started}ms)`);
       } catch (cause) {
         const msg = cause?.message || String(cause);
-        // ANY SKIP_ MARKER, not one hard-coded name. A case skips when it hits a
-        // condition on shared staging that it cannot fix and must not pretend it
-        // did -- no spare seats, a seat held in another Organisation -- and each of
-        // those is a different sentence with the same standing. Matching one name
-        // meant the second such condition read as a failure of the console.
-        if (/\bSKIP_[A-Z_]+\b/.test(msg)) {
-          results.push({ name: c.name, ok: true, skipped: true, ms: Date.now() - started, msg });
+        // ANY SKIP_ MARKER, not one hard-coded name -- see skipMarkerIn(). A case skips
+        // when it hits a condition on shared staging that it cannot fix and must not
+        // pretend it did (no spare seats, a seat held in another Organisation), and each
+        // of those is a different sentence with the same standing.
+        //
+        // A SKIP IS ITS OWN STATUS, NOT A PASS WITH A FLAG. This used to push
+        // `{ ok: true, skipped: true }` -- the same `ok: true` a pass sets -- and the run
+        // exited 0, so a case that never ran was indistinguishable from one that ran and
+        // passed. Nothing here decides the verdict now; summariseRun does, and it refuses
+        // a result whose status it does not recognise rather than defaulting it.
+        if (skipMarkerIn(msg)) {
+          results.push({ name: c.name, status: "skip", ms: Date.now() - started, msg });
           console.log(`SKIP ${c.name}: ${msg}`);
         } else {
-          results.push({ name: c.name, ok: false, ms: Date.now() - started, msg });
+          results.push({ name: c.name, status: "fail", ms: Date.now() - started, msg });
           console.error(`FAIL ${c.name}: ${msg}`);
           console.error(await pageState(page));
         }
@@ -214,29 +250,54 @@ async function runLive() {
     if (server) await server.close().catch(() => {});
   }
 
-  const failed = results.filter((r) => !r.ok);
-  if (failed.length) {
+  // THE VERDICT IS COMPUTED, NOT INFERRED HERE. summariseRun owns the tally, the words
+  // and the exit code, and harness/outcome.test.mjs is what proves them -- which is the
+  // only way any of this is checked, since the live path never runs in CI.
+  const verdict = summariseRun(results);
+
+  if (verdict.failed > 0) {
     // Every case's trace, in order, so a refusal in one can be read against what
     // the ones before it actually did.
     for (const t of traces) {
       console.error(`  trace ${t.name}:`);
       for (const line of t.lines) console.error(`    ${line}`);
     }
-    throw new Error(
-      `portal-e2e: ${failed.length} case(s) failed: ${failed.map((f) => f.name).join(", ")}`,
-    );
   }
-  console.log(`portal-e2e: ${results.length} case(s) finished`);
+
+  // ALWAYS PRINTED, PASS OR NOT. The closing line used to be "N case(s) finished",
+  // which counted cases rather than outcomes and so read as an accomplishment whether
+  // they had run or not. The tally now names all three numbers every time, and a run
+  // carrying skips prints the block that says so.
+  const write = verdict.failed > 0 || verdict.skipped > 0 ? console.error : console.log;
+  for (const line of verdict.lines) write(line);
+
+  if (verdict.failed > 0) {
+    const names = results.filter((r) => r.status === "fail").map((r) => r.name).join(", ");
+    throw new Error(`portal-e2e: ${verdict.failed} case(s) failed: ${names}`);
+  }
+
+  // 0 for a clean run, 2 when something skipped. Returned rather than exited here so the
+  // caller below owns the process exit in one place.
+  return verdict.exitCode;
 }
 
 await runSmoke();
 
 if (!hasStagingSecrets()) {
+  // NOT A SKIP IN THE SENSE ABOVE, AND DELIBERATELY STILL 0. This is the whole live half
+  // not being attempted, which is the documented CI posture: the secrets are absent, so
+  // the case files below are never even imported. Exit 2 is reserved for a live case that
+  // was reached and could not run -- overloading it here would make the everyday CI run
+  // permanently amber and drain the signal out of the code that matters.
   console.log(
-    "portal-e2e: staging secrets unset — live cases not run. " +
-      "Set PORTAL_SUPABASE_URL, PORTAL_SUPABASE_SERVICE_ROLE_KEY, PORTAL_ADMIN_EMAIL to run them.",
+    "portal-e2e: staging secrets unset — live cases not run (not attempted, so not counted " +
+      "as skips). Set PORTAL_SUPABASE_URL, PORTAL_SUPABASE_SERVICE_ROLE_KEY, " +
+      "PORTAL_ADMIN_EMAIL to run them.",
   );
-  process.exit(0);
+  process.exit(EXIT_PASS);
 }
 
-await runLive();
+// runLive throws on a failure (exit 1 via the unhandled rejection) and otherwise returns
+// 0 or 2. process.exit rather than falling off the end: 2 is a real outcome and Node
+// would otherwise report it as 0.
+process.exit(await runLive());
