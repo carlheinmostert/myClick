@@ -1114,6 +1114,168 @@
       "build": "current",
       "facts": [
         {
+          "hash": "e376a60f1dfb06b73fd5dd9273fe41d5b24ff86105afdf8b6329f095c10e633e",
+          "id": "a-lit-floor-reaches-nothing",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-members"
+          ],
+          "statement": "A lit \"Their own\" is wired to nothing, because at the bottom rung there is nowhere below to go. Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat the member does not hold. A dark floor is the release from either rung above, and it stops to ask first, because a seat going back is a reduction. An invitation row gets no floor button at all - funding yourself is a claim about somebody who has arrived - so the dialogs on that row still name Streaming as the way to hold nothing."
+        },
+        {
+          "hash": "c98d22cc60fdaa937090f97f2a012f8bb3305f0a53800598a375dd50725dc60c",
+          "id": "a-stepped-figure-is-a-request-not-a-holding",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "Owned is stepped in place between a minus and a plus. The figure moves under your finger and turns the action colour to say it is a request - the Organisation does not own it and is not billed for it until Update licences is pressed - and it returns to its ordinary colour the moment it is."
+        },
+        {
+          "hash": "7cc9ef7a2d83bd9b3c43b506c2f8637f5e075578fcd3ad574d63424829461831",
+          "id": "every-amount-on-the-invoice-is-the-servers",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "Every amount on the invoice is quoted by the server. The console never multiplies a seat count by a price, because the server rounds in a chain and a browser summing in parallel lands a cent out at some discounts. The quantity is instant, the rands wait, the total says so in its own slot while it waits, and the button stays shut until the quote for what is on screen has landed."
+        },
+        {
+          "hash": "61a72d5abb0d6450b232f8fa5161358b68373a34ee68d489f33ed886e70e80ea",
+          "id": "every-audit-row-reads-as-words",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-audit"
+          ],
+          "statement": "Every audit row an administrator can see is labelled in plain English. A row with no label prints its raw identifier instead, so the actions that arrived on this surface when the two audit logs became one - joining the Organisation, creating it, reconciling the seat counts and the sponsorship actions - are labelled too, whether or not the act can still happen."
+        },
+        {
+          "hash": "af7254b6890e55579cde4f86bb657c8c8ce6a882f039e505e030f1cfcbd17d9a",
+          "id": "flow-is-a-stepped-line-item",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "Flow is a stepped line item in steps of 50 GB rather than a row of fixed pack sizes, and the pack's own bar, balance and runway are drawn inside the table under the line that tops it up, because what is already on the pack is the context for how much to add. Its minus stays live when there is nothing to take away and says why a pack only goes up, rather than greying out and refusing to explain itself."
+        },
+        {
+          "hash": "c07ecea5ffe943b061058cfccbf794193c6da8f2275f7a0a4769b012c3f76384",
+          "id": "licences-page-is-one-invoice",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "The Licences page is one invoice rather than a holdings panel with an order form stapled under it. One heading, one table and one Update licences at its foot, in two groups - what recurs every month, and what is once off. At rest the once-off group draws em dashes rather than R0.00, because nothing has been added and a zero on four lines reads as a charge of nothing rather than as an absence."
+        },
+        {
+          "hash": "3e35723fb8fcbaaee355478d5e6f82b12131695797cc21a03ba6383ca5918cfc",
+          "id": "removal-scopes-the-deletion-and-names-the-audit-copy",
+          "load_bearing": true,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-members"
+          ],
+          "statement": "Removing a member deletes their record from the Members table, and the confirmation scopes the deletion there rather than implying it reaches everywhere. It names the one place the address is kept - the audit log records the removal and names the person by the address the Organisation had on record, so the entry still says who it was about - and it says plainly that we never use that copy to contact anybody. It does not promise the address is forgotten everywhere, because it is not."
+        },
+        {
+          "hash": "79eda45027655a895d39d4bc16c83d3f2e551d44371168a4c95d58313bd59f1d",
+          "id": "the-audit-room-says-what-it-keeps",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-audit"
+          ],
+          "statement": "The Audit log room says what it keeps. Rows are kept for as long as the Organisation exists so joins, removals and seat changes can always be traced, a removal names the person by the address the Organisation had on record, and nothing in the room is ever used to contact anybody. No period is named, because none has been decided - the line says what is true rather than a number nobody has settled."
+        },
+        {
+          "hash": "dca23884301e3af149555564a72034bd80bf422e1ed6e4d49753ec4f0aacc1f0",
+          "id": "the-audit-room-shows-the-organisations-own-first-weeks",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-audit"
+          ],
+          "statement": "The Audit log room shows an Organisation its own history from the beginning, not only what happened after the room was built. Nothing is listed twice - where an event was written down in two places, the copy the Organisation could already see is the one that stays."
+        },
+        {
+          "hash": "3c645890da50ec75a24fbf3761347dd842e7c47472f8abdb939d2d4e2496756c",
+          "id": "their-own-declares-what-the-organisation-funds",
+          "load_bearing": true,
+          "roles": [
+            "admin",
+            "member"
+          ],
+          "screens": [
+            "organisation-members"
+          ],
+          "statement": "A member's row carries three licence controls, and the bottom one is \"Their own\". It is a positive statement that this Organisation funds nothing for that member and that whatever they use, they pay for themselves through the App Store. It is a declaration of what the Organisation is doing and never an indicator that anybody has bought anything - this console cannot see a member's App Store account and must never look as though it can. The mechanism is named in words, and Apple's mark is deliberately not the icon, because a logo on a lit button would read as a receipt for a purchase we cannot see. A plain member reads the same words in place of the bare \"None\" that used to stand there."
+        },
+        {
+          "hash": "20de2acd4d9f867714f815cf01dc7200d98a317e7fb87cde99dfe680586a0ea2",
+          "id": "used-is-the-floor-and-available-is-gone",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "The invoice shows Used before Owned and has no Available column. Available was only Owned minus Used, a subtraction the eye does on its own, and the column spent width making the row harder to scan. The same fact is structural now - Used is the floor the Owned stepper stops at, and Used comes first because it is what an administrator arrives with."
+        }
+      ],
+      "failures": [
+        "An invitation email that never leaves is reported as not sent, naming Re-send invite on the row, rather than the console painting a success it could not confirm.",
+        "A read that failed is never reported as a zero. An unknown seat count says it is unknown, and an unknown licence control stays live and explains itself on press."
+      ],
+      "help": {
+        "atoms": [
+          "what-an-organisation-pays-for",
+          "what-the-audit-log-keeps"
+        ],
+        "concepts": [],
+        "icons": []
+      },
+      "honest_limits": [
+        "This contract starts at the invoice fold of 2026-08-18 and records what that wave changed. The console did a great deal before it, and none of that is restated here yet.",
+        "The retention line says rows are kept for as long as the Organisation exists because no period has been decided. When one is, both the line and this contract need another pass.",
+        "The Audit log room's retention line is static markup that the console test suite does not load, so it is recorded here as ordinary copy rather than as a load-bearing claim. It is a retention statement and it deserves a test.",
+        "An invitation email that cannot be delivered is reported to the administrator as not sent. The console does not show the reason the server recorded, so an address refused for one reason reads the same as an address refused for any other."
+      ],
+      "id": "organisation-console",
+      "mental_model": "Three rooms over one Organisation - an invoice that can be stepped, a Members table where every seat is granted or handed back, and an audit log of what happened.",
+      "purpose": "Let an Organisation's administrator see what it is funding, change it, and read what has already been done.",
+      "title": "Organisation console",
+      "wave": 5,
+      "why_it_works_this_way": "An administrator arrives holding a bill and a roster, so the screen is shaped like the bill and the roster rather than like the tables underneath them."
+    },
+    {
+      "build": "current",
+      "facts": [
+        {
           "hash": "de288ffaf708a72adc48a996292dc988982e4dea0845680ca2c73562262bd3bc",
           "id": "person-looks",
           "load_bearing": true,
