@@ -78,6 +78,19 @@
 -- p_execute => true against a disarmed control RAISES. It never quietly downgrades to a dry
 -- run, because a caller who asked to delete and was silently ignored will ask again.
 --
+-- NOTHING SCHEDULES THIS. No pg_cron entry is created for it and that is deliberate, not
+-- forgotten: pg_cron discards a function's return value, so a scheduled dry run would produce
+-- no report, write no row, and prove nothing except that the job did not raise -- daily,
+-- forever. Installing the schedule belongs with arming it for real.
+--
+-- AND THERE IS STILL NO WAY TO UNDO A CLOSE. Nothing anywhere clears account.closed_at.
+-- Until this function is armed that costs nothing, because a mistaken close is a locked-out
+-- account and nothing worse; the moment it is armed, the 30-day window becomes the only thing
+-- between a mistaken or coerced close and the irreversible deletion of a child's face data.
+-- The full enumeration -- including the one part of a close that no restore path could reverse
+-- -- is in the header of arm_account_purge, which is the function a human has to read before
+-- any of this can delete anything.
+--
 -- ---------------------------------------------------------------------------
 -- FAIL LOUD, EVERYWHERE
 -- ---------------------------------------------------------------------------

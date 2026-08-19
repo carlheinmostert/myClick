@@ -22,6 +22,36 @@
 --
 -- It does not itself delete anything and it does not run the purge.
 --
+-- ---------------------------------------------------------------------------
+-- READ THIS BEFORE YOU ARM IT: THERE IS NO RESTORE PATH
+-- ---------------------------------------------------------------------------
+-- PROTOCOL.md 9.5 justifies the 30-day window as allowing "recovery from an accidental or
+-- coerced closure". The window exists; the recovery does not. Enumerated across the whole
+-- repo: close_account() is the only writer of account.closed_at and it only ever sets it to
+-- now(). NOTHING clears it -- no RPC, no admin function, no console surface, no client call.
+-- The only way back today is a hand-written UPDATE by somebody with owner access to the
+-- database, and that route is not written down anywhere and not tested.
+--
+-- Until this function is called, that costs nothing: the purge deletes nothing, so a mistaken
+-- close is a locked-out account and nothing worse. The moment it IS called, the window becomes
+-- the only thing between a mistaken or coerced close and the irreversible deletion of a child's
+-- face data -- and coerced closure is not hypothetical for a child-safety product.
+--
+-- AND ONE PART OF A CLOSE CANNOT BE RESTORED AT ALL, even by an operator with full access.
+-- close_account() also NULLs organisation_membership.contact_email (plus its provenance and
+-- recorded_at) in the same transaction, immediately, by ADR-0057. That address is destroyed,
+-- not hidden. Setting closed_at back to null returns the account and does not return the
+-- address, so every Organisation that held a way to reach that person still cannot, until the
+-- person supplies it again. Everything ELSE a close does is a live filter -- identity-key
+-- publish and claim, licence assignment and transfer, person handover, guardian proposal,
+-- stream-seat sponsorship, pubkey visibility, email visibility, Organisation roster reads --
+-- and all of it comes back on its own when closed_at goes null.
+--
+-- So the precondition for calling this is not a formality: a documented, tested way to reverse
+-- a close, and an honest statement of the one thing it cannot reverse. This function does not
+-- test for one, because "does a restore function exist" is a weak predicate that a stub would
+-- satisfy. The gate is that arming is a human act and this paragraph is what the human reads.
+--
 -- No client grant, on purpose. This is operator machinery reached from a SQL session as the
 -- owner; there is no RPC surface, no console button, and no edge function that calls it.
 -- ---------------------------------------------------------------------------
