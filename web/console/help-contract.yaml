@@ -1,0 +1,220 @@
+schema_version: 1
+id: organisation-console
+title: Organisation console
+wave: 5
+owns:
+- web/console/**/*.html
+- web/console/**/*.js
+- web/console/**/*.css
+implemented:
+  since_build: current
+  purpose: Let an Organisation's administrator see what it is funding, change it, and read what has already
+    been done.
+  mental_model: Three rooms over one Organisation - an invoice that can be stepped, a Members table where every
+    seat is granted or handed back, and an audit log of what happened.
+  why_it_works_this_way: An administrator arrives holding a bill and a roster, so the screen is shaped like the
+    bill and the roster rather than like the tables underneath them.
+  facts:
+  - id: licences-page-is-one-invoice
+    statement: The Licences page is one invoice rather than a holdings panel with an order form stapled under
+      it. One heading, one table and one Update licences at its foot, in two groups - what recurs every month,
+      and what is once off. At rest the once-off group draws em dashes rather than R0.00, because nothing has
+      been added and a zero on four lines reads as a charge of nothing rather than as an absence.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/console.css
+      tests:
+      - tests/console/dashboard.test.mjs
+  - id: used-is-the-floor-and-available-is-gone
+    statement: The invoice shows Used before Owned and has no Available column. Available was only Owned minus
+      Used, a subtraction the eye does on its own, and the column spent width making the row harder to scan.
+      The same fact is structural now - Used is the floor the Owned stepper stops at, and Used comes first
+      because it is what an administrator arrives with.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      tests:
+      - tests/console/dashboard.test.mjs
+  - id: a-stepped-figure-is-a-request-not-a-holding
+    statement: Owned is stepped in place between a minus and a plus. The figure moves under your finger and
+      turns the action colour to say it is a request - the Organisation does not own it and is not billed for
+      it until Update licences is pressed - and it returns to its ordinary colour the moment it is.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/main.js
+      tests:
+      - tests/console/dashboard.test.mjs
+  - id: every-amount-on-the-invoice-is-the-servers
+    statement: Every amount on the invoice is quoted by the server. The console never multiplies a seat count
+      by a price, because the server rounds in a chain and a browser summing in parallel lands a cent out at
+      some discounts. The quantity is instant, the rands wait, the total says so in its own slot while it
+      waits, and the button stays shut until the quote for what is on screen has landed.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/main.js
+      tests:
+      - tests/console/dashboard.test.mjs
+  - id: flow-is-a-stepped-line-item
+    statement: Flow is a stepped line item in steps of 50 GB rather than a row of fixed pack sizes, and the
+      pack's own bar, balance and runway are drawn inside the table under the line that tops it up, because
+      what is already on the pack is the context for how much to add. Its minus stays live when there is
+      nothing to take away and says why a pack only goes up, rather than greying out and refusing to explain
+      itself.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/main.js
+      tests:
+      - tests/console/dashboard.test.mjs
+  - id: their-own-declares-what-the-organisation-funds
+    statement: A member's row carries three licence controls, and the bottom one is "Their own". It is a
+      positive statement that this Organisation funds nothing for that member and that whatever they use, they
+      pay for themselves through the App Store. It is a declaration of what the Organisation is doing and never
+      an indicator that anybody has bought anything - this console cannot see a member's App Store account and
+      must never look as though it can. The mechanism is named in words, and Apple's mark is deliberately not
+      the icon, because a logo on a lit button would read as a receipt for a purchase we cannot see. A plain
+      member reads the same words in place of the bare "None" that used to stand there.
+    load_bearing: true
+    roles:
+    - admin
+    - member
+    screens:
+    - organisation-members
+    evidence:
+      code:
+      - web/console/views.js
+      tests:
+      - tests/console/licence-control.test.mjs
+  - id: a-lit-floor-reaches-nothing
+    statement: A lit "Their own" is wired to nothing, because at the bottom rung there is nowhere below to go.
+      Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat the member
+      does not hold. A dark floor is the release from either rung above, and it stops to ask first, because a
+      seat going back is a reduction. An invitation row gets no floor button at all - funding yourself is a
+      claim about somebody who has arrived - so the dialogs on that row still name Streaming as the way to hold
+      nothing.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-members
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/main.js
+      - web/console/actions.js
+      tests:
+      - tests/console/licence-control.test.mjs
+      - tests/console/main-confirm-cancel.test.mjs
+  - id: removal-scopes-the-deletion-and-names-the-audit-copy
+    statement: Removing a member deletes their record from the Members table, and the confirmation scopes the
+      deletion there rather than implying it reaches everywhere. It names the one place the address is kept -
+      the audit log records the removal and names the person by the address the Organisation had on record, so
+      the entry still says who it was about - and it says plainly that we never use that copy to contact
+      anybody. It does not promise the address is forgotten everywhere, because it is not.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - organisation-members
+    evidence:
+      code:
+      - web/console/actions.js
+      tests:
+      - tests/console/actions.test.mjs
+  - id: the-audit-room-says-what-it-keeps
+    statement: The Audit log room says what it keeps. Rows are kept for as long as the Organisation exists so
+      joins, removals and seat changes can always be traced, a removal names the person by the address the
+      Organisation had on record, and nothing in the room is ever used to contact anybody. No period is named,
+      because none has been decided - the line says what is true rather than a number nobody has settled.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-audit
+    evidence:
+      code:
+      - web/console/index.html
+      tests: []
+  - id: every-audit-row-reads-as-words
+    statement: Every audit row an administrator can see is labelled in plain English. A row with no label
+      prints its raw identifier instead, so the actions that arrived on this surface when the two audit logs
+      became one - joining the Organisation, creating it, reconciling the seat counts and the sponsorship
+      actions - are labelled too, whether or not the act can still happen.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-audit
+    evidence:
+      code:
+      - web/console/views.js
+      tests:
+      - tests/console/views.test.mjs
+  - id: the-audit-room-shows-the-organisations-own-first-weeks
+    statement: The Audit log room shows an Organisation its own history from the beginning, not only what
+      happened after the room was built. Nothing is listed twice - where an event was written down in two
+      places, the copy the Organisation could already see is the one that stays.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-audit
+    evidence:
+      code:
+      - web/console/views.js
+      - supabase/migrations/0133_one_audit_log.sql
+      tests:
+      - supabase/tests/0133_one_audit_log.test.sql
+  honest_limits:
+  - This contract starts at the invoice fold of 2026-08-18 and records what that wave changed. The console did
+    a great deal before it, and none of that is restated here yet.
+  - The retention line says rows are kept for as long as the Organisation exists because no period has been
+    decided. When one is, both the line and this contract need another pass.
+  - The Audit log room's retention line is static markup that the console test suite does not load, so it is
+    recorded here as ordinary copy rather than as a load-bearing claim. It is a retention statement and it
+    deserves a test.
+  - An invitation email that cannot be delivered is reported to the administrator as not sent. The console does
+    not show the reason the server recorded, so an address refused for one reason reads the same as an address
+    refused for any other.
+  failures:
+  - An invitation email that never leaves is reported as not sent, naming Re-send invite on the row, rather
+    than the console painting a success it could not confirm.
+  - A read that failed is never reported as a zero. An unknown seat count says it is unknown, and an unknown
+    licence control stays live and explains itself on press.
+planned:
+  status: none
+  references: []
+help:
+  atoms:
+  - what-an-organisation-pays-for
+  - what-the-audit-log-keeps
+  concepts: []
+  icons: []

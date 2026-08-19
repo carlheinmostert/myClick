@@ -24,6 +24,9 @@ include:
 - ios/MyClick/Viewfinder/**/*.swift
 - ios/RecognitionKit/Sources/**/*.swift
 - ios/RecognitionKit/Sources/**/*.mlmodel
+- web/console/**/*.html
+- web/console/**/*.js
+- web/console/**/*.css
 - web/help/**/*.html
 - web/help/**/*.js
 - web/help/**/*.css
