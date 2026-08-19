@@ -4133,6 +4133,21 @@
           },
           "notes": "HELP CORPUS ROW - lives in carlheinmostert/myclick-help, NOT myClick. Branch content/post-2217-wave-2, worktree /Users/chm/dev/myclick-help-post-2217-wave-2. Draft PR myclick-help#96 (pack check green). Base/mergeTarget 'main' means the HELP repo's main; this branch does not exist in myClick, so status/close-check/reconcile ancestry results on this row are meaningless - do not trust them. Round 1 is myclick-help#94, still open.",
           "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "I",
+          "featureBranch": "feat/help-brand-alignment",
+          "base": "integ/post-2217-wave",
+          "mergeTarget": "integ/post-2217-wave",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-help-brand-alignment",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -4629,7 +4644,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7091faeb",
+      "tip": "934e7514",
       "deviceBuild": null
     }
   ],
