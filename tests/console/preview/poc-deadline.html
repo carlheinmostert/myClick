@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Proof-of-concept deadline - copy bench</title>
+  <!-- A BENCH, NOT A SCREEN WE SHIP. It renders the real renderBillingTerms against
+       the real stylesheet, in every state a school can actually be in, one under the
+       next, so the COPY can be read rather than only asserted about.
+
+       WHY THIS PAGE EXISTS. Everything on this block is a sentence. There is no
+       control anywhere in it, because set_organisation_billing_terms is granted to
+       nobody, so the only thing that can be wrong with it is the wording -- and a
+       string assertion tells you a phrase is present, never that six of them read
+       badly one after another. This is the page on which somebody decides whether a
+       bursar would understand it.
+
+       Nothing here is served by vercel.json (it is under tests/), and it makes no
+       request off this origin, so the no-external-requests guard is satisfied for the
+       same reason the console is. -->
+  <link rel="stylesheet" href="/web/console/console.css" />
+  <style>
+    .bench-note { color: var(--muted); font-size: 13px; margin: 0 0 26px; max-width: 72ch; }
+    .bench-rule { margin: 34px 0 10px; font-size: 11px; letter-spacing: 0.1em;
+                  text-transform: uppercase; color: var(--muted); }
+    .bench-rule small { text-transform: none; letter-spacing: 0; display: block;
+                        margin-top: 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Greenfield Preparatory</h1>
+    <p class="bench-note">
+      Every state a school can be in, in the order it moves through them. Read them
+      top to bottom and ask whether a bursar would know what to do next. The last two
+      are the ones that matter: nothing is being charged, and the reason is something
+      they can fix.
+    </p>
+    <div id="bench"></div>
+  </div>
+
+  <script type="module">
+    import { renderBillingTerms } from "/web/console/views.js";
+
+    // The shape get_organisation_billing_terms returns. One base, and each state below
+    // names only what it changes, so a reader sees the difference rather than the row.
+    const BASE = {
+      organisation_id: "org-1",
+      billing_email: "bursar@greenfield.test",
+      billing_exempt: false,
+      billing_starts_on: null,
+      days_until_billing_starts: null,
+      thirty_day_warning_state: "not-raised",
+      thirty_day_warning_sent_at: null,
+      thirty_day_warning_sent_to: null,
+      seven_day_warning_state: "not-raised",
+      seven_day_warning_sent_at: null,
+      seven_day_warning_sent_to: null,
+      billing_start_held: false,
+      billing_start_hold_reason: null,
+    };
+
+    const STATES = [
+      [
+        "An ordinary paying customer",
+        "Nothing is rendered at all. The invoice below already says what they pay, and a block telling them so would be noise on every page load.",
+        BASE,
+      ],
+      [
+        "A proof of concept, forty-two days out",
+        "Before either reminder goes out. It says where we will write, so the address can be corrected while it still costs nothing.",
+        { ...BASE, billing_exempt: true, billing_starts_on: "2026-10-01", days_until_billing_starts: 42 },
+      ],
+      [
+        "Thirty days out, the first reminder delivered",
+        "This is the window a bursar can still raise a purchase order in, which is the whole reason the thirty-day warning exists.",
+        {
+          ...BASE, billing_exempt: true, billing_starts_on: "2026-10-01",
+          days_until_billing_starts: 30,
+          thirty_day_warning_state: "delivered",
+          thirty_day_warning_sent_to: "bursar@greenfield.test",
+        },
+      ],
+      [
+        "Seven days out, sent but not confirmed",
+        "SENT IS NOT DELIVERED, and the wording has to carry that without alarming anybody. Billing will not start on this evidence.",
+        {
+          ...BASE, billing_exempt: true, billing_starts_on: "2026-10-01",
+          days_until_billing_starts: 7,
+          thirty_day_warning_state: "delivered",
+          thirty_day_warning_sent_to: "bursar@greenfield.test",
+          seven_day_warning_state: "sent",
+          seven_day_warning_sent_to: "bursar@greenfield.test",
+        },
+      ],
+      [
+        "Tomorrow, the reminder confirmed",
+        "The only state in which billing starts by itself.",
+        {
+          ...BASE, billing_exempt: true, billing_starts_on: "2026-10-01",
+          days_until_billing_starts: 1,
+          thirty_day_warning_state: "delivered",
+          thirty_day_warning_sent_to: "bursar@greenfield.test",
+          seven_day_warning_state: "delivered",
+          seven_day_warning_sent_to: "bursar@greenfield.test",
+        },
+      ],
+      [
+        "HELD: the reminder bounced",
+        "The deadline has passed and nothing has been charged. This is the sentence that has to make a bursar act, and it names the address that failed rather than the one on file today.",
+        {
+          ...BASE, billing_exempt: true, billing_starts_on: "2026-10-01",
+          days_until_billing_starts: -3,
+          billing_start_held: true,
+          thirty_day_warning_state: "delivered",
+          thirty_day_warning_sent_to: "old-bursar@greenfield.test",
+          seven_day_warning_state: "bounced",
+          seven_day_warning_sent_to: "old-bursar@greenfield.test",
+          billing_start_hold_reason: "the seven-day warning bounced",
+        },
+      ],
+      [
+        "An exemption with no end",
+        "A permanent arrangement rather than a proof of concept. It must not read like a date somebody forgot to set.",
+        { ...BASE, billing_exempt: true },
+      ],
+      [
+        "Converted",
+        "One quiet line under the heading, not an attention block. The table below is the live fact now.",
+        { ...BASE, billing_starts_on: "2026-04-01" },
+      ],
+    ];
+
+    document.getElementById("bench").innerHTML = STATES.map(([title, why, terms]) => {
+      const html = renderBillingTerms(terms);
+      return `<p class="bench-rule">${title}<small>${why}</small></p>
+        ${html || '<p class="status-line">(nothing rendered)</p>'}`;
+    }).join("");
+  </script>
+</body>
+</html>

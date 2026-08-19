@@ -168,9 +168,21 @@ test("a converted proof of concept is one quiet line, not a tinted block", () =>
 
 test("an exemption with no end says so rather than inventing a date", () => {
   const html = renderBillingTerms({ ...POC, billing_starts_on: null, days_until_billing_starts: null });
-  assert.match(html, /You are not being charged yet/);
   assert.match(html, /There is no date on which that changes/);
   assert.ok(!/cannot be changed from this console/.test(html), "there is no date to be unable to change");
+});
+
+test("NOTHING IS PROMISED THAT HAS NO DATE BEHIND IT, on an exemption with no end", () => {
+  // Two sentences that only make sense against a deadline, and neither may appear
+  // without one. "You are not being charged YET" promises a change that is not coming,
+  // and "we will write thirty days before" names no event at all -- one clause above a
+  // sentence that flatly contradicts the first.
+  const html = renderBillingTerms({ ...POC, billing_starts_on: null, days_until_billing_starts: null });
+  assert.match(html, /You are not being charged\./);
+  assert.ok(!/charged yet/.test(html), `"yet" promises a change that is not coming: ${html}`);
+  assert.ok(!/thirty days before/.test(html), `before what? ${html}`);
+  assert.ok(!/from that date/.test(html), `there is no "that date": ${html}`);
+  assert.match(html, /What follows is what you would pay\./);
 });
 
 test("a warning state the console has never heard of prints the state, it does not vanish", () => {

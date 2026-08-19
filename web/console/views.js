@@ -3050,11 +3050,15 @@ export function renderBillingTerms(terms) {
           }
         : null;
 
+  // WE WILL WRITE BEFORE *WHAT*. An exemption with no deadline has nothing for the two
+  // reminders to be measured against, and the sentence "we will write thirty days
+  // before" then names no event at all. It is only offered where there is a date, which
+  // is also the only case in which the sweep would ever compose either warning.
   const mailLine = which
     ? `${which.label} to ${which.to || email} ${
         WARNING_WORDS[which.state] ?? `is in state ${which.state}`
       }.`
-    : email
+    : email && starts
       ? `We will write to ${email} thirty days before, and again seven days before.`
       : "";
 
@@ -3078,14 +3082,21 @@ export function renderBillingTerms(terms) {
       }.`
     : "There is no date on which that changes.";
 
+  // "YET" IS A PROMISE THAT SOMETHING IS COMING, and with no deadline nothing is. The
+  // word is dropped rather than left to sit one clause above a sentence that flatly
+  // contradicts it.
   return `<div class="minted">
-      <strong>You are not being charged yet.</strong>
+      <strong>${escapeHtml(starts ? "You are not being charged yet." : "You are not being charged.")}</strong>
       <p>${escapeHtml(
         `${when}${starts ? " This date was agreed with us and cannot be changed from this console." : ""}${
           mailLine ? ` ${mailLine}` : ""
         }`,
       )}</p>
-      <p>${escapeHtml("What follows is what you will pay from that date.")}</p>
+      <p>${escapeHtml(
+        starts
+          ? "What follows is what you will pay from that date."
+          : "What follows is what you would pay.",
+      )}</p>
     </div>`;
 }
 
