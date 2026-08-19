@@ -4,25 +4,30 @@
    Review quote marks keep luminous yellow (Review affordance, not brand). */
 
 :root {
-  /* Surfaces — app StreamingTheme.Palette.bg / panel family */
-  --help-page: #070809;
-  --help-surface: #0c0d0e;
-  --help-surface-muted: #14171b;
-  --help-board: #14171b;
-  --help-border: rgba(255, 255, 255, 0.07);
-  --help-border-strong: rgba(255, 255, 255, 0.14);
+  /* Surfaces — landing page family (myClick web/index.html): white ground, hairline rules */
+  --help-page: #ffffff;
+  --help-surface: #ffffff;
+  --help-surface-muted: #f4f4f5;
+  --help-board: #f7f8fa;
+  --help-border: #e4e4e8;
+  --help-border-strong: #c7c7ce;
 
   /* Ink */
-  --help-ink: #f3f3f1;
-  --help-ink-soft: #b9bcc0;
-  --help-ink-faint: #74787e;
+  --help-ink: #111114;
+  --help-ink-soft: #5b5b62;
+  --help-ink-faint: #8b8b92;
 
-  /* Accent = lit white (armed / selected / primary). Never a hue. */
-  --help-accent: #f3f3f1;
-  --help-accent-soft: rgba(243, 243, 241, 0.12);
+  /* Accent = the myClick brand blue, locked 2026-07-24. The one action accent, as on
+     the landing page, the Console and the invite pages. Was the lit white of the app's
+     monochrome chrome; the Help site is a web surface and wears the web brand. */
+  --help-accent: #2f6bff;
+  --help-accent-soft: rgba(47, 107, 255, 0.12);
+  /* Ink that sits ON an accent fill (selected segment, primary button, active outline). */
+  --help-accent-ink: #ffffff;
   --help-warn: #e11d2a;
 
-  /* Review attention (semantic; retokenize after brand work without changing behavior) */
+  /* Review attention (semantic, and deliberately NOT retokenised with the brand —
+     these encode meaning, not identity. Revisit as its own piece of work.) */
   --review-alert-fill: #ff3b30;
   --review-alert-ink: #ffffff;
   --review-alert-ring: #a91e18;
@@ -34,9 +39,10 @@
   --review-discuss: #5c6fb0;
   --review-discuss-soft: rgba(92, 111, 176, 0.22);
 
-  /* Type */
-  --help-font-body: "Source Sans 3", "Source Sans Pro", "Segoe UI", sans-serif;
-  --help-font-display: "Source Serif 4", "Iowan Old Style", Georgia, serif;
+  /* Type — the landing page's system stack. Caveat is retained deliberately: it is a
+     teaching-diagram face, not chrome, and the whiteboard style depends on it. */
+  --help-font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --help-font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --help-font-hand: Caveat, "Segoe Print", "Comic Sans MS", cursive;
   --help-font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
@@ -46,7 +52,7 @@
   --help-size-h2: 1.35rem;
   --help-leading: 1.55;
 
-  /* Space */
+  /* Space — unchanged; reading measure is a documentation concern, not a brand one. */
   --help-space-1: 0.25rem;
   --help-space-2: 0.5rem;
   --help-space-3: 0.75rem;
@@ -56,7 +62,8 @@
   --help-space-7: 3rem;
   --help-max: 42rem;
   --help-max-wide: 64rem;
-  --help-radius: 0.35rem;
+  /* 8px, matching the landing page's buttons. */
+  --help-radius: 0.5rem;
 
   /* Review right rail (Discuss / Fix drawer + composer) */
   --review-rail-width: 28rem;
@@ -64,7 +71,7 @@
   --review-toggle-clearance: 4.25rem;
 
   /* Focus */
-  --help-focus: 2px solid rgba(243, 243, 241, 0.85);
+  --help-focus: 2px solid var(--help-accent);
 }
 
 *,
@@ -115,7 +122,7 @@ a {
 }
 
 a:hover {
-  color: #ffffff;
+  color: var(--help-accent);
 }
 
 a:focus-visible,
@@ -140,7 +147,7 @@ button:focus-visible {
 }
 
 .help-brand span {
-  color: #ffffff;
+  color: var(--help-ink);
 }
 
 .help-lede {
@@ -172,8 +179,8 @@ button:focus-visible {
 }
 
 .help-segment button[aria-pressed="true"] {
-  background: #ffffff;
-  color: #070809;
+  background: var(--help-accent);
+  color: var(--help-accent-ink);
   box-shadow: none;
 }
 
@@ -501,9 +508,9 @@ button:focus-visible {
 }
 
 .help-outline a.is-active {
-  color: #070809;
-  background: #ffffff;
-  border-left-color: #ffffff;
+  color: var(--help-accent-ink);
+  background: var(--help-accent);
+  border-left-color: var(--help-accent);
   font-weight: 600;
 }
 
@@ -936,9 +943,9 @@ button.review-alert-badge {
 }
 
 .review-primary {
-  color: #070809;
-  border-color: #ffffff;
-  background: #ffffff;
+  color: var(--help-accent-ink);
+  border-color: var(--help-accent);
+  background: var(--help-accent);
 }
 
 .review-secondary {
@@ -1731,9 +1738,9 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
 }
 
 .review-comparison-controls [aria-pressed="true"] {
-  color: #070809;
-  border-color: #ffffff;
-  background: #ffffff;
+  color: var(--help-accent-ink);
+  border-color: var(--help-accent);
+  background: var(--help-accent);
 }
 
 .review-sync-toggle,
@@ -2046,15 +2053,44 @@ mark.review-quote-highlight[data-review-type="discuss"].is-open {
   }
 }
 
+/* Dark. Two selectors, deliberately: the media query carries the OS preference for the
+   un-stamped default state, guarded so an explicit light choice still wins; the attribute
+   rule lets a data-theme="dark" stamp win over a light OS. This mirrors the landing page,
+   which stamps data-theme on the root. */
 @media (prefers-color-scheme: dark) {
-  /* Default chrome is already monochrome dark — keep tokens stable. */
-  body {
-    background: var(--help-page);
+  :root:not([data-theme="light"]) {
+    --help-page: #0e0e12;
+    --help-surface: #16161c;
+    --help-surface-muted: #1e1e25;
+    --help-board: #16161c;
+    --help-border: #2a2a32;
+    --help-border-strong: #3c3c46;
+    --help-ink: #f2f2f5;
+    --help-ink-soft: #a8a8b2;
+    --help-ink-faint: #7a7a85;
+    --help-accent: #74a0ff;
+    --help-accent-soft: rgba(116, 160, 255, 0.16);
+    --help-accent-ink: #0e0e12;
   }
 
   .glossary-popup {
     box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
   }
+}
+
+:root[data-theme="dark"] {
+  --help-page: #0e0e12;
+  --help-surface: #16161c;
+  --help-surface-muted: #1e1e25;
+  --help-board: #16161c;
+  --help-border: #2a2a32;
+  --help-border-strong: #3c3c46;
+  --help-ink: #f2f2f5;
+  --help-ink-soft: #a8a8b2;
+  --help-ink-faint: #7a7a85;
+  --help-accent: #74a0ff;
+  --help-accent-soft: rgba(116, 160, 255, 0.16);
+  --help-accent-ink: #0e0e12;
 }
 
 /* Reference layout — collapsible sections for long reference atoms (layout: reference) */
