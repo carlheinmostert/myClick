@@ -392,6 +392,23 @@ test("every action A41's backfill put in front of a school reads as words, not a
   }
 });
 
+test("the two SPONSORSHIP rows a school now sees ongoing read as plain sentences", () => {
+  // Carl's decision, 2026-08-18: the test is whether an event answers a question a
+  // school admin will actually ask about their own people. "Why did this parent stop
+  // getting photos?" is that question, so _light_sponsored_receive's receive_sponsored
+  // and withdraw_stream_sponsorship's row now write at audience 'organisation' with an
+  // organisation_id. They stopped being history and became the running record, and the
+  // label is what a Seat-Admin actually reads.
+  assert.equal(
+    auditActionLabel("organisation.receive_sponsored"),
+    "Sponsored streaming for a member",
+  );
+  assert.equal(
+    auditActionLabel("organisation.sponsorship_withdrawn"),
+    "Ended a streaming sponsorship",
+  );
+});
+
 test("nothing destructive is offered on your own row", () => {
   // A sole admin is protected by the database, but one admin of two can demote or
   // remove themselves out of the console entirely with a single press, and there

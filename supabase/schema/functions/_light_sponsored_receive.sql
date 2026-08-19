@@ -87,6 +87,51 @@
 -- the actor. That is correct -- they performed the act that lit their own entitlement
 -- -- and is why the RESERVATION itself is audited separately, at reservation time,
 -- with the admin as actor (set_organisation_invitation_licence).
+--
+-- ---------------------------------------------------------------------------
+-- THE AUDIENCE ON THESE FOUR ROWS IS NOT ONE ANSWER, AND THAT IS THE POINT
+-- ---------------------------------------------------------------------------
+-- A41 (0133) gave audit_log an audience and settled every member-lifecycle event. This
+-- writer was deliberately left out of scope and kept whatever it had before anyone
+-- considered the question -- which, because every call below passes 'organisation' as
+-- the TARGET KIND and the Organisation's id as the TARGET ID while leaving
+-- p_organisation_id unset, was audience 'operator' on a row with a NULL
+-- organisation_id. That is two failures, not one: list_organisation_audit_log filters
+-- on the audience AND on organisation_id, so naming the audience alone would have
+-- changed nothing visible. It is the same shape the member_joined repair had to fix.
+--
+-- CARL'S TEST (2026-08-18): does the event answer a question a school admin will
+-- actually ask about their own people? "Why did this parent stop getting photos?" is
+-- that question, and the audit log was silent on it. "When was my Organisation
+-- created?" is not, which is why create_organisation and sync_organisation_subscription
+-- stay operator-only.
+--
+-- SO ONE ROW HERE IS PROMOTED AND THREE ARE NOT.
+--
+--   organisation.receive_sponsored              -> 'organisation'. The sponsorship
+--       STARTING is the school's own act on its own seat, and its detail is an
+--       account_id and a licence_id, both already on the Seat-Admin's member and
+--       licence lists. Nothing is disclosed that the room next door does not show.
+--
+--   organisation.sponsorship_skipped_self_paying -> UNCHANGED, operator-side, PENDING A
+--       DECISION. Not an oversight. Its detail carries existing_source, which is the
+--       parent's own billing arrangement -- own_subscription or family_shared -- and
+--       family_shared says out loud that somebody else's household is paying for them.
+--       That is the parent's private commercial fact, not the school's, and widening
+--       who may read it is Carl's call rather than this file's. Stripping the field to
+--       make the row shippable would be worse: it is the ONE thing that row exists to
+--       say, and an audit entry that guesses is worse than none (see the re-read below).
+--
+--   organisation.sponsorship_displaced_prior     -> UNCHANGED, operator-side, PENDING A
+--       DECISION, and for a harder reason: its detail names
+--       previous_sponsoring_organisation_id -- ANOTHER Organisation's identifier. A
+--       school reading its own audit page must not learn which other school was funding
+--       one of its parents. (The branch is also unreachable today; see above.)
+--
+-- The three unpromoted calls therefore still pass no audience and no organisation_id,
+-- and still derive to 'operator' with organisation_id NULL. They are unreachable by
+-- list_organisation_audit_log on both halves of its predicate, which is the pre-existing
+-- state and not a new one.
 -- ---------------------------------------------------------------------------
 create or replace function public._light_sponsored_receive(
     p_licence_id      uuid,
@@ -197,14 +242,23 @@ begin
         );
     end if;
 
+    -- AUDIENCE 'organisation' — the sponsorship STARTING reaches the school that paid
+    -- for it. See the header block: the audience and p_organisation_id are named
+    -- TOGETHER because list_organisation_audit_log filters on both, and this row
+    -- previously failed both. ONE row, promoted — not a second row appended at the
+    -- Organisation audience, which would be exactly the dual write A41 abolished and
+    -- the shape that made list_organisation_flow_topups report every top-up twice. The
+    -- operator loses nothing: audience is a ladder of REACH and the operator reads
+    -- audit_log directly at every level, gaining an organisation_id that was NULL.
     perform public._audit_append(
         null, 'organisation.receive_sponsored', 'organisation', p_organisation_id,
-        jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id)
+        jsonb_build_object('account_id', p_account_id, 'licence_id', p_licence_id),
+        p_audience => 'organisation', p_organisation_id => p_organisation_id
     );
 end;
 $$;
 
 comment on function public._light_sponsored_receive(uuid, uuid, uuid) is
-    'The entitlement half of organisation sponsorship, in ONE copy: takes the target''s stream_entitlement row lock, applies the self-funded precedence rule (own_subscription or family_shared always wins) both before the write and inside it, snapshots the displaced state so withdrawal can restore it, preserves an existing snapshot so repeated or simultaneous sponsorships cannot make the restore circular, and audits the skip, the displacement and the sponsorship. Lifted out of sponsor_stream_seat UNCHANGED when 0117''s reservable seat gave it a second caller: a reserved streaming seat binds inside accept_organisation_invitation, whose caller is the INVITEE and therefore cannot pass sponsor_stream_seat''s admin gate. Writing the precedence rule a second time there is the one duplication this codebase explicitly refuses, because it is the single place a self-funding subscriber can be silently displaced. UNGATED BY DESIGN - every caller must establish its own right to write the row first. Lock order step 3; callers hold the levels above it. Internal: granted to nobody.';
+    'The entitlement half of organisation sponsorship, in ONE copy: takes the target''s stream_entitlement row lock, applies the self-funded precedence rule (own_subscription or family_shared always wins) both before the write and inside it, snapshots the displaced state so withdrawal can restore it, preserves an existing snapshot so repeated or simultaneous sponsorships cannot make the restore circular, and audits the skip, the displacement and the sponsorship. Lifted out of sponsor_stream_seat UNCHANGED when 0117''s reservable seat gave it a second caller: a reserved streaming seat binds inside accept_organisation_invitation, whose caller is the INVITEE and therefore cannot pass sponsor_stream_seat''s admin gate. Writing the precedence rule a second time there is the one duplication this codebase explicitly refuses, because it is the single place a self-funding subscriber can be silently displaced. UNGATED BY DESIGN - every caller must establish its own right to write the row first. Lock order step 3; callers hold the levels above it. Internal: granted to nobody. THE SPONSORSHIP ITSELF IS AUDITED TO THE ORGANISATION - organisation.receive_sponsored writes at audience ''organisation'' with organisation_id set, so the school that paid can see, in the room built for the question, that the sponsorship began; it carries an account id and a licence id and nothing that is not already on the Seat-Admin''s own member and licence lists. It is ONE row promoted, not a second row appended, because a dual write under one action string is what A41 abolished. The three OTHER rows here stay operator-side pending a decision, deliberately and not by omission: sponsorship_skipped_self_paying names the parent''s own billing arrangement (own_subscription or family_shared) and sponsorship_displaced_prior names ANOTHER Organisation''s id, and neither is the school''s fact to read.';
 
 revoke all on function public._light_sponsored_receive(uuid, uuid, uuid) from public, anon, authenticated;

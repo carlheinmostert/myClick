@@ -3090,14 +3090,28 @@ const AUDIT_ACTION_LABELS = {
   // The same rule the reinstated entry above is kept under: a row a Seat-Admin can
   // see needs words, whether or not the act can still happen.
   //
-  // Their AUDIENCE is a separate question and is deliberately still open: except for
-  // member_joined above, these remain operator-side going forward, so what shows here
-  // is history only. Labelling a visible row is not a decision about who may see the
-  // next one.
-  "organisation.created": "Created the Organisation",
-  "organisation.subscription_synced": "Reconciled the seat counts",
+  // Their AUDIENCE was a separate question and has since been answered per action, on
+  // Carl's test: does the event answer a question a school admin will actually ask
+  // about their own people? So these five split three ways, and the split is why the
+  // comment is here rather than one blanket sentence.
+  //
+  // ONGOING, because "why did this parent stop getting photos?" is that question and
+  // the audit log used to be silent on it. Both writers now name audience
+  // 'organisation' AND organisation_id — list_organisation_audit_log filters on both.
   "organisation.receive_sponsored": "Sponsored streaming for a member",
   "organisation.sponsorship_withdrawn": "Ended a streaming sponsorship",
+
+  // HISTORY ONLY, operator-side going forward. "When was my Organisation created?" is
+  // not a question about the school's people, so these two keep the audience they had.
+  "organisation.created": "Created the Organisation",
+  "organisation.subscription_synced": "Reconciled the seat counts",
+
+  // HISTORY ONLY, and still operator-side PENDING A DECISION rather than settled —
+  // their detail is the reason. displaced_prior names another Organisation's id, and
+  // skipped_self_paying names the parent's own billing arrangement (own_subscription or
+  // family_shared). Neither is the school's fact to read, and stripping the field would
+  // gut the row. The labels stay because 0133's backfill already put historical rows of
+  // both on this surface.
   "organisation.sponsorship_displaced_prior": "Took over another Organisation's sponsorship",
   "organisation.sponsorship_skipped_self_paying": "Left a self-paying member's streaming alone",
 
