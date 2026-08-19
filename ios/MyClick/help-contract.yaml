@@ -179,6 +179,28 @@ implemented:
       tests:
       - ios/MyClickTests/Clicks/OrganisationInviteLinksTests.swift
       - ios/MyClickTests/Clicks/OrganisationInviteHandoverTests.swift
+  - id: red-is-a-claim-that-something-is-destroyed
+    statement: >-
+      An act with real consequences asks twice in place, on the row itself, rather than in a pop-up: the
+      first tap arms it and says what will happen, the second does it, and it disarms on its own if you
+      leave it alone. Red is reserved for the ones that actually destroy something — leaving, archiving,
+      removing, deleting. An act that is consequential but destroys nothing gets the same two taps and the
+      same warning in the ordinary colour, so the colour keeps meaning "this is gone" instead of meaning
+      "this is serious". The first act to use the quieter form is stopping the onward handout of photos a
+      Click has already streamed, which deletes nothing.
+    load_bearing: false
+    roles:
+    - guardian
+    - member
+    - admin
+    screens:
+    - click-detail
+    - roster
+    evidence:
+      code:
+      - ios/MyClick/Shared/InlineConfirmButton.swift
+      - ios/MyClick/Clicks/ClickRecognisedPeopleSection.swift
+      tests: []
   honest_limits:
   - One invitation can outlive a sign-out, which is a deliberate exception to the rule that nothing belonging
     to one account is left sitting in front of the next. It only happens when the person asks for it, it
@@ -188,6 +210,10 @@ implemented:
     letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in
     about a second and a half and have no recording HUD to explain a hold.
   - Some development-only diagnostics are intentionally outside the user contract.
+  - The two-tap gate has no automated test at all — not for the arming, not for the timeout, and not for the
+    rule that only a genuine deletion is drawn in red. It is recorded here as ordinary behaviour rather than
+    as a load-bearing claim for exactly that reason. What is owed is a test over InlineConfirmButton that
+    pins the two taps, the self-disarm, and that a non-destructive site does not carry the destructive role.
   - The shell's steadiness depends on which camera state each view observes. A view that observes the whole
     viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather
     than one the structure guarantees on its own.

@@ -73,6 +73,21 @@
           "statement": "Navigation chrome and camera controls adapt to device orientation. Whichever way the phone is held, the floating toolbar keeps clear of the recording countdown rather than resting on top of it."
         },
         {
+          "hash": "9bb7010d291ac0d22aa72bc5f82ad26ab0fb7f2d6e8209470e3c45107c17ba1e",
+          "id": "red-is-a-claim-that-something-is-destroyed",
+          "load_bearing": false,
+          "roles": [
+            "admin",
+            "guardian",
+            "member"
+          ],
+          "screens": [
+            "click-detail",
+            "roster"
+          ],
+          "statement": "An act with real consequences asks twice in place, on the row itself, rather than in a pop-up: the first tap arms it and says what will happen, the second does it, and it disarms on its own if you leave it alone. Red is reserved for the ones that actually destroy something — leaving, archiving, removing, deleting. An act that is consequential but destroys nothing gets the same two taps and the same warning in the ordinary colour, so the colour keeps meaning \"this is gone\" instead of meaning \"this is serious\". The first act to use the quieter form is stopping the onward handout of photos a Click has already streamed, which deletes nothing."
+        },
+        {
           "hash": "e2fad53ea694c1ef9c0f21fc3a81b6033d7d508447c6b48a0d6fa17aeef19dc4",
           "id": "ring-depth-navigation",
           "load_bearing": true,
@@ -141,6 +156,7 @@
         "One invitation can outlive a sign-out, which is a deliberate exception to the rule that nothing belonging to one account is left sitting in front of the next. It only happens when the person asks for it, it carries one invitation once, and it lapses after about an hour.",
         "A recorded clip carries one orientation, fixed at the moment recording starts, so turning the phone mid-clip cannot change how that clip plays back. The app holds the chrome still and says why rather than letting controls turn on a promise the recording cannot keep. Live Photos are not held — they finish in about a second and a half and have no recording HUD to explain a hold.",
         "Some development-only diagnostics are intentionally outside the user contract.",
+        "The two-tap gate has no automated test at all — not for the arming, not for the timeout, and not for the rule that only a genuine deletion is drawn in red. It is recorded here as ordinary behaviour rather than as a load-bearing claim for exactly that reason. What is owed is a test over InlineConfirmButton that pins the two taps, the self-disarm, and that a non-destructive site does not carry the destructive role.",
         "The shell's steadiness depends on which camera state each view observes. A view that observes the whole viewfinder model wholesale can reintroduce per-frame repaints, so this is a property to re-check rather than one the structure guarantees on its own."
       ],
       "id": "app-shell",
@@ -1128,7 +1144,7 @@
       "build": "current",
       "facts": [
         {
-          "hash": "e376a60f1dfb06b73fd5dd9273fe41d5b24ff86105afdf8b6329f095c10e633e",
+          "hash": "0a1b78c031df01c18956f7c7df9d6c08335ce5811b7ed349fe1922b1ecda4277",
           "id": "a-lit-floor-reaches-nothing",
           "load_bearing": false,
           "roles": [
@@ -1137,7 +1153,7 @@
           "screens": [
             "organisation-members"
           ],
-          "statement": "A lit \"Their own\" is wired to nothing, because at the bottom rung there is nowhere below to go. Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat the member does not hold. A dark floor is the release from either rung above, and it stops to ask first, because a seat going back is a reduction. An invitation row gets no floor button at all - funding yourself is a claim about somebody who has arrived - so the dialogs on that row still name Streaming as the way to hold nothing."
+          "statement": "A lit floor is wired to nothing, because at the bottom rung there is nowhere below to go. Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat that is not held. A dark floor is the release from either rung above, and it stops to ask first, because a seat going back is a reduction. An invitation row carries the same floor under its own name, so the sentence about releasing a seat names the button on that row rather than sending an administrator to Streaming. A row that can take no seat at all - a cancelled or expired invitation, or the residue left by a removal - gets no floor and reads \"None\", because neither has anything positive to say."
         },
         {
           "hash": "c98d22cc60fdaa937090f97f2a012f8bb3305f0a53800598a375dd50725dc60c",
@@ -1152,6 +1168,18 @@
           "statement": "Owned is stepped in place between a minus and a plus. The figure moves under your finger and turns the action colour to say it is a request - the Organisation does not own it and is not billed for it until Update licences is pressed - and it returns to its ordinary colour the moment it is."
         },
         {
+          "hash": "92c9294bdc1dfad74ade81c4e7b8c28237228fee6823d0516e12082ac66e170a",
+          "id": "an-invitation-that-did-not-arrive-says-so-on-the-row",
+          "load_bearing": true,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-members"
+          ],
+          "statement": "An invitation email that did not reach the person is said so on the row, in the Status column where an administrator is already looking, rather than only in a hint - a bad row reads \"Invited - not delivered\" and a healthy one still reads \"Invited\". A row whose delivery we cannot read at all says \"delivery unknown\" rather than passing for healthy, including when the server is older than this console and does not report the column. Where the receiving mail server gave a reason, the hint quotes it; where it gave none, the hint says no reason was recorded rather than inventing one. It warns and it does not block - re-sending stays open, because most bounces are temporary and an address that could never work is refused before we try. A bounce is also written into the audit log, because an invitation creates an obligation and \"we invited them\" is unsupportable if the invitation never arrived."
+        },
+        {
           "hash": "7cc9ef7a2d83bd9b3c43b506c2f8637f5e075578fcd3ad574d63424829461831",
           "id": "every-amount-on-the-invoice-is-the-servers",
           "load_bearing": false,
@@ -1164,7 +1192,7 @@
           "statement": "Every amount on the invoice is quoted by the server. The console never multiplies a seat count by a price, because the server rounds in a chain and a browser summing in parallel lands a cent out at some discounts. The quantity is instant, the rands wait, the total says so in its own slot while it waits, and the button stays shut until the quote for what is on screen has landed."
         },
         {
-          "hash": "61a72d5abb0d6450b232f8fa5161358b68373a34ee68d489f33ed886e70e80ea",
+          "hash": "24ae150bcda0619e281b9da4f249971b1ba296d585f0ed7b98809dcce6af8a49",
           "id": "every-audit-row-reads-as-words",
           "load_bearing": false,
           "roles": [
@@ -1173,7 +1201,7 @@
           "screens": [
             "organisation-audit"
           ],
-          "statement": "Every audit row an administrator can see is labelled in plain English. A row with no label prints its raw identifier instead, so the actions that arrived on this surface when the two audit logs became one - joining the Organisation, creating it, reconciling the seat counts and the sponsorship actions - are labelled too, whether or not the act can still happen."
+          "statement": "Every audit row an administrator can see is labelled in plain English, whether or not the act that wrote it can still happen - an append-only log outlives the code that wrote to it, so a retired action keeps its words. A row carrying no action at all says so in words rather than printing a blank. A row with an action nobody has labelled prints its raw identifier instead, and the labels are held against the list of actions that can actually land on this surface rather than kept by hand, so a new writer arrives labelled or arrives failing rather than arriving as an identifier on a school's own page."
         },
         {
           "hash": "af7254b6890e55579cde4f86bb657c8c8ce6a882f039e505e030f1cfcbd17d9a",
@@ -1188,7 +1216,7 @@
           "statement": "Flow is a stepped line item in steps of 50 GB rather than a row of fixed pack sizes, and the pack's own bar, balance and runway are drawn inside the table under the line that tops it up, because what is already on the pack is the context for how much to add. Its minus stays live when there is nothing to take away and says why a pack only goes up, rather than greying out and refusing to explain itself."
         },
         {
-          "hash": "c07ecea5ffe943b061058cfccbf794193c6da8f2275f7a0a4769b012c3f76384",
+          "hash": "07651958b275e485d4d377ca1162cac3a9d0fca55547772b4d7e9c27aafb08d4",
           "id": "licences-page-is-one-invoice",
           "load_bearing": false,
           "roles": [
@@ -1197,7 +1225,7 @@
           "screens": [
             "organisation-licences"
           ],
-          "statement": "The Licences page is one invoice rather than a holdings panel with an order form stapled under it. One heading, one table and one Update licences at its foot, in two groups - what recurs every month, and what is once off. At rest the once-off group draws em dashes rather than R0.00, because nothing has been added and a zero on four lines reads as a charge of nothing rather than as an absence."
+          "statement": "The Licences page is one invoice rather than a holdings panel with an order form stapled under it. One heading, one table and one Update licences at its foot, in two groups - what recurs every month, and what is once off. At rest the once-off group draws em dashes rather than R0.00, because nothing has been added and a zero on four lines reads as a charge of nothing rather than as an absence. One thing now sits above it - an Organisation still on a free proof of concept reads its deadline first, because it changes what every figure below means. It adds no second heading and no second table."
         },
         {
           "hash": "3e35723fb8fcbaaee355478d5e6f82b12131695797cc21a03ba6383ca5918cfc",
@@ -1212,7 +1240,19 @@
           "statement": "Removing a member deletes their record from the Members table, and the confirmation scopes the deletion there rather than implying it reaches everywhere. It names the one place the address is kept - the audit log records the removal and names the person by the address the Organisation had on record, so the entry still says who it was about - and it says plainly that we never use that copy to contact anybody. It does not promise the address is forgotten everywhere, because it is not."
         },
         {
-          "hash": "79eda45027655a895d39d4bc16c83d3f2e551d44371168a4c95d58313bd59f1d",
+          "hash": "9e277880358bcb0f2364143c27ad02872fc10be1b68600204ebcc1b1c0482c40",
+          "id": "the-audit-log-names-people-and-never-an-identifier",
+          "load_bearing": true,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-audit"
+          ],
+          "statement": "Every audit row names the people in it by the address the Organisation has on record, on every event and not only on a removal, and never by an internal identifier. Where there is no address the row says which of three things happened, in words, because they are three different facts and collapsing them would mislead - somebody who has since closed their account, which is something they did and destroyed the address deliberately; a member with no address on record; and a member no longer on record, where the membership is gone and nobody captured an address at the time. An administrator still reads \"You\" on their own actions, and a row nobody performed - something the system did - still reads \"Unknown\". The addresses are resolved by the server in the same read that fetches the rows, so an old row does not change its mind when the roster changes."
+        },
+        {
+          "hash": "8c7dda5f4e78e17670588844bbc1dbb114bb5a364daefd2ebc9aceaddc317f99",
           "id": "the-audit-room-says-what-it-keeps",
           "load_bearing": false,
           "roles": [
@@ -1221,7 +1261,7 @@
           "screens": [
             "organisation-audit"
           ],
-          "statement": "The Audit log room says what it keeps. Rows are kept for as long as the Organisation exists so joins, removals and seat changes can always be traced, a removal names the person by the address the Organisation had on record, and nothing in the room is ever used to contact anybody. No period is named, because none has been decided - the line says what is true rather than a number nobody has settled."
+          "statement": "The Audit log room says what it keeps. Rows are kept for as long as the Organisation exists so joins, removals and seat changes can always be traced; people are named by the address the Organisation had on record; a removal is the one entry that keeps a copy of that address, because the member's record is deleted with them; and nothing in the room is ever used to contact anybody. Every other row resolves its people live from the Members record, holds no address of its own, and stops naming them the moment that record goes. No retention period is named, because none has been decided - the line says what is true rather than a number nobody has settled."
         },
         {
           "hash": "dca23884301e3af149555564a72034bd80bf422e1ed6e4d49753ec4f0aacc1f0",
@@ -1236,7 +1276,36 @@
           "statement": "The Audit log room shows an Organisation its own history from the beginning, not only what happened after the room was built. Nothing is listed twice - where an event was written down in two places, the copy the Organisation could already see is the one that stays."
         },
         {
-          "hash": "3c645890da50ec75a24fbf3761347dd842e7c47472f8abdb939d2d4e2496756c",
+          "hash": "71fff9c6fd5cd36003ac75523f80eaeb07f8243f912ef803e6a2fe8bb97fb157",
+          "id": "the-first-rung-leads-back-out-of-the-organisation",
+          "load_bearing": false,
+          "roles": [
+            "admin",
+            "member"
+          ],
+          "screens": [
+            "organisation-audit",
+            "organisation-join",
+            "organisation-licences",
+            "organisation-members",
+            "organisation-overview"
+          ],
+          "statement": "Every screen inside an Organisation carries a breadcrumb whose first rung goes back to the Organisations you are in, and it is shown to everybody rather than only to somebody who administers more than one - a control that appears on your second Organisation and not your first is one nobody learns is there. The same rung, in the same words and the same place, sits on the screen where an invitation is accepted or declined; it is hidden there only for somebody who is in no Organisation at all, because for them it would lead back to the screen they are standing on."
+        },
+        {
+          "hash": "c1893d5ddd08e86787269f0591a5dbdb7912d1ed85edc4958fdb0dc3d1c19614",
+          "id": "the-school-reads-its-own-deadline-above-every-figure",
+          "load_bearing": false,
+          "roles": [
+            "admin"
+          ],
+          "screens": [
+            "organisation-licences"
+          ],
+          "statement": "An Organisation on a free proof of concept reads, above every figure on the Licences page, that it is not being charged yet, the date on which that changes, that the date was agreed with us and cannot be changed from the console, and which address we will write to thirty days before and again seven days before. It comes first because it changes what every number under it means. There is no control anywhere in the block, because nobody can move the date from here. An Organisation that is simply paying reads nothing extra, and one whose proof of concept has ended reads a single quiet line saying so. If billing was held because we could not prove a reminder reached anybody, the block says that, names the address, and says nothing is being charged meanwhile. A failed read of the arrangement shows nothing rather than a reassuring sentence about money."
+        },
+        {
+          "hash": "fadfc332805027192643f534e095ad30cabdfddbb2d6648e2c83e810289c5b61",
           "id": "their-own-declares-what-the-organisation-funds",
           "load_bearing": true,
           "roles": [
@@ -1246,7 +1315,7 @@
           "screens": [
             "organisation-members"
           ],
-          "statement": "A member's row carries three licence controls, and the bottom one is \"Their own\". It is a positive statement that this Organisation funds nothing for that member and that whatever they use, they pay for themselves through the App Store. It is a declaration of what the Organisation is doing and never an indicator that anybody has bought anything - this console cannot see a member's App Store account and must never look as though it can. The mechanism is named in words, and Apple's mark is deliberately not the icon, because a logo on a lit button would read as a receipt for a purchase we cannot see. A plain member reads the same words in place of the bare \"None\" that used to stand there."
+          "statement": "A row carries three licence controls and the bottom one is the floor, which says the Organisation is funding nothing on that row. On a member it reads \"Their own\" - the Organisation funds nothing for them, they buy their own licence from the App Store, and this console cannot see whether they have. On an invitation it reads \"No seat held\", which is a statement about what the Organisation is holding rather than a guess about somebody who has not arrived, may have no Apple account and may never join. Either way it is a declaration of what the Organisation is doing and never an indicator that anybody has bought anything - this console cannot see a member's App Store account and must never look as though it can. The App Store is named in the words; the mark is a download arrow, and Apple's own mark is deliberately not used, because a logo on a lit button would read as a receipt for a purchase we cannot see. A plain member reads the same words in place of the bare \"None\" that used to stand there."
         },
         {
           "hash": "20de2acd4d9f867714f815cf01dc7200d98a317e7fb87cde99dfe680586a0ea2",
@@ -1263,6 +1332,7 @@
       ],
       "failures": [
         "An invitation email that never leaves is reported as not sent, naming Re-send invite on the row, rather than the console painting a success it could not confirm.",
+        "An invitation that did leave and then bounced is said to be not delivered on the row itself, and keeps its Re-send invite button. An invitation nobody has been emailed yet is a different row and says so in the Status column in its own words; it gets no Re-send, because there is no second copy of an email nobody got, and Cancel is the only act it offers.",
         "A read that failed is never reported as a zero. An unknown seat count says it is unknown, and an unknown licence control stays live and explains itself on press."
       ],
       "help": {
@@ -1274,10 +1344,12 @@
         "icons": []
       },
       "honest_limits": [
-        "This contract starts at the invoice fold of 2026-08-18 and records what that wave changed. The console did a great deal before it, and none of that is restated here yet.",
+        "This contract starts at the invoice fold of 2026-08-18 and now also records the wave that followed it - the breadcrumb, the named audit log, the failed-invitation word, the invitation's own licence floor and the proof-of-concept deadline. The console did a great deal before 2026-08-18, and none of that is restated here yet.",
         "The retention line says rows are kept for as long as the Organisation exists because no period has been decided. When one is, both the line and this contract need another pass.",
-        "The Audit log room's retention line is static markup that the console test suite does not load, so it is recorded here as ordinary copy rather than as a load-bearing claim. It is a retention statement and it deserves a test.",
-        "An invitation email that cannot be delivered is reported to the administrator as not sent. The console does not show the reason the server recorded, so an address refused for one reason reads the same as an address refused for any other."
+        "Nothing asserts on the Audit log room's retention line. The suite does load the markup it sits in and runs copy guards across the whole file, so a banned word in it would fail, but no test reads the line and checks what it says - it is recorded here as ordinary copy rather than as a load-bearing claim for that reason. It is a retention statement, it has now been reworded twice with nothing asserting either version, and it deserves a test of its own.",
+        "Where a bounce carried a reason, the console prints the receiving mail server's own words. They are that server's wording and not ours, they are often absent, and a failure recorded before this wave has none at all - so two addresses that failed for the same reason can still read differently, and one that failed for a reason nobody recorded reads as no reason at all.",
+        "A bounce moves nothing except what the row says. It does not cancel the invitation, does not free the seat held for it, and does not stop the person accepting later if the mail eventually gets through.",
+        "The audit log's three no-address sentences are only as true as what the server reports. The console renders the state it is given and prints an unrecognised one verbatim rather than hiding it, but it cannot check that a person really did close their account rather than the record simply having gone."
       ],
       "id": "organisation-console",
       "mental_model": "Three rooms over one Organisation - an invoice that can be stepped, a Members table where every seat is granted or handed back, and an audit log of what happened.",
@@ -1474,6 +1546,19 @@
       "build": "current",
       "facts": [
         {
+          "hash": "6ad189a04b806b9fdd3c597e369674a470c607294c1c21fb1bb77a76b037d09a",
+          "id": "a-published-name-is-what-the-chip-shows",
+          "load_bearing": false,
+          "roles": [
+            "guardian",
+            "photographer"
+          ],
+          "screens": [
+            "camera"
+          ],
+          "statement": "A Click can be given a readable name that our servers can see, and where it has one, that is the name the viewfinder chip shows for it. A Click without one still shows the name that is sealed under the Click's own key and opened on your phone, exactly as before. Your family keeps its own fixed local name and is never affected. Nothing here weakens the rule that a name we cannot open at all shows a neutral label rather than anything the server picked. A Click only gets a readable name if somebody deliberately publishes one — Clicks the app creates for you have none."
+        },
+        {
           "hash": "30be50bf72ddf93ed29fa5501535e05c3de619381e596498e0733c6d2112e134",
           "id": "family-captured-name",
           "load_bearing": true,
@@ -1564,7 +1649,9 @@
         "icons": []
       },
       "honest_limits": [
-        "Which Clicks you can publish to changes what appears when you go to publish. It does not change what you can see, or what anyone already has."
+        "Which Clicks you can publish to changes what appears when you go to publish. It does not change what you can see, or what anyone already has.",
+        "A Click's readable name is not private. It is stored where our servers can read it, which is the whole point of it — it is how a school's Click can be named on a screen nobody in that Click has a key for. The sealed name is unaffected and is still the only name for a Click that has not published one.",
+        "No automated test covers the viewfinder chip preferring a published name over the sealed one. The ordering is proven for the Clicks list and for the wire shape, and asserted nowhere for the chip, so the chip's behaviour is recorded here as ordinary behaviour rather than as a load-bearing claim. What is owed is a BackendRosterProviderTests case pinning the precedence and pinning that a blank published name falls through to the sealed one rather than showing an empty chip."
       ],
       "id": "recognition-context",
       "mental_model": "Active photographer memberships are filtered by premises, decrypted on-device and merged by person.",
@@ -1944,6 +2031,19 @@
           "statement": "Inbound stream media is decrypted on-device into a protected local display cache with retention handling."
         },
         {
+          "hash": "b0684b33a6f0fa60a0ae5fbb932ae2b75a7291be650a2e6483980c0e16916117",
+          "id": "the-stream-names-a-click-the-way-the-rest-of-the-app-does",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "receiver"
+          ],
+          "screens": [
+            "home"
+          ],
+          "statement": "Where a Click has been given a readable name that our servers can see, the Stream's list of Clicks shows that name, the same one the viewfinder chip and the Clicks list show. A Click without one still shows the name sealed under the Click's own key and opened on your phone, and a Click whose name cannot be opened either way still shows a short stand-in rather than a blank."
+        },
+        {
           "hash": "6b9e015303c24521c130d8c8fe17240338b1322725e5da061a54e2a5fcc47a69",
           "id": "unseen-holds-what-arrived",
           "load_bearing": false,
@@ -1971,6 +2071,7 @@
       },
       "honest_limits": [
         "A publisher cannot retract a copy after a receiver exports it.",
+        "No automated test covers the Stream's Click list preferring a published name over the sealed one. The same precedence is proven for the Clicks list and for the wire shape and asserted nowhere here, so it is recorded as ordinary behaviour rather than as a load-bearing claim. What is owed is a case over SupabaseStreamRelayApiClient's Click listing pinning the precedence and pinning that a blank published name falls through rather than producing an empty row.",
         "Loves, hides and dwell live only on the phone that made them. They are never escrowed or backed up, so a replaced or restored phone starts with none.",
         "A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render."
       ],

@@ -198,8 +198,29 @@ implemented:
       - ios/MyClick/StreamingUI/Stream/StreamViewModel.swift
       tests:
       - ios/MyClickTests/Stream/StreamViewModelViewTimeTests.swift
+  - id: the-stream-names-a-click-the-way-the-rest-of-the-app-does
+    statement: >-
+      Where a Click has been given a readable name that our servers can see, the Stream's list of Clicks
+      shows that name, the same one the viewfinder chip and the Clicks list show. A Click without one still
+      shows the name sealed under the Click's own key and opened on your phone, and a Click whose name
+      cannot be opened either way still shows a short stand-in rather than a blank.
+    load_bearing: false
+    roles:
+    - receiver
+    - member
+    screens:
+    - home
+    evidence:
+      code:
+      - ios/MyClick/StreamingUI/Api/SupabaseStreamRelayApiClient.swift
+      tests: []
   honest_limits:
   - A publisher cannot retract a copy after a receiver exports it.
+  - No automated test covers the Stream's Click list preferring a published name over the sealed one. The
+    same precedence is proven for the Clicks list and for the wire shape and asserted nowhere here, so it is
+    recorded as ordinary behaviour rather than as a load-bearing claim. What is owed is a case over
+    SupabaseStreamRelayApiClient's Click listing pinning the precedence and pinning that a blank published
+    name falls through rather than producing an empty row.
   - Loves, hides and dwell live only on the phone that made them. They are never escrowed or backed up, so a
     replaced or restored phone starts with none.
   - A recipient whose app predates Live sharing shows a can't-display placeholder for a Live Photo rather than a wrong render.

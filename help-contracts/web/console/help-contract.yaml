@@ -19,7 +19,9 @@ implemented:
     statement: The Licences page is one invoice rather than a holdings panel with an order form stapled under
       it. One heading, one table and one Update licences at its foot, in two groups - what recurs every month,
       and what is once off. At rest the once-off group draws em dashes rather than R0.00, because nothing has
-      been added and a zero on four lines reads as a charge of nothing rather than as an absence.
+      been added and a zero on four lines reads as a charge of nothing rather than as an absence. One thing now
+      sits above it - an Organisation still on a free proof of concept reads its deadline first, because it
+      changes what every figure below means. It adds no second heading and no second table.
     load_bearing: false
     roles:
     - admin
@@ -95,13 +97,16 @@ implemented:
       tests:
       - tests/console/dashboard.test.mjs
   - id: their-own-declares-what-the-organisation-funds
-    statement: A member's row carries three licence controls, and the bottom one is "Their own". It is a
-      positive statement that this Organisation funds nothing for that member and that whatever they use, they
-      pay for themselves through the App Store. It is a declaration of what the Organisation is doing and never
-      an indicator that anybody has bought anything - this console cannot see a member's App Store account and
-      must never look as though it can. The mechanism is named in words, and Apple's mark is deliberately not
-      the icon, because a logo on a lit button would read as a receipt for a purchase we cannot see. A plain
-      member reads the same words in place of the bare "None" that used to stand there.
+    statement: A row carries three licence controls and the bottom one is the floor, which says the
+      Organisation is funding nothing on that row. On a member it reads "Their own" - the Organisation funds
+      nothing for them, they buy their own licence from the App Store, and this console cannot see whether
+      they have. On an invitation it reads "No seat held", which is a statement about what the Organisation is
+      holding rather than a guess about somebody who has not arrived, may have no Apple account and may never
+      join. Either way it is a declaration of what the Organisation is doing and never an indicator that
+      anybody has bought anything - this console cannot see a member's App Store account and must never look
+      as though it can. The App Store is named in the words; the mark is a download arrow, and Apple's own
+      mark is deliberately not used, because a logo on a lit button would read as a receipt for a purchase we
+      cannot see. A plain member reads the same words in place of the bare "None" that used to stand there.
     load_bearing: true
     roles:
     - admin
@@ -114,12 +119,13 @@ implemented:
       tests:
       - tests/console/licence-control.test.mjs
   - id: a-lit-floor-reaches-nothing
-    statement: A lit "Their own" is wired to nothing, because at the bottom rung there is nowhere below to go.
-      Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat the member
-      does not hold. A dark floor is the release from either rung above, and it stops to ask first, because a
-      seat going back is a reduction. An invitation row gets no floor button at all - funding yourself is a
-      claim about somebody who has arrived - so the dialogs on that row still name Streaming as the way to hold
-      nothing.
+    statement: A lit floor is wired to nothing, because at the bottom rung there is nowhere below to go.
+      Pressing it writes nothing and raises no dialog, so it can never ask about taking back a seat that is not
+      held. A dark floor is the release from either rung above, and it stops to ask first, because a seat going
+      back is a reduction. An invitation row carries the same floor under its own name, so the sentence about
+      releasing a seat names the button on that row rather than sending an administrator to Streaming. A row
+      that can take no seat at all - a cancelled or expired invitation, or the residue left by a removal - gets
+      no floor and reads "None", because neither has anything positive to say.
     load_bearing: false
     roles:
     - admin
@@ -151,9 +157,12 @@ implemented:
       - tests/console/actions.test.mjs
   - id: the-audit-room-says-what-it-keeps
     statement: The Audit log room says what it keeps. Rows are kept for as long as the Organisation exists so
-      joins, removals and seat changes can always be traced, a removal names the person by the address the
-      Organisation had on record, and nothing in the room is ever used to contact anybody. No period is named,
-      because none has been decided - the line says what is true rather than a number nobody has settled.
+      joins, removals and seat changes can always be traced; people are named by the address the Organisation
+      had on record; a removal is the one entry that keeps a copy of that address, because the member's record
+      is deleted with them; and nothing in the room is ever used to contact anybody. Every other row resolves
+      its people live from the Members record, holds no address of its own, and stops naming them the moment
+      that record goes. No retention period is named, because none has been decided - the line says what is
+      true rather than a number nobody has settled.
     load_bearing: false
     roles:
     - admin
@@ -164,10 +173,12 @@ implemented:
       - web/console/index.html
       tests: []
   - id: every-audit-row-reads-as-words
-    statement: Every audit row an administrator can see is labelled in plain English. A row with no label
-      prints its raw identifier instead, so the actions that arrived on this surface when the two audit logs
-      became one - joining the Organisation, creating it, reconciling the seat counts and the sponsorship
-      actions - are labelled too, whether or not the act can still happen.
+    statement: Every audit row an administrator can see is labelled in plain English, whether or not the act
+      that wrote it can still happen - an append-only log outlives the code that wrote to it, so a retired
+      action keeps its words. A row carrying no action at all says so in words rather than printing a blank. A
+      row with an action nobody has labelled prints its raw identifier instead, and the labels are held
+      against the list of actions that can actually land on this surface rather than kept by hand, so a new
+      writer arrives labelled or arrives failing rather than arriving as an identifier on a school's own page.
     load_bearing: false
     roles:
     - admin
@@ -178,6 +189,7 @@ implemented:
       - web/console/views.js
       tests:
       - tests/console/views.test.mjs
+      - tests/console/audit-action-labels.test.mjs
   - id: the-audit-room-shows-the-organisations-own-first-weeks
     statement: The Audit log room shows an Organisation its own history from the beginning, not only what
       happened after the room was built. Nothing is listed twice - where an event was written down in two
@@ -193,20 +205,126 @@ implemented:
       - supabase/migrations/0133_one_audit_log.sql
       tests:
       - supabase/tests/0133_one_audit_log.test.sql
+  - id: the-first-rung-leads-back-out-of-the-organisation
+    statement: Every screen inside an Organisation carries a breadcrumb whose first rung goes back to the
+      Organisations you are in, and it is shown to everybody rather than only to somebody who administers more
+      than one - a control that appears on your second Organisation and not your first is one nobody learns is
+      there. The same rung, in the same words and the same place, sits on the screen where an invitation is
+      accepted or declined; it is hidden there only for somebody who is in no Organisation at all, because for
+      them it would lead back to the screen they are standing on.
+    load_bearing: false
+    roles:
+    - admin
+    - member
+    screens:
+    - organisation-overview
+    - organisation-licences
+    - organisation-members
+    - organisation-audit
+    - organisation-join
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/index.html
+      - web/console/main.js
+      tests:
+      - tests/console/crumb-rung.test.mjs
+      - tests/console/main-crumb-picker.test.mjs
+      - tests/console/main-crumb-member.test.mjs
+  - id: the-audit-log-names-people-and-never-an-identifier
+    statement: Every audit row names the people in it by the address the Organisation has on record, on every
+      event and not only on a removal, and never by an internal identifier. Where there is no address the row
+      says which of three things happened, in words, because they are three different facts and collapsing them
+      would mislead - somebody who has since closed their account, which is something they did and destroyed
+      the address deliberately; a member with no address on record; and a member no longer on record, where the
+      membership is gone and nobody captured an address at the time. An administrator still reads "You" on
+      their own actions, and a row nobody performed - something the system did - still reads "Unknown". The
+      addresses are resolved by the server in the same read that fetches the rows, so an old row does not
+      change its mind when the roster changes.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - organisation-audit
+    evidence:
+      code:
+      - web/console/views.js
+      - supabase/schema/functions/list_organisation_audit_rows.sql
+      tests:
+      - tests/console/views.test.mjs
+      - supabase/tests/_organisation_audit_names_people.test.sql
+  - id: an-invitation-that-did-not-arrive-says-so-on-the-row
+    statement: An invitation email that did not reach the person is said so on the row, in the Status column
+      where an administrator is already looking, rather than only in a hint - a bad row reads "Invited - not
+      delivered" and a healthy one still reads "Invited". A row whose delivery we cannot read at all says
+      "delivery unknown" rather than passing for healthy, including when the server is older than this console
+      and does not report the column. Where the receiving mail server gave a reason, the hint quotes it; where
+      it gave none, the hint says no reason was recorded rather than inventing one. It warns and it does not
+      block - re-sending stays open, because most bounces are temporary and an address that could never work is
+      refused before we try. A bounce is also written into the audit log, because an invitation creates an
+      obligation and "we invited them" is unsupportable if the invitation never arrived.
+    load_bearing: true
+    roles:
+    - admin
+    screens:
+    - organisation-members
+    evidence:
+      code:
+      - web/console/views.js
+      - supabase/schema/functions/list_organisation_member_rows.sql
+      tests:
+      - tests/console/views.test.mjs
+      - supabase/tests/0136_invitation_delivery_is_visible.test.sql
+  - id: the-school-reads-its-own-deadline-above-every-figure
+    statement: An Organisation on a free proof of concept reads, above every figure on the Licences page, that
+      it is not being charged yet, the date on which that changes, that the date was agreed with us and cannot
+      be changed from the console, and which address we will write to thirty days before and again seven days
+      before. It comes first because it changes what every number under it means. There is no control anywhere
+      in the block, because nobody can move the date from here. An Organisation that is simply paying reads
+      nothing extra, and one whose proof of concept has ended reads a single quiet line saying so. If billing
+      was held because we could not prove a reminder reached anybody, the block says that, names the address,
+      and says nothing is being charged meanwhile. A failed read of the arrangement shows nothing rather than a
+      reassuring sentence about money.
+    load_bearing: false
+    roles:
+    - admin
+    screens:
+    - organisation-licences
+    evidence:
+      code:
+      - web/console/views.js
+      - web/console/api.js
+      tests:
+      - tests/console/poc-deadline.test.mjs
+      - supabase/tests/0137_organisation_poc_deadline.test.sql
   honest_limits:
-  - This contract starts at the invoice fold of 2026-08-18 and records what that wave changed. The console did
-    a great deal before it, and none of that is restated here yet.
+  - This contract starts at the invoice fold of 2026-08-18 and now also records the wave that followed it -
+    the breadcrumb, the named audit log, the failed-invitation word, the invitation's own licence floor and
+    the proof-of-concept deadline. The console did a great deal before 2026-08-18, and none of that is
+    restated here yet.
   - The retention line says rows are kept for as long as the Organisation exists because no period has been
     decided. When one is, both the line and this contract need another pass.
-  - The Audit log room's retention line is static markup that the console test suite does not load, so it is
-    recorded here as ordinary copy rather than as a load-bearing claim. It is a retention statement and it
-    deserves a test.
-  - An invitation email that cannot be delivered is reported to the administrator as not sent. The console does
-    not show the reason the server recorded, so an address refused for one reason reads the same as an address
-    refused for any other.
+  - Nothing asserts on the Audit log room's retention line. The suite does load the markup it sits in and runs
+    copy guards across the whole file, so a banned word in it would fail, but no test reads the line and checks
+    what it says - it is recorded here as ordinary copy rather than as a load-bearing claim for that reason. It
+    is a retention statement, it has now been reworded twice with nothing asserting either version, and it
+    deserves a test of its own.
+  - Where a bounce carried a reason, the console prints the receiving mail server's own words. They are that
+    server's wording and not ours, they are often absent, and a failure recorded before this wave has none at
+    all - so two addresses that failed for the same reason can still read differently, and one that failed for
+    a reason nobody recorded reads as no reason at all.
+  - A bounce moves nothing except what the row says. It does not cancel the invitation, does not free the seat
+    held for it, and does not stop the person accepting later if the mail eventually gets through.
+  - The audit log's three no-address sentences are only as true as what the server reports. The console renders
+    the state it is given and prints an unrecognised one verbatim rather than hiding it, but it cannot check
+    that a person really did close their account rather than the record simply having gone.
   failures:
   - An invitation email that never leaves is reported as not sent, naming Re-send invite on the row, rather
     than the console painting a success it could not confirm.
+  - An invitation that did leave and then bounced is said to be not delivered on the row itself, and keeps its
+    Re-send invite button. An invitation nobody has been emailed yet is a different row and says so in the
+    Status column in its own words; it gets no Re-send, because there is no second copy of an email nobody
+    got, and Cancel is the only act it offers.
   - A read that failed is never reported as a zero. An unknown seat count says it is unknown, and an unknown
     licence control stays live and explains itself on press.
 planned:

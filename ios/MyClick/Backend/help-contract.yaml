@@ -109,9 +109,36 @@ implemented:
       - ios/MyClick/Backend/BackendRosterProvider.swift
       tests:
       - ios/MyClickTests/Backend/BackendRosterProviderTests.swift
+  - id: a-published-name-is-what-the-chip-shows
+    statement: >-
+      A Click can be given a readable name that our servers can see, and where it has one, that is the name
+      the viewfinder chip shows for it. A Click without one still shows the name that is sealed under the
+      Click's own key and opened on your phone, exactly as before. Your family keeps its own fixed local
+      name and is never affected. Nothing here weakens the rule that a name we cannot open at all shows a
+      neutral label rather than anything the server picked. A Click only gets a readable name if somebody
+      deliberately publishes one — Clicks the app creates for you have none.
+    load_bearing: false
+    roles:
+    - photographer
+    - guardian
+    screens:
+    - camera
+    evidence:
+      code:
+      - ios/MyClick/Backend/BackendRosterProvider.swift
+      - ios/MyClick/Backend/ApiTypes.swift
+      tests: []
   honest_limits:
   - Which Clicks you can publish to changes what appears when you go to publish. It does not change what you
     can see, or what anyone already has.
+  - A Click's readable name is not private. It is stored where our servers can read it, which is the whole
+    point of it — it is how a school's Click can be named on a screen nobody in that Click has a key for.
+    The sealed name is unaffected and is still the only name for a Click that has not published one.
+  - No automated test covers the viewfinder chip preferring a published name over the sealed one. The
+    ordering is proven for the Clicks list and for the wire shape, and asserted nowhere for the chip, so the
+    chip's behaviour is recorded here as ordinary behaviour rather than as a load-bearing claim. What is
+    owed is a BackendRosterProviderTests case pinning the precedence and pinning that a blank published name
+    falls through to the sealed one rather than showing an empty chip.
   failures:
   - A premises read failure cannot be treated as an unrestricted Click.
 planned:
