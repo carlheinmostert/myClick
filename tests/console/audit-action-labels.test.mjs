@@ -243,9 +243,15 @@ const ORGANISATION_CALLS = CALLS.filter((c) => reachesTheOrganisationRoom(c.args
 test("the SQL reader actually found the audit writers", () => {
   // A parser that matches nothing enumerates nothing and passes everything. These floors
   // are the difference between "no unlabelled code" and "no code". They sit well under
-  // today's counts -- 41 calls, 27 of them Organisation-reachable, carrying 23 distinct
+  // today's counts -- 48 calls, 29 of them Organisation-reachable, carrying 25 distinct
   // action codes -- so ordinary work does not trip them; a rename that breaks the match
   // drops them to zero and this fails first, before the silence can be read as a pass.
+  //
+  // The counts moved from 41/27/23 when the POC-deadline sweep and the invitation
+  // delivery writers landed beside this file. The FLOORS deliberately did not move with
+  // them: a floor that is re-tightened to whatever today happens to be would fail on the
+  // next ordinary addition, which is how a sanity check turns into a chore and then into
+  // a skip.
   assert.ok(
     CALLS.length >= 30,
     `only ${CALLS.length} _audit_append calls found across ${SQL_DIRS.join(" and ")} -- ` +
