@@ -21,6 +21,9 @@ import {
   productLabel,
   roleLabel,
   auditActionLabel,
+  deliveryFault,
+  deliveryFailureReason,
+  memberFaults,
 } from "../../web/console/views.js";
 import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
@@ -1144,4 +1147,136 @@ test("every element id main.js reaches for exists in the shipped page", () => {
   const ids = new Set([...direct, ...indirect]);
   const missing = [...ids].filter((id) => !html.includes(`id="${id}"`));
   assert.deepEqual(missing, [], `main.js reaches for ids that are not on the page: ${missing}`);
+});
+
+// ===========================================================================
+// A48 — A FAILED INVITATION IS VISIBLE.
+//
+// The missing half of a test that passed. A-T34 proved the reserved-domain guard refuses
+// an undeliverable address before a request is shaped, terminally and with no retries.
+// Nothing downstream of the send looked: list_organisation_member_rows had no branch on
+// email_state, so a failed invitation fell through to 'awaiting_email_verification' and
+// rendered identically to a healthy one. An administrator who mistyped an address saw
+// "Invited" forever, and the reason sat unread in email_last_error.
+// ===========================================================================
+
+const BOUNCED_INVITATION = {
+  ...INVITATION,
+  delivery_status: "not_delivered",
+  delivery_detail: "The recipient's mailbox is full.",
+};
+
+test("A BOUNCED INVITATION SAYS SO IN THE STATUS COLUMN, where a healthy one just says Invited", () => {
+  // The founder rule of 2026-08-14: a hint may hold an explanation and may never hold the
+  // only notice that something is wrong. Without a word here a broken row is one small
+  // mark among eleven and an administrator scanning for a person never sees it.
+  const healthy = renderMemberRows([INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(healthy, /<td class="status">Invited</);
+
+  const bounced = renderMemberRows([BOUNCED_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.match(bounced, /<td class="status">Invited - not delivered</);
+});
+
+test("the reason travels with the word, so the row says what to fix", () => {
+  const html = renderMemberRows([BOUNCED_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(html.includes("The recipient&#39;s mailbox is full."));
+});
+
+test("A BOUNCE WARNS AND DOES NOT BLOCK A RE-SEND (Carl, A48)", () => {
+  // Most bounces are transient -- a full mailbox, a mail server misconfigured for a week --
+  // and blocking a re-send would strand a real parent behind a machine's judgement. The
+  // never-deliverable case is already refused at the builder. This holds structurally
+  // rather than by a flag: memberActions gates Re-send on isLiveInvitationStatus alone,
+  // and a bounce moves neither member_status nor email_state.
+  const html = renderMemberRows([BOUNCED_INVITATION], null, { canAdmin: true, dash: DASH });
+  assert.ok(html.includes('data-act="resend-invitation"'), "Re-send disappeared from a bounced row");
+  assert.ok(html.includes('data-act="cancel-invitation"'));
+  // And the hint says so in words, because a control being present is not the same as an
+  // administrator knowing they are allowed to use it.
+  assert.match(deliveryFailureReason(BOUNCED_INVITATION), /Re-sending is still open/);
+});
+
+test("a send that never got out reads the same word as a bounce, with its own reason", () => {
+  // Two different facts -- 'failed' means the send never left, a bounce means it left and
+  // was rejected -- and one thing for the administrator to do about either. The server
+  // collapses them into one word and keeps the distinction in the reason.
+  const refused = {
+    ...INVITATION,
+    delivery_status: "not_delivered",
+    delivery_detail:
+      "refusing to send to parent@example.test - .test is a reserved name (RFC 2606 / RFC 6761)",
+  };
+  const html = renderMemberRows([refused], null, { canAdmin: true, dash: DASH });
+  assert.match(html, /<td class="status">Invited - not delivered</);
+  assert.ok(html.includes("reserved name"));
+});
+
+test("a bounce with no recorded reason says so rather than inventing one", () => {
+  const bare = { ...INVITATION, delivery_status: "not_delivered", delivery_detail: null };
+  assert.match(deliveryFailureReason(bare), /no reason was recorded/);
+});
+
+test("the healthy delivery states raise no word at all", () => {
+  // 'accepted' and 'delivered' are two facts on the server and one word here: only the
+  // second is evidence anything reached a mail server, which A58's fail-closed billing
+  // rule needs, and that distinction is worth nothing to somebody scanning a roster.
+  for (const status of ["not_sent", "in_flight", "accepted", "delivered"]) {
+    assert.equal(deliveryFault({ ...INVITATION, delivery_status: status }), null, status);
+  }
+});
+
+test("A MEMBER ROW NEVER GETS A DELIVERY WORD, however the columns read", () => {
+  // An invitation email is something that happens to an INVITATION. This person is already
+  // here, and whatever became of the mail that brought them stopped mattering when they
+  // arrived. The gate is row_kind, checked before either column is read.
+  assert.equal(deliveryFault(MEMBER), null);
+  assert.equal(deliveryFault({ ...MEMBER, delivery_status: "not_delivered" }), null);
+  const html = renderMemberRows([MEMBER], null, { canAdmin: true, dash: DASH });
+  assert.ok(!html.includes("not delivered"));
+});
+
+test("AN UNREADABLE DELIVERY STATE IS A FAULT, not a row that looks healthy", () => {
+  // The same rule memberStatusLabel and flowFault already follow. The one row whose
+  // standing we cannot determine must not be the one row that looks fine.
+  for (const status of [null, "", "something-new-server-side"]) {
+    const fault = deliveryFault({ ...INVITATION, delivery_status: status });
+    assert.equal(fault.word, "delivery unknown", String(status));
+  }
+});
+
+test("a server too old to return the column names that as the fault, rather than leaving a guess", () => {
+  // `undefined` reaches deliveryFault when the console has shipped ahead of the Members
+  // read. Every invitation row lights up at once, which is loud and correct -- but the
+  // sentence has to say WHY, or four hundred rows read as four hundred broken invitations.
+  const { delivery_status, ...oldServerRow } = INVITATION;
+  const fault = deliveryFault(oldServerRow);
+  assert.equal(fault.word, "delivery unknown");
+  assert.match(fault.why, /older version of the Members read/);
+});
+
+test("the delivery fault joins the other fault words rather than replacing them", () => {
+  // Status and Comment tell the same story in the same sequence, so the order is the order
+  // the notes are created in: "seat stuck" is about a seat nobody can recover and reads
+  // first; this one is about a message nobody got.
+  const words = memberFaults(BOUNCED_INVITATION, [BOUNCED_INVITATION], {
+    canAdmin: true,
+    dash: null,
+  }).map((f) => f.word);
+  assert.deepEqual(words, ["not delivered", "seats unknown"]);
+});
+
+test("A BOUNCE HAS A PLAIN-ENGLISH AUDIT LABEL, because it writes an audit row", () => {
+  // Carl overruled the recommendation that a bounce is infrastructure reporting rather
+  // than somebody doing something: an audit log records facts people later RELY on, and a
+  // failed delivery of a document that creates an obligation is exactly that. A new action
+  // code with no entry here would print "organisation.invitation_email_bounced" off a
+  // school's own audit page, which is the room failing at the one thing it does.
+  assert.equal(
+    auditActionLabel("organisation.invitation_email_bounced"),
+    "An invitation email bounced",
+  );
+  assert.notEqual(
+    auditActionLabel("organisation.invitation_email_bounced"),
+    "organisation.invitation_email_bounced",
+  );
 });
