@@ -229,6 +229,7 @@ sql_paths = [
   "./schema/functions/put_group_key_vault_wrap.sql",
   "./schema/functions/reclaim_identity_key.sql",
   "./schema/functions/record_biometric_verification.sql",
+  "./schema/functions/record_organisation_invitation_delivery_event.sql",
   "./schema/functions/reenroll_person.sql",
   "./schema/functions/reinstate_organisation_member.sql",
   "./schema/functions/reject_optin.sql",

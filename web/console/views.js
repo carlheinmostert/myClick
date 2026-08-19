@@ -1685,12 +1685,22 @@ export function memberNotes(row, rows, viewerAccountId) {
 // row looks exactly like a healthy one -- one small mark among eleven -- and an
 // administrator scanning for a person never sees it.
 //
-// There are seven, not one:
+// There are nine, not one:
 //
 //   seat stuck           a live addressed invitation whose addressee is already a
 //                        member. Nothing an admin can press makes this row disappear,
 //                        and the seat stays billed and unassignable for up to
 //                        fourteen days.
+//   not delivered        (A48) an invitation email that did not arrive -- refused
+//                        before it was shaped, abandoned after five failed attempts,
+//                        or bounced off the recipient's server afterwards. Until A48
+//                        all three rendered as a healthy "Invited", because nothing
+//                        downstream of the send looked at email_state.
+//   delivery unknown     (A48) an invitation row whose delivery state is missing,
+//                        blank, or a word this console has never heard of -- including
+//                        a server too old to return the column at all. Same rule as
+//                        "Flow unknown" below: the one row whose standing we cannot
+//                        read must not be the one row that looks healthy.
 //   no device            an ACTIVE member with no identity key. They receive nothing,
 //                        and nothing about the rest of the row says so.
 //   extra seat(s)        a second Organisation seat this one-seat-per-row table
@@ -1739,6 +1749,11 @@ export function memberFaults(row, rows, options = {}) {
   if (row.row_kind === "invitation") {
     const stranded = strandedInvitationNote(row, rows);
     if (stranded) faults.push({ word: "seat stuck", why: stranded });
+    // A48. AFTER "seat stuck", because that one is about a seat nobody can recover and
+    // this one is about a message nobody got: the more expensive fault reads first, and
+    // the order here is the order the words and the hint lines both come out in.
+    const delivery = deliveryFault(row);
+    if (delivery) faults.push(delivery);
   } else {
     if (row.member_status === "active" && row.has_identity_key === false) {
       faults.push({ word: "no device", why: "No device yet - nothing will reach them." });
@@ -1754,6 +1769,90 @@ export function memberFaults(row, rows, options = {}) {
     faults.push({ word: "seats unknown", why: SEAT_TOTALS_UNREAD });
   }
   return faults;
+}
+
+// A48 — WHAT BECAME OF THE INVITATION EMAIL, and the fault word for a row nobody got.
+//
+// THIS IS THE MISSING HALF OF A TEST THAT PASSED. A-T34 proved the reserved-domain guard
+// refuses an undeliverable address before a request is shaped -- terminally, no retries.
+// It proved nothing about the rows that get PAST that guard and fail afterwards, because
+// nothing downstream looked: list_organisation_member_rows had no branch on email_state,
+// so a failed invitation fell through to 'awaiting_email_verification' and rendered
+// identically to a healthy one. An administrator who mistyped an address saw "Invited"
+// forever, and the reason -- sitting in email_last_error the whole time -- was reachable
+// by no RPC and named nowhere in this file.
+//
+// THE WORD GOES IN STATUS BECAUSE THAT IS WHERE AN ADMINISTRATOR ALREADY LOOKS, and
+// because the founder rule of 2026-08-14 leaves it nowhere else: a hint may hold an
+// explanation, and may never hold the only notice that something is wrong. A bad row
+// reads "Invited - not delivered"; a healthy one still reads "Invited".
+//
+// IT WARNS AND IT DOES NOT BLOCK (Carl, A48). Most bounces are transient -- a full
+// mailbox, a mail server misconfigured for a week -- and blocking a re-send would strand a
+// real parent behind a machine's judgement. The never-deliverable case is already refused
+// at the builder. Nothing here touches memberActions, which gates Re-send on
+// isLiveInvitationStatus(member_status) alone, and a bounce moves neither member_status
+// nor email_state; the sentence below tells the administrator so in as many words.
+//
+// 'accepted' AND 'delivered' ARE BOTH HEALTHY AND BOTH READ "Invited". The server keeps
+// them apart because only the second is evidence anything reached a mail server, which is
+// what A58's fail-closed billing rule will have to stand on. That distinction is worth
+// nothing to somebody scanning a roster for a person, so it costs this column no pixels.
+const DELIVERY_STATUSES_WITHOUT_FAULT = new Set([
+  // Nothing has been emailed. member_status already says why in full ("Waiting for a
+  // photographer seat"), and a second word for one state would be the same notice twice.
+  "not_sent",
+  "in_flight",
+  "accepted",
+  "delivered",
+]);
+
+const DELIVERY_STILL_RESENDABLE =
+  "Re-sending is still open - most bounces are temporary, and the addresses that could never work are refused before we try.";
+
+export function deliveryFault(row) {
+  if (row.row_kind !== "invitation") return null;
+  const status = row.delivery_status;
+
+  // A status this console cannot read is a fault, exactly as flowFault and
+  // memberStatusLabel treat their own unreadable states: the one row whose standing we
+  // cannot determine must not be the one row that looks healthy. `undefined` reaches here
+  // when the server is older than this console and its function returns no such column --
+  // a real deployment fault, and the sentence names it rather than leaving somebody to
+  // guess why every invitation lit up at once.
+  if (status === undefined) {
+    return {
+      word: "delivery unknown",
+      why: "This console asked what became of the invitation email and the server did not answer, which usually means it is running an older version of the Members read. The invitation itself is unaffected.",
+    };
+  }
+  if (status === null || status === "") {
+    return {
+      word: "delivery unknown",
+      why: "No delivery state was recorded for this invitation, so we cannot tell you whether it arrived.",
+    };
+  }
+  if (DELIVERY_STATUSES_WITHOUT_FAULT.has(status)) return null;
+  if (status === "not_delivered") {
+    return { word: "not delivered", why: deliveryFailureReason(row) };
+  }
+  // 'unknown' from the server, or a word added there that this console has never heard
+  // of. Both mean the same thing to a reader and get the same honest answer.
+  return {
+    word: "delivery unknown",
+    why: `The server reported a delivery state this console does not recognise ("${status}"), so we cannot tell you whether the invitation arrived.`,
+  };
+}
+
+// THE SENTENCE BEHIND THE WORD. delivery_detail is the receiving mail server's own verdict
+// (as Resend worded it) when the mail bounced, or our note of a send that never got out.
+// It is often absent -- a bounce with no message, a failure recorded before A48 -- and a
+// reason we do not have is not a reason to invent, so the fallback says only what is
+// certainly true and then says what can be done about it.
+export function deliveryFailureReason(row) {
+  const detail = typeof row.delivery_detail === "string" ? row.delivery_detail.trim() : "";
+  if (detail) return `The invitation did not reach them: ${detail} ${DELIVERY_STILL_RESENDABLE}`;
+  return `The invitation did not reach them, and no reason was recorded. ${DELIVERY_STILL_RESENDABLE}`;
 }
 
 // The Flow states that are faults, gated on the row HAVING a Flow position at all.
@@ -3075,6 +3174,18 @@ const AUDIT_ACTION_LABELS = {
   // nobody can perform any more is not an act that never happened.
   "organisation.member_reinstated": "Reinstated a member",
   "organisation.invitation_revoked": "Cancelled an invitation",
+
+  // A48. THE ONE ROW A MACHINE WRITES INTO THIS ROOM, and it needed the founder's
+  // overrule to get here: the recommendation was that a bounce is infrastructure
+  // reporting rather than somebody doing something. Carl: an audit log records facts
+  // people later RELY on, and a failed delivery of a document that creates an obligation
+  // is exactly that -- "we invoiced them" is unsupportable if the invoice never arrived.
+  // The rule holds in general and not only for invoices.
+  //
+  // It is worded in the PASSIVE and names no actor, because none of the other labels'
+  // implied "somebody pressed a thing" is true here. A mail server refused a message
+  // hours after an administrator did the only act they performed.
+  "organisation.invitation_email_bounced": "An invitation email bounced",
 
   // JOINING, which a Seat-Admin can see from here on rather than only in history.
   // A41 (0133) promoted this Organisation's past joins into this room but left the
