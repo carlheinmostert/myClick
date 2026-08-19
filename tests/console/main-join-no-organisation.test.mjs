@@ -12,11 +12,15 @@
 //                                         already have
 //
 // main-invite-route.test.mjs covers the second person only, and asserts
-// join-back.hidden === false. That leaves `el("join-back").hidden = rows.length === 0`
-// half-measured: hard-coding it to `false` passed the entire suite. With that
-// mutation, somebody in no Organisation is offered "Back to your Organisations" --
-// a button whose only effect is to re-run the route that just put them here, looping
-// them straight back to the join screen with no way out and no explanation.
+// join-back.hidden === false. That leaves the visibility half-measured: hard-coding
+// it to `false` passed the entire suite. With that mutation, somebody in no
+// Organisation is offered a rung to "Your Organisations" -- a control whose only
+// effect is to re-run the route that just put them here, looping them straight back
+// to the join screen with no way out and no explanation.
+//
+// A65: the way back is a breadcrumb rung now rather than a quiet button, the same
+// rung the console carries, and it is set together with the nav that frames it. Both
+// are checked below; the wording moved, the reason it is conditional did not.
 //
 // main.js can be imported once per process, so a differently routed page is its own
 // file. That is the stated rule in page-stub.mjs, not a preference.
