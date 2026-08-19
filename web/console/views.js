@@ -75,7 +75,7 @@ export function productLabel(product) {
   return PRODUCT_LABELS[product] || String(product);
 }
 
-// WHAT A PLAIN MEMBER READS IN THE LICENCE COLUMN (A45).
+// WHAT A PLAIN MEMBER READS IN THE LICENCE COLUMN (A45, widened to invitations in A46).
 //
 // It used to be productLabel alone, which printed the bare word "None" over a member
 // the Organisation funds nothing for -- the exact blank this whole item exists to
@@ -83,13 +83,20 @@ export function productLabel(product) {
 // while a plain member had one word conflating "nobody has decided" with "they are on
 // their own". So the floor's own words go here too.
 //
-// AND THE SAME PREDICATE DECIDES IT. A dead invitation and a residue row still read
-// "None", because the positive statement is a claim about an arrived member and
-// licenceFloorApplies is where that is settled once.
+// AND THE SAME PREDICATE DECIDES IT, WHICH IS WHY AN INVITATION ROW MOVED WITH THE
+// CONTROL. A45 left this cell reading "None" over a live invitation, for the reason it
+// withheld the button: the member sentence is a claim about somebody who has arrived.
+// A46 gave the invitation its own sentence instead of no sentence, so the read-only
+// cell reads it too -- "No seat held" over a live invitation the Organisation is
+// holding nothing for.
+//
+// A DEAD INVITATION AND A RESIDUE ROW STILL READ "None". Neither can take a seat at
+// all, so neither has anything positive to say, and licenceFloorApplies is where that
+// is settled once.
 export function readOnlyLicenceLabel(row) {
   const product = row.licence_product ?? null;
   if (product !== null) return productLabel(product);
-  return licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : productLabel(null);
+  return licenceFloorApplies(row) ? licenceFloorLabel(row) : productLabel(null);
 }
 
 // A timestamp shown as a plain date. No locale, no relative phrasing: an
@@ -497,18 +504,40 @@ export function irisGlyph(px, key) {
   );
 }
 
-// THE FLOOR'S MARK (A45), and the only one of the three that does not draw a
-// product -- because at this rung there is no product. The rung says the Organisation
-// funds nothing for this person and that they are here on their own, so the mark is
-// the person: a head and shoulders, alone in the frame.
+// THE FLOOR'S MARK (A45, redrawn in A46), and the only one of the three that does not
+// draw a product -- because at this rung there is no product. The other two rungs draw
+// what the Organisation is paying for; this one has to draw where the person gets it
+// instead, which is the App Store.
 //
-// APPLE'S LOGO IS RULED OUT AND THE WORDS CARRY THE APP STORE INSTEAD. The button is a
+// IT WAS A PERSON AND IT IS NOW A DOWNLOAD ARROW: a shaft, a chevron head, and a tray
+// under it. A45 drew the head and shoulders of somebody standing alone, reading the
+// rung as "they are here on their own". Founder rejection, 2026-08-19. A bust says
+// SOLITUDE, and solitude is not the fact -- the fact is that the licence comes from
+// somewhere else and they fetch it themselves. An arrow into a tray says what an App
+// STORE DOES rather than what it is called, which is the one drawing that survives
+// having no words next to it.
+//
+// APPLE'S OWN MARK WAS CONSIDERED AND IS RULED OUT ON THREE SEPARATE GROUNDS, written
+// down so this is not reopened:
+//
+//   1. IT IS A BADGE WITH TEXT, NOT AN ICON. Apple ships "Download on the App Store"
+//      as a lockup with a minimum size measured in tens of points wide. This control
+//      is a 34x30 button in a width-pinned column. The badge cannot be drawn here at
+//      any size that is still the badge.
+//   2. IT IS A COLOUR MARK IN A MONOCHROME CONSOLE. Every mark on this page is
+//      currentColor and inverts with its button. A brand mark recoloured to fit is no
+//      longer the brand mark, and one left in colour breaks the page.
+//   3. IT IS LICENSED FOR LINKING, NOT FOR MEANING. Apple's guidelines grant the badge
+//      to point at YOUR app on the store. This button points at nothing; it states
+//      what the Organisation is funding. Using the badge as a semantic icon is outside
+//      the grant, and this is the surface where borrowing somebody's artwork would be
+//      read as an endorsement of a school's billing.
+//
+// SO THE APP STORE IS IN THE WORDS AND THE MECHANISM IS IN THE MARK. The button is a
 // DECLARATION of what the Organisation is doing, never an INDICATOR that anybody has
 // bought anything -- this console cannot see a member's App Store account and must
-// never look as though it can. An Apple mark on a lit button would read as a receipt,
-// which is both a lie and a leak of somebody's private purchasing onto their
-// Organisation's screen. The mechanism is named in the title and the aria-label, in
-// words that cannot be mistaken for a verification.
+// never look as though it can. A downloaded-from-somewhere-else arrow claims no
+// purchase; a receipt-shaped mark would.
 //
 // SAME FRAME AND SAME INK AS THE OTHER TWO. `px` is the HEIGHT and the width follows
 // the canonical 22:38 frame, exactly as streamGlyph and irisGlyph do, so all three
@@ -516,30 +545,42 @@ export function irisGlyph(px, key) {
 // others. Everything is `currentColor` at full strength, so the mark inverts with the
 // button when `aria-pressed="true"` fills it and sets `color: var(--bg)`.
 //
-// NO DEFS AND NO ids, WHICH IS THE POINT RATHER THAN AN OMISSION. irisGlyph has to
-// mint a per-instance id because its blade is drawn once and `<use>`d seven times, and
-// a `<use>` resolves against the WHOLE DOCUMENT -- forty rows sharing one name would
-// have thirty-nine of them referencing the first row's path. This mark is two closed
-// paths and references nothing, so it carries no document-wide name to collide on and
-// needs no key.
+// STROKED RATHER THAN FILLED, and the attributes sit on a `<g>` exactly as strokeIcon
+// does it -- one wrapper the three paths inherit from, rather than the same five
+// attributes written out three times. currentColor is on the stroke now instead of the
+// fill, so the inversion above still holds.
 //
-// TWO PATHS, AND THE HEAD IS DELIBERATELY NOT A `<circle>`. The rain owns every
-// `<circle>` in this cell, which is what makes "36 dots and nothing else" a statement
-// worth asserting; a head drawn as a circle element would quietly cost the suite that
-// invariant for no gain in the drawing.
+// BOTH STRUCTURAL PROPERTIES OF THE OLD MARK SURVIVE, AND THEY ARE THE REASON THE
+// REDRAW IS THREE LINES RATHER THAN A DISCUSSION:
 //
-// IT IS BUILT TO BE SWAPPED. The geometry is two named constants and the drawing is
-// four lines -- if a later eye reads something else more clearly at 34x30, this is the
-// whole of what changes.
-const SOLO_HEAD = "M4.8 11.5a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0Z";
-const SOLO_SHOULDERS = "M1.6 35.5C1.6 26.9 5.8 20.9 11 20.9C16.2 20.9 20.4 26.9 20.4 35.5Z";
+//   NO DEFS AND NO PER-INSTANCE id. irisGlyph has to mint one because its blade is
+//   drawn once and `<use>`d seven times, and a `<use>` resolves against the WHOLE
+//   DOCUMENT -- forty rows sharing one name would have thirty-nine of them referencing
+//   the first row's path. This mark is three open paths and references nothing, so it
+//   carries no document-wide name to collide on and needs no key. An arrow satisfies
+//   that by being an arrow; it was not arranged.
+//
+//   NO `<circle>`, STILL DELIBERATELY. The rain owns every `<circle>` in this cell,
+//   which is what makes "36 dots and nothing else" a testable invariant. The bust had
+//   to draw its head as a path to avoid costing the suite that; a shaft, a chevron and
+//   a tray have no round part to be tempted by.
+//
+// IT IS STILL BUILT TO BE SWAPPED. The geometry is three named constants and the
+// drawing is five lines -- if a later eye reads something else more clearly at 34x30,
+// this is the whole of what changes.
+const DOWNLOAD_SHAFT = "M11 7 V23";
+const DOWNLOAD_HEAD = "M5 17 L11 23 L17 17";
+const DOWNLOAD_TRAY = "M4 27 V32 H18 V27";
 
-export function soloGlyph(px) {
+export function downloadGlyph(px) {
   const w = px * (22 / 38);
   return (
-    `<svg class="glyph" data-solo width="${w.toFixed(1)}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
-    `<path d="${SOLO_HEAD}" fill="currentColor"/>` +
-    `<path d="${SOLO_SHOULDERS}" fill="currentColor"/>` +
+    `<svg class="glyph" data-download width="${w.toFixed(1)}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
+    `<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="${DOWNLOAD_SHAFT}"/>` +
+    `<path d="${DOWNLOAD_HEAD}"/>` +
+    `<path d="${DOWNLOAD_TRAY}"/>` +
+    `</g>` +
     `</svg>`
   );
 }
@@ -834,13 +875,23 @@ export function awaitingSeatNote(status) {
   // is null -- so there is nothing on this row to release, and neither toggle sends
   // null from the bottom rung. It was pointing at a way out that does not exist.
   //
-  // A45 GIVES MEMBERS A FLOOR BUTTON AND DELIBERATELY DOES NOT GIVE ONE TO THIS ROW.
-  // "This person is a member of the Organisation and funds themselves" is a claim
-  // about somebody who has ARRIVED; on an invitation it would assert something
-  // unknowable. So this row keeps two rungs, and the only other way it ends is the
-  // Cancel button memberActions puts beside it -- which is true, reachable, and the
-  // one act an awaiting row actually offers.
-  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. Give them one here and the email goes straight out; cancel it instead and the promise is withdrawn.`;
+  // A46 -- THE ROW HAS A FLOOR NOW, AND IT IS THE ONE ROW WHERE THE FLOOR EXPLAINS
+  // ITSELF RATHER THAN OFFERING ITSELF. licenceFloorApplies gives every live
+  // invitation the bottom rung, and an awaiting row sits AT that rung -- licence_product
+  // is null -- so its floor is LIT, and a lit floor carries no act (see licenceControl).
+  // The mark is therefore a statement and not a way out: nothing is held, so there is
+  // nothing to give back. Saying so is the point -- without it, "No seat held" lit
+  // beside a Status column reading "Awaiting photographer seat" looks like a
+  // contradiction, and an administrator is left deciding which of the two to believe.
+  //
+  // SO CANCEL IS STILL THE OTHER WAY OUT, and this line still names it. The server has
+  // a third path -- set_organisation_invitation_licence with no product releases a HELD
+  // email and sends the invitation naming no licence -- and no button on this row
+  // reaches it, because the only press that would is the one at the rung the floor
+  // lights. That gap is recorded rather than papered over: giving a lit floor an act
+  // would put "Give back the seat held for them?" in front of somebody holding no seat,
+  // which is exactly the lie the floor's missing wiring exists to prevent.
+  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. ${LICENCE_FLOOR_LABEL_INVITATION} is lit because none is held yet - the promise stands and the seat does not. Give them one here and the email goes straight out; cancel it instead and the promise is withdrawn.`;
 }
 
 export function heldSeatNote(product) {
@@ -904,13 +955,22 @@ export function noSpareSentence(product) {
 // does it.
 //
 // A45 -- WHICH BUTTON THAT IS NOW DEPENDS ON THE ROW, so the sentence takes the row
-// rather than pointing everybody at Streaming. A member's row has a floor button
-// under Streaming and it is the one that SAYS what the press does; an invitation's
-// row does not get one (see licenceFloorApplies), so on that row Streaming is still
-// the release and still the truthful answer. One sentence naming the wrong control
-// on half the table would be worse than the two it replaces.
+// rather than pointing everybody at Streaming. A member's row has a floor button under
+// Streaming and it is the one that SAYS what the press does.
+//
+// A46 -- AND NOW BOTH KINDS HAVE ONE, SO THE "Streaming" ARM IS GONE RATHER THAN LEFT
+// STANDING. A45 kept it for the invitation row, which had no floor; every row that can
+// reach this sentence has one now -- licenceControl returns before it on a row that
+// cannot take a seat, and licenceWords returns before it on the same rows -- so the arm
+// had become unreachable, and an unreachable arm beside a live one is how a reader
+// concludes the wrong branch is the live one.
+//
+// WHAT SURVIVES IS THE SHAPE, AND IT IS THE POINT: the sentence still takes the ROW,
+// because the floor's NAME differs by row kind. A member is told to press Their own; an
+// invitation is told to press No seat held. One sentence naming the wrong control on
+// half the table would be worse than the two it replaces.
 export function noStepDownSentence(row) {
-  const release = licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : "Streaming";
+  const release = licenceFloorLabel(row);
   return (
     "Photographer cannot be turned off here: stepping down leaves them on a streaming " +
     `seat and no streaming seat is spare. Press ${release} to take the seat back ` +
@@ -956,21 +1016,56 @@ const rungOf = (product) => {
 export const LICENCE_FLOOR_PRODUCT = "own";
 export const LICENCE_FLOOR_LABEL = "Their own";
 
+// AND THE INVITATION'S NAME FOR THE SAME RUNG (A46).
+//
+// THE STATE IS IDENTICAL AND THE HONEST SENTENCE IS NOT. Both rows hold no licence.
+// "Their own" says the person funds themselves through the App Store, which is a claim
+// about somebody who has ARRIVED -- on an address nobody has answered from it asserts
+// something unknowable, and that is the objection A45 raised. It was an objection to the
+// WORDING and it decided the SEMANTICS, which is the thing this constant undoes: the
+// invitation gets the rung, with words that are true of it.
+//
+// "No seat held" IS A STATEMENT ABOUT THE ORGANISATION, not about the invitee. It is
+// true whether or not they have an Apple account, a device, or any intention of
+// joining -- the only party it describes is the one reading the screen. It deliberately
+// matches heldSeatNote's "No seat held for them yet", so the mark and the sentence
+// underneath it say the same thing in the same words.
+//
+// AND IT IS STILL NOT "None". The bare word is what A35 deleted and what A45 refused to
+// bring back under a new name: it conflates "nobody has decided" with a decision.
+export const LICENCE_FLOOR_LABEL_INVITATION = "No seat held";
+
+// WHICH OF THE TWO NAMES THIS ROW'S FLOOR CARRIES. Asked in one place because it is
+// read in four: the button's title and aria-label, the read-only cell, the no-step-down
+// sentence, and the awaiting-seat note.
+export function licenceFloorLabel(row) {
+  return row.row_kind === "invitation" ? LICENCE_FLOOR_LABEL_INVITATION : LICENCE_FLOOR_LABEL;
+}
+
 // WHOSE ROW GETS THE FLOOR, asked in one place because the control and the plain
 // member's read-only cell have to agree about it.
 //
-// AN INVITATION DOES NOT GET IT. "This person is a member of the Organisation and
-// funds themselves" is a claim about somebody who has ARRIVED; on a row for somebody
-// who has not, it would assert something nobody can know -- they may have no Apple
-// account, no device, and no intention of joining. A held seat is a promise the
-// Organisation has made; "they are on their own" is a fact about a person, and this
-// table only has that fact once they are in it.
+// A46 -- AN INVITATION GETS IT NOW, AND THE QUESTION COLLAPSED INTO licenceIsWritable.
 //
-// NOR DOES RESIDUE. member_status is asked directly rather than through
-// licenceIsWritable because this predicate is also read on the plain member's cell,
-// where no control is drawn and licenceIsWritable is never consulted.
+// A45 withheld it: "this person is a member of the Organisation and funds themselves"
+// is a claim about somebody who has ARRIVED, and on an address nobody has answered from
+// it asserts something nobody can know. That reasoning was sound and it was about the
+// WORDING -- the underlying state is identical, no licence held -- so it should never
+// have decided which rows get the rung. Founder decision, 2026-08-18: the invitation
+// gets the control, with its own words. See LICENCE_FLOOR_LABEL_INVITATION.
+//
+// WHAT IS LEFT IS EXACTLY "would the server take a licence write on this row", which
+// licenceIsWritable already answers for both kinds -- an active membership, or a live
+// invitation. So it DELEGATES rather than restating the same two clauses: a floor press
+// IS a licence write, and two predicates with the same body are two predicates that
+// drift. This one keeps its own name because the call sites ask a different question
+// with it, and one of them -- the plain member's read-only cell -- draws no control at
+// all and would read strangely asking about writability.
+//
+// RESIDUE AND DEAD INVITATIONS STILL GET NOTHING. Neither can take a seat, so neither
+// has a positive statement to make, and both fall through to "None".
 export function licenceFloorApplies(row) {
-  return row.row_kind !== "invitation" && row.member_status === "active";
+  return licenceIsWritable(row);
 }
 
 // WHAT THE FLOOR SAYS ON HOVER AND TO A SCREEN READER (A45).
@@ -981,13 +1076,74 @@ export function licenceFloorApplies(row) {
 // "the Organisation funds nothing for them" as the whole name would contradict itself
 // the moment the button was dark.
 //
-// AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK. "Whatever they use" is
-// careful: this console has not checked and cannot check whether they have bought
-// anything, so the sentence names where they would pay for it and claims no purchase.
-export function licenceFloorWords(who) {
+// AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK, WHICH A46 MADE PLAIN.
+//
+// It used to read "whatever they use, they pay for themselves through the App Store" --
+// careful about claiming no purchase, and vague about the one thing an administrator
+// has to understand before pressing this. Founder instruction, 2026-08-19: the hint
+// must say that they will have to BUY THEIR OWN LICENCE FROM THE APP STORE. So it says
+// exactly that, in those words.
+//
+// SAYING "buy" HERE IS NOT THE THING THE CONSOLE'S OWN GUARD FORBIDS, and the two are
+// worth telling apart because they look identical from a distance.
+// views.test.mjs bans buy / purchase / checkout from this file, because the
+// Organisation is INVOICED and never charged: seats go live, an invoice follows on
+// thirty-day terms, and a word implying a card at a till would send an administrator
+// looking for a payment field this console does not have. That rule is about what the
+// ORGANISATION does HERE. This sentence is about what a MEMBER does SOMEWHERE ELSE --
+// on the App Store, with their own Apple account, on Apple's terms, in a transaction
+// this console has no part in and cannot see. The guard is narrowed to exactly this
+// sentence rather than dropped, so a "buy seats" anywhere in the console still fails
+// it.
+//
+// AND IT STILL CLAIMS NO PURCHASE. "They buy their own licence" is what they must do,
+// not something the table is reporting they have done -- which is why the member
+// sentence ends by saying outright that this console cannot see whether they have. A
+// lit mark is a DECLARATION of what the Organisation is funding, never a receipt.
+//
+// TWO SENTENCES FOR ONE STATE, BECAUSE ONE OF THEM WOULD BE A GUESS ON THE OTHER ROW.
+// The rung is the same on both kinds and the honest sentence is not.
+//
+// A MEMBER is told the Organisation funds nothing for them and that they buy their own
+// licence. They are here, so "they fund themselves" is a fact about somebody the table
+// can see.
+//
+// AN INVITATION is told first what the ORGANISATION is doing: nothing is held for them.
+// That is the part A45 was right about -- it says nothing about the invitee's Apple
+// account, their device, or whether they will ever arrive, none of which this console
+// knows. The App Store follows in the FUTURE tense: they arrive with no seat, and buy
+// their own licence if they want one. A thing they would have to do is knowable; a
+// thing they have done is not, and the sentence never says the second.
+export function licenceFloorWords(row, who) {
+  return `${licenceFloorLabel(row)}, for ${who} - ${licenceFloorReason(row)}`;
+}
+
+// THE SAME SENTENCE WITHOUT THE ADDRESS, BECAUSE IT IS SAID IN TWO PLACES AND ONLY ONE
+// OF THEM NEEDS TO NAME WHO (A46).
+//
+// The button's title and aria-label name the person, because a screen reader arriving
+// at a bare button has no row around it. The CELL'S HINT is already on the row, beside
+// that person's address, so repeating it there would be the only line in the tip that
+// does -- heldSeatNote says "No seat held for them yet", not "for alice@...". Splitting
+// the sentence is what keeps the two from drifting into two slightly different claims
+// about the App Store, which is the failure worth engineering against here.
+export function licenceFloorReason(row) {
+  if (row.row_kind === "invitation") {
+    return (
+      "this Organisation is holding nothing for them. The invitation still stands; " +
+      "they simply arrive with no seat, and buy their own licence from the App Store " +
+      "if they want one."
+    );
+  }
+  // THE CLAUSE IS KEPT WHOLE INSIDE ONE STRING LITERAL, on both arms, and that is a
+  // requirement rather than a formatting preference. views.test.mjs bans "buy" from
+  // this file and exempts exactly this clause by removing it from the SOURCE before the
+  // ban runs -- so a line break through the middle of it leaves a bare "buy" behind and
+  // fails the guard. Reflow the sentence around it, never through it.
   return (
-    `${LICENCE_FLOOR_LABEL}, for ${who} - this Organisation funds nothing for them. ` +
-    "Whatever they use, they pay for themselves through the App Store."
+    "this Organisation funds nothing for them. They " +
+    "buy their own licence from the App Store, and this console cannot see whether " +
+    "they have."
   );
 }
 
@@ -1034,8 +1190,19 @@ export function licenceLadderTarget(current, product) {
 // the Organisation is doing, never an INDICATOR that anybody has bought anything --
 // see LICENCE_FLOOR_PRODUCT.
 //
-// AND IT IS ON MEMBERS ONLY. An invitation row keeps two rungs, because the claim is
-// about somebody who has arrived. See licenceFloorApplies.
+// AND SINCE A46 IT IS ON INVITATION ROWS TOO, WITH ITS OWN WORDS. A45 kept the rung
+// off them because "they fund themselves" is unknowable about an address nobody has
+// answered from -- true of the WORDING, and it should not have decided the SEMANTICS.
+// The state is identical on both kinds (no licence held) and the honest sentence
+// differs, so the invitation gets the rung and gets told "No seat held", which is a
+// statement about what the ORGANISATION is doing and is true whether or not the person
+// has ever signed in. See licenceFloorApplies and LICENCE_FLOOR_LABEL_INVITATION.
+//
+// WITHOUT IT AN ADMINISTRATOR WHO CHANGED THEIR MIND COULD NOT SAY SO IN THE OBVIOUS
+// PLACE. Streaming on a held row does release outright -- the ladder always answered
+// null there -- but the button that says "hold nothing" is the one an administrator
+// looks for, and the sentence that had to point at Streaming instead was explaining a
+// control rather than naming it.
 //
 // THEY ARE A LADDER, NOT A PAIR OF RIVALS, AND THAT IS THE MODEL RATHER THAN THE
 // WIDGET. A paid Photographer licence already INCLUDES Streaming (ADR-0042 -- the R99
@@ -1224,6 +1391,20 @@ export function licenceControl(row, dash) {
   // console's own idiom for "this press reaches nothing" -- it is how a blocked pair
   // already refuses to write -- and main.js returns on a toggle with no act.
   //
+  // A46 -- THE SAME RULE ON AN INVITATION, AND THE LIE IT AVOIDS IS ITS OWN. The
+  // wiring withheld here is the INVITATION act, so a lit floor that kept it would reach
+  // setInvitationLicence with to = null and open "Give back the seat held for them?"
+  // over an invitation holding no seat. Same shape, same falsehood, one row-kind over.
+  //
+  // AND ON AN AWAITING ROW THE WITHHELD PRESS IS THE ONE THING THE SERVER STILL OFFERS
+  // NOWHERE ELSE, which is worth writing down rather than discovering.
+  // set_organisation_invitation_licence with no product releases a HELD invitation
+  // email -- A28's escape hatch, the way an invitation promised a seat that never came
+  // goes out naming no licence. An awaiting row sits at rung 0, so its floor is lit, so
+  // no button reaches that path. Wiring it would mean lighting a mark that is also an
+  // act and dressing an email release as a seat release; it wants its own control, not
+  // this one. awaitingSeatNote says what the row CAN do instead of implying this.
+  //
   // IT IS NOT aria-disabled. Nothing is barred here: the press simply has nowhere to
   // go, exactly as clicking the radio you already hold had nowhere to go. A greyed
   // mark would say "this option is unavailable to you", which is the opposite of what
@@ -1234,17 +1415,23 @@ export function licenceControl(row, dash) {
   // still a write.
   const floor = () => {
     const lit = rungOf(current) === 0;
-    const words = licenceFloorWords(who);
+    const words = licenceFloorWords(row, who);
     return `<button type="button" class="lic" data-licence="${group}" data-product="${LICENCE_FLOOR_PRODUCT}"${
       lit ? "" : wiring
     } aria-pressed="${lit}" title="${escapeHtml(words)}" aria-label="${escapeHtml(
       words,
-    )}">${soloGlyph(22)}</button>`;
+    )}">${downloadGlyph(22)}</button>`;
   };
 
   // The iris is keyed on the row, because its blades reference a def by id and forty
   // rows in one document would otherwise share one name. Same key the group uses. The
   // floor's mark needs no key at all -- it references nothing.
+  //
+  // licenceFloorApplies IS STILL ASKED, even though it now answers the same question
+  // licenceIsWritable answered at the top of this function and every row reaching here
+  // has passed that guard. It is asked because the read-only cell asks it too, and a
+  // control that decided the floor for itself is a control that can disagree with the
+  // cell a non-admin reads on the same row.
   return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${
     licenceFloorApplies(row) ? floor() : ""
   }${toggle("streaming", streamGlyph(22))}${toggle(
@@ -1289,6 +1476,51 @@ export function licenceWords(row, dash) {
         : heldSeatNote(row.licence_product ?? null),
     );
   }
+
+  // A46 -- THE FLOOR'S SENTENCE IN THE CELL'S OWN HINT, WHICH IS WHERE THE FOUNDER'S
+  // "clear pop-up hint" ALREADY LIVES ON THIS CELL.
+  //
+  // THE CONSOLE HAS TWO HINT MECHANISMS AND THIS CELL ALREADY MOUNTS THE BETTER ONE.
+  // The floor button carries a native `title`, which the browser reveals after about a
+  // second, in the OS's own box, unstyleable, and never on a phone at all. Beside the
+  // control sits tip(licenceWords(...)) -- the house `.tip` popover: styled, instant on
+  // hover, opened by main.js on TAP through aria-expanded, and out of the layout when
+  // shut because .tip-body is display:none. The App Store sentence goes in THERE.
+  //
+  // A SECOND POPOVER ON THE BUTTON ITSELF WAS THE OTHER OPTION AND IS WRONG TWICE. The
+  // pattern for it exists -- .tip-act, which iconButton uses in the Change column --
+  // but (1) it wraps its button in a `<span class="tip">`, an inline-block inside this
+  // group's inline-flex, and this group is pinned at 110px across three 34px buttons
+  // and two 4px gaps with member-row-density asserting it; and (2) .tip-act
+  // deliberately does NOT open on tap, because a tap on a glyph button PERFORMS the
+  // act -- so on a phone the App Store sentence would be unreachable in the one place
+  // it was put. The cell's hint has neither problem, and one cell with two competing
+  // hints would be worse than either.
+  //
+  // THE title AND aria-label STAY ON THE BUTTON REGARDLESS. A screen reader landing on
+  // the control needs the whole sentence from the control, not from a sibling popover
+  // it may never reach.
+  //
+  // ONLY WHEN THE FLOOR IS LIT, because that is when the cell otherwise says nothing
+  // about who is paying. With a seat held, the lit marks and heldSeatNote already say
+  // what the Organisation is funding, and the floor is then an OFFER rather than a
+  // description -- the button's own title is the right place for an offer.
+  //
+  // AND NEVER ON AN AWAITING ROW. Its floor is lit for the ordinary reason (nothing is
+  // held) but the Organisation is actively trying to hold something, so "they buy their
+  // own if they want one" would contradict the row. awaitingSeatNote above already
+  // reconciles the lit mark with the promise, in that row's own words.
+  //
+  // BEFORE THE SEAT-TOTALS BAIL-OUT, deliberately: whether we could read the seat
+  // totals has nothing to do with who pays for a licence we are not buying.
+  if (
+    licenceFloorApplies(row) &&
+    (row.licence_product ?? null) === null &&
+    !isAwaitingSeatStatus(row.member_status)
+  ) {
+    words.push(`${licenceFloorLabel(row)} - ${licenceFloorReason(row)}`);
+  }
+
   if (!spare) {
     words.push(SEAT_TOTALS_UNREAD);
     return words;
@@ -3049,7 +3281,15 @@ export function renderLicences(options = {}) {
 // audit log and promoted the Organisation's pre-A24 history in, which brought joins,
 // creation and sponsorship onto the surface as well. The room is the Organisation's audit,
 // not its billing history.
-const AUDIT_ACTION_LABELS = {
+//
+// EXPORTED so tests/console/audit-action-labels.test.mjs can hold it against the set of
+// codes that can actually land on this surface, which that file derives by reading every
+// _audit_append call site in supabase/schema/functions and supabase/migrations. Nothing in
+// web/ imports it -- auditActionLabel below is the only reader in the shipped console. The
+// export exists so a new writer arrives labelled or arrives red, rather than arriving as a
+// raw identifier on a school's own page, which is how the two entries at the foot of this
+// map were found.
+export const AUDIT_ACTION_LABELS = {
   "organisation.members_invited": "Invited members",
   "organisation.licence_set": "Changed a licence",
   "organisation.seat_reserved": "Held a seat for an invitation",
@@ -3090,20 +3330,55 @@ const AUDIT_ACTION_LABELS = {
   // The same rule the reinstated entry above is kept under: a row a Seat-Admin can
   // see needs words, whether or not the act can still happen.
   //
-  // Their AUDIENCE is a separate question and is deliberately still open: except for
-  // member_joined above, these remain operator-side going forward, so what shows here
-  // is history only. Labelling a visible row is not a decision about who may see the
-  // next one.
-  "organisation.created": "Created the Organisation",
-  "organisation.subscription_synced": "Reconciled the seat counts",
+  // Their AUDIENCE was a separate question and has since been answered per action, on
+  // Carl's test: does the event answer a question a school admin will actually ask
+  // about their own people? So these five split three ways, and the split is why the
+  // comment is here rather than one blanket sentence.
+  //
+  // ONGOING, because "why did this parent stop getting photos?" is that question and
+  // the audit log used to be silent on it. Both writers now name audience
+  // 'organisation' AND organisation_id — list_organisation_audit_log filters on both.
   "organisation.receive_sponsored": "Sponsored streaming for a member",
   "organisation.sponsorship_withdrawn": "Ended a streaming sponsorship",
+
+  // HISTORY ONLY, operator-side going forward. "When was my Organisation created?" is
+  // not a question about the school's people, so these two keep the audience they had.
+  "organisation.created": "Created the Organisation",
+  "organisation.subscription_synced": "Reconciled the seat counts",
+
+  // HISTORY ONLY, and still operator-side PENDING A DECISION rather than settled —
+  // their detail is the reason. displaced_prior names another Organisation's id, and
+  // skipped_self_paying names the parent's own billing arrangement (own_subscription or
+  // family_shared). Neither is the school's fact to read, and stripping the field would
+  // gut the row. The labels stay because 0133's backfill already put historical rows of
+  // both on this surface.
   "organisation.sponsorship_displaced_prior": "Took over another Organisation's sponsorship",
   "organisation.sponsorship_skipped_self_paying": "Left a self-paying member's streaming alone",
 
   // A21. Audience 'organisation' since it was written, but never labelled.
   "organisation.streaming_superseded_by_photographer":
     "Released a streaming seat a Photographer seat covers",
+
+  // THE TWO THAT REACHED LIVE SCHOOLS AS RAW IDENTIFIERS (2026-08-19). Three rows across
+  // Greenfield Preparatory and myClick Organisation, none on the test Organisation, which
+  // is why no test run had ever put one in front of a reader. Both got onto this surface
+  // the same way the five above did -- 0133 §3c promoted them -- and both were missed
+  // because a code's WRITER can be gone while its rows stay: audit_log is append-only and
+  // retained indefinitely, so retirement removes the writer and never the row.
+  //
+  // That is the failure this map cannot be trusted to catch by inspection, so it no longer
+  // is. tests/console/audit-action-labels.test.mjs reads the call sites and fails on an
+  // unlabelled reachable code; the retired pair below are named in its retired set, which
+  // is the part no source enumeration can find on its own.
+  //
+  // create_organisation_invitation minted an unaddressed cohort join link -- a role and a
+  // number of uses, no addressee -- and A22 retired it on 2026-08-13. "Join link" is what
+  // the console called the thing while it existed.
+  "organisation.invitation_created": "Created a join link",
+  // 0119's backfill loop, releasing the second paid seat where one account held two of the
+  // same product. It runs once per database and can never run again, and its row is on this
+  // surface for good.
+  "organisation.seat_released_duplicate": "Released a duplicate seat",
 };
 
 export function auditActionLabel(action) {

@@ -96,10 +96,26 @@ comment on function public.publish_identity_key(bytea) is
 
 -- ---------------------------------------------------------------------------
 -- close_account()
---   Soft-deletes for 30 days, then hard-deletes (§7.2, PROTOCOL.md §8.5).
+--   Soft-deletes for 30 days, then hard-deletes (§7.2, PROTOCOL.md §9.5
+--   "Account close").
 --   This RPC performs the soft-delete (stamps closed_at). The hard-delete after
 --   the window is a scheduled job (2c) — out of scope here. Idempotent: a
 --   second call leaves the original closed_at in place.
+--
+--   [CORRECTED BY 0135, in two places. (a) The section is §9.5; §8.5 is "The
+--   residual, stated plainly", about the capture-time on-disk original.
+--   (b) "The hard-delete after the window is a scheduled job" was written as
+--   though the job existed. It did not, from 2026 until 0135 — no function, no
+--   pg_cron entry, nothing anywhere deleted an account. The job is now
+--   public.purge_closed_accounts, and it SHIPS DISARMED: it reports what it
+--   would purge and deletes nothing until public.arm_account_purge is called
+--   deliberately. The live body of this function is the canonical file
+--   supabase/schema/functions/close_account.sql (ADR-0050), which since ADR-0057
+--   also erases every address an Organisation holds for the closing account.
+--   The `comment on function` string a few lines below still says §8.5 and is
+--   left exactly as it was: a migration's SQL is history and is not edited. The
+--   comment that is actually ON the function comes from the canonical file, and
+--   that one is corrected.]
 -- ---------------------------------------------------------------------------
 create or replace function public.close_account()
 returns void

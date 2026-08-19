@@ -223,15 +223,16 @@ test("the widths the budget depends on are pinned in the stylesheet", () => {
   assert.match(css, /\.lic-cell \{[\s\S]*?height: 48px;/);
 });
 
-test("A45: THE LICENCE CELL IS THREE CONTROLS WIDE ON A MEMBER, TWO ON AN INVITATION", () => {
+test("A46: THE LICENCE CELL IS THREE CONTROLS WIDE ON EVERY ROW THAT GETS ONE", () => {
   // A35 took the None button out and this case pinned the two that were left, because
-  // the slack it bought was the width budget's only slack. A45 spends that slack back:
-  // the ladder's floor is a button now, and on a member's row there are three.
+  // the slack it bought was the width budget's only slack. A45 spent that slack back on
+  // a member's row: the ladder's floor is a button now, and there are three.
   //
-  // THE COUNT IS PER ROW KIND, WHICH IS THE ASSERTION AND NOT AN EXEMPTION. "This
-  // person is a member of the Organisation and funds themselves" is a claim about
-  // somebody who has ARRIVED, so an invitation row does not get the floor -- and a
-  // uniform count here would hide the row kind that must not have grown.
+  // A46 SPENDS IT ON THE INVITATION ROW TOO, AND THE COUNT IS NOW UNIFORM. A45 split it
+  // by row kind on the grounds that "this person is a member and funds themselves" is a
+  // claim about somebody who has ARRIVED -- an objection to the WORDING, which should
+  // not have decided which rows get the rung. The invitation has the rung with its own
+  // words ("No seat held"), so every row that carries a control carries three.
   //
   // A FOURTH RUNG IS WHAT THIS CASE NOW EXISTS TO CATCH. Measured at 1280, the group
   // is 110px and the Licence column is 147.63px, which is what it was before A35 and
@@ -262,10 +263,19 @@ test("A45: THE LICENCE CELL IS THREE CONTROLS WIDE ON A MEMBER, TWO ON AN INVITA
   for (const [index, cell] of invitationCells.entries()) {
     assert.equal(
       (cell.match(/data-product="/g) ?? []).length,
-      2,
-      `invitation licence cell ${index} grew a rung it must not have`,
+      3,
+      `invitation licence cell ${index} does not carry exactly three rungs`,
     );
-    assert.ok(!cell.includes(`data-product="own"`));
+    assert.ok(
+      cell.includes(`data-product="own"`),
+      `invitation licence cell ${index} lost the floor A46 gave it`,
+    );
+  }
+  // And it is the same rung in the same place on both kinds -- the floor is drawn
+  // first, so a ladder read left to right means the same thing on every row. The
+  // widths above only hold because the cell is ONE shape, not two.
+  for (const cell of licenceCells) {
+    assert.match(cell, /<span class="licence"[^>]*>\s*<button[^>]*data-product="own"/);
   }
 });
 

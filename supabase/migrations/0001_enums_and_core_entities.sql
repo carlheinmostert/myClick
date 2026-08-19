@@ -67,7 +67,14 @@ create table account (
     licence_state       text,
     created_at          timestamptz not null default now(),
     -- Soft-delete window: close_account() soft-deletes for 30 days, then hard-
-    -- deletes (§7.2, PROTOCOL.md §8.5). NULL = live.
+    -- deletes (§7.2, PROTOCOL.md §9.5 "Account close"). NULL = live.
+    --
+    -- [CITATION CORRECTED BY 0135, which also restates this column's SQL comment:
+    -- §8.5 is "The residual, stated plainly", about the capture-time on-disk
+    -- original, not the account lifecycle. And the hard delete this line promises
+    -- did not exist until 0135 built it — public.purge_closed_accounts, shipped
+    -- disarmed. Nothing anywhere clears closed_at, so a close is one-way and the
+    -- 30-day window has no recovery path in the schema.]
     closed_at           timestamptz,
     -- One account per provider reference.
     constraint account_auth_ref_unique unique (auth_provider, auth_ref)

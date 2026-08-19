@@ -4,8 +4,14 @@
 // A45: THE BOTTOM RUNG HAS A BUTTON, AND IT IS NOT THE None BUTTON A35 DELETED. It is
 // a positive statement -- this person is a member of the Organisation and funds
 // themselves through the App Store -- and it is a DECLARATION of what the Organisation
-// is doing, never an INDICATOR that anybody has bought anything. An invitation row does
-// not get it, because the claim is about somebody who has arrived.
+// is doing, never an INDICATOR that anybody has bought anything.
+//
+// A46: THE INVITATION ROW GETS IT TOO, IN ITS OWN WORDS. A45 withheld it because the
+// member sentence is a claim about somebody who has ARRIVED. That was true of the
+// WORDING and it decided the SEMANTICS, which is the thing A46 undoes: the state is
+// identical on both kinds -- no licence held -- so the rung is the same and only the
+// sentence differs. An invitation is told "No seat held", which describes what the
+// ORGANISATION is doing and is true whether or not the person has ever signed in.
 //
 // A35: NEITHER PRESSED IS NO LICENCE, so the None button is gone and with it the
 // radios. Pressing the one a row holds RELEASES it; pressing the other REPLACES it;
@@ -29,13 +35,17 @@ import {
   licenceWords,
   licenceAvailability,
   heldSeatNote,
+  noStepDownSentence,
   renderMemberRows,
+  LICENCE_FLOOR_LABEL,
+  LICENCE_FLOOR_LABEL_INVITATION,
 } from "../../web/console/views.js";
 import {
   MEMBER,
   PHOTOGRAPHER,
   INVITATION,
   HELD_INVITATION,
+  AWAITING_SEAT_INVITATION,
   CANCELLED_INVITATION,
   DASH,
   HOSTILE,
@@ -274,37 +284,310 @@ test("AND A DARK FLOOR IS THE RELEASE, from either rung above", () => {
   }
 });
 
-test("the floor names the App Store in WORDS and carries no Apple mark", () => {
-  // The mechanism has to be said, or a lit button is an unexplained assertion. It may
-  // not be said with Apple's logo: an Apple mark on a lit button reads as a receipt,
-  // which is both a claim this console cannot make and a leak of somebody's private
-  // purchasing onto their Organisation's screen.
+test("the floor says they BUY their own from the App Store, in words and not in a logo", () => {
+  // The mechanism has to be said, or a lit button is an unexplained assertion. A45 said
+  // it vaguely -- "whatever they use, they pay for themselves through the App Store" --
+  // and the founder's instruction for A46 was that the hint say plainly that they will
+  // have to buy their own licence there. It does, in those words.
+  //
+  // AND IT STILL CLAIMS NO PURCHASE, which is the line the sentence walks. "They buy
+  // their own licence" is what they must do; the clause after it says outright that
+  // this console cannot see whether they have. A table that appeared to know would be
+  // both a claim it cannot make and a leak of somebody's private purchasing onto their
+  // Organisation's screen.
   const html = licenceControl(MEMBER, BOTH_SPARE);
   const floor = toggleTag(html, "own");
-  assert.match(floor, /title="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. Whatever they use, they pay for themselves through the App Store\."/);
-  assert.match(floor, /aria-label="Their own, for parent@greenfield\.test - this Organisation funds nothing/);
-  // The mark is two closed paths in currentColor, so it inverts with the button like
-  // the other two, and it mints no document-wide id to collide with a second row's.
-  assert.match(html, /<svg class="glyph" data-solo /);
-  const solo = html.slice(html.indexOf("<svg class=\"glyph\" data-solo"), html.indexOf("data-rain"));
-  assert.match(solo, /fill="currentColor"/, "the floor's mark cannot invert with the button");
-  assert.ok(!/#[0-9a-f]{3,6}/i.test(solo), "the floor's mark carries a hard-coded colour");
-  assert.ok(!/url\(#/.test(solo), "the floor's mark mints a document-wide name to collide on");
-  // Two closed paths and no <circle>: the rain owns every circle in this cell, which
-  // is what makes "36 dots and nothing else" worth asserting one test below.
-  assert.equal((solo.match(/<path /g) ?? []).length, 2);
-  assert.ok(!/<circle/.test(solo));
+  assert.match(floor, /title="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. They buy their own licence from the App Store, and this console cannot see whether they have\."/);
+  // aria-label carries the WHOLE sentence, not a shortened one: a screen reader landing
+  // on this button has no row around it and no popover it is guaranteed to reach.
+  assert.match(floor, /aria-label="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. They buy their own licence from the App Store, and this console cannot see whether they have\."/);
+  assert.ok(!/Whatever they use/.test(floor), "the vague A45 wording is still on the button");
 });
 
-test("AN INVITATION ROW GETS NO FLOOR, because the claim is about somebody who arrived", () => {
-  // "This person is a member of the Organisation and funds themselves" is unknowable
-  // about an address nobody has answered from. So the invited row keeps two rungs, and
-  // the wiring count that proves it is the one the whole-table case below asserts.
+test("THE FLOOR'S MARK IS A DOWNLOAD ARROW, and it borrows nothing from Apple", () => {
+  // A45 drew a head and shoulders -- somebody standing alone. Founder rejection,
+  // 2026-08-19: a bust says SOLITUDE, and solitude is not the fact. The fact is that
+  // the licence comes from somewhere else and they fetch it themselves, so the mark is
+  // a shaft, a chevron head and a tray: what an App Store DOES rather than what it is
+  // called.
+  //
+  // APPLE'S OWN MARK IS RULED OUT AND STAYS RULED OUT: it is a badge with text and a
+  // minimum size that cannot survive 34x30, it is a colour mark on a monochrome page,
+  // and Apple licenses it for LINKING to your app rather than as a semantic icon. The
+  // reasoning is written out where the geometry is, so it is not reopened.
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  assert.match(html, /<svg class="glyph" data-download /);
+  const mark = html.slice(
+    html.indexOf('<svg class="glyph" data-download'),
+    html.indexOf("data-rain"),
+  );
+
+  // The drawing itself: a vertical shaft, a chevron, and an open tray beneath.
+  assert.ok(mark.includes('d="M11 7 V23"'), "the arrow lost its shaft");
+  assert.ok(mark.includes('d="M5 17 L11 23 L17 17"'), "the arrow lost its head");
+  assert.ok(mark.includes('d="M4 27 V32 H18 V27"'), "the arrow lost the tray it points into");
+
+  // STROKED, NOT FILLED, and currentColor is on the stroke so the mark still inverts
+  // with the button when aria-pressed="true" fills it and sets color: var(--bg).
+  assert.match(mark, /stroke="currentColor"/, "the floor's mark cannot invert with the button");
+  assert.match(mark, /fill="none"/);
+  assert.ok(!/#[0-9a-f]{3,6}/i.test(mark), "the floor's mark carries a hard-coded colour");
+
+  // THE TWO STRUCTURAL PROPERTIES THE BUST HAD, WHICH THE REDRAW HAD TO KEEP.
+  //
+  // No defs and no per-instance id. irisGlyph mints one because its blade is <use>d and
+  // a <use> resolves against the WHOLE DOCUMENT -- forty rows would share one name. A
+  // second row is rendered here so that a per-instance id could not hide as a constant.
+  assert.ok(!/url\(#/.test(mark), "the floor's mark mints a document-wide name to collide on");
+  assert.ok(!/<defs/.test(mark), "the floor's mark grew a defs block to collide on");
+  assert.ok(!/ id=/.test(mark), "the floor's mark carries an id, which forty rows would share");
+  // The SAME mark on a second row, sliced out of its own control -- a per-instance id
+  // would differ between the two, a constant one would be identical, and neither is
+  // allowed. The rest of the control is excluded deliberately: irisGlyph DOES mint an
+  // id, legitimately, and sweeping it in here would make this assertion unfailable.
+  const floorMark = (row) => {
+    const control = licenceControl(row, BOTH_SPARE);
+    const start = control.indexOf('<svg class="glyph" data-download');
+    return control.slice(start, control.indexOf("</svg>", start));
+  };
+  assert.ok(!/ id=/.test(floorMark(PHOTOGRAPHER)), "a second row's floor minted an id");
+  assert.equal(floorMark(MEMBER), floorMark(PHOTOGRAPHER), "the floor's mark varies by row");
+
+  // And no <circle>: the rain owns every circle in this cell, which is what makes
+  // "36 dots and nothing else" worth asserting one test below. The bust had to draw its
+  // head as a path to avoid costing the suite that; an arrow has no round part at all.
+  assert.equal((mark.match(/<path /g) ?? []).length, 3);
+  assert.ok(!/<circle/.test(mark));
+});
+
+// ---------------------------------------------------------------------------
+// THE FLOOR ON AN INVITATION ROW (A46)
+//
+// THE GAP IT CLOSES PREDATES A45. An administrator invites somebody, holds a
+// Photographer seat for them, and changes their mind: the two toggles step the ladder,
+// and the button that SAYS "hold nothing for them" did not exist on that row. Streaming
+// did release outright -- the ladder always answered null from a held rung -- but an
+// administrator looking for a way to hold nothing was reading a sentence pointing at a
+// control named after something else, which is a workaround written down rather than a
+// control.
+//
+// A45 EXCLUDED THE ROW ON THE STRENGTH OF THE WORDING, and that is the decision A46
+// reverses. "This person is a member and funds themselves" is unknowable about an
+// address nobody has answered from -- correct, and an argument about the SENTENCE. The
+// underlying state is the same one: no licence held. So the rung is given, with words
+// that are true of it.
+// ---------------------------------------------------------------------------
+
+test("AN INVITATION ROW GETS THE FLOOR, and it is the same rung in the same place", () => {
   for (const row of [INVITATION, HELD_INVITATION]) {
     const html = licenceControl(row, BOTH_SPARE);
-    assert.equal((html.match(/<button/g) ?? []).length, 2, "an invitation row grew a third rung");
-    assert.ok(!/data-product="own"/.test(html));
+    assert.equal((html.match(/<button/g) ?? []).length, 3, "the invitation row is not three rungs");
+    assert.ok(/data-product="own"/.test(html), "the invitation row has no floor");
+    // Drawn FIRST, as on a member's row. A ladder read left to right is the only
+    // reason lighting two marks says "contains", and it cannot mean one thing on one
+    // row kind and something else on the next.
+    assert.match(html, /<span class="licence"[^>]*>\s*<button[^>]*data-product="own"/);
+    // And still not the None button A35 deleted, under a new name.
+    assert.ok(!/>None</.test(html), "the invitation floor rendered the bare word None");
   }
+});
+
+test("THE INVITATION FLOOR IS LIT ONLY WHEN NOTHING IS HELD, on the same rung-0 rule", () => {
+  // `rungOf(current) === 0`, NOT the shared `>=` the two rungs above use: LADDER
+  // .indexOf(null) is 0 and `rungOf(anything) >= 0` is true of every row in this table,
+  // so the shared expression would light the floor on the held row as well.
+  assert.equal(optionHeld(licenceControl(INVITATION, BOTH_SPARE), "own"), true);
+  assert.equal(
+    optionHeld(licenceControl(HELD_INVITATION, BOTH_SPARE), "own"),
+    false,
+    "the floor lit on an invitation holding a photographer seat",
+  );
+  const streaming = { ...HELD_INVITATION, licence_product: "streaming" };
+  assert.equal(
+    optionHeld(licenceControl(streaming, BOTH_SPARE), "own"),
+    false,
+    "the floor lit on an invitation holding a streaming seat",
+  );
+});
+
+test("A LIT INVITATION FLOOR IS WIRED TO NOTHING, so no dialog can be opened over no seat", () => {
+  // The member row's trap, one row-kind over, and the lie is its own: with the shared
+  // wiring attached, a press at rung 0 reaches commitLicence, then runLicenceChange,
+  // then setInvitationLicence with from = null and to = null -- where `losesSomething`
+  // is `to === null` and therefore TRUE. The administrator is asked "Give back the seat
+  // held for newparent@greenfield.test?" over an invitation holding no seat, and
+  // confirming it fires an RPC that does nothing.
+  const html = licenceControl(INVITATION, BOTH_SPARE);
+  const floor = toggleTag(html, "own");
+  assert.equal(optionHeld(html, "own"), true, "the premise of this test is missing");
+  assert.ok(!/data-act=/.test(floor), "the lit invitation floor is wired to a write");
+  assert.ok(!/data-invitation=/.test(floor), "the lit invitation floor names a row to write to");
+  assert.ok(!/data-blocked=/.test(floor), "the lit floor would flash a seat-totals message");
+  assert.ok(!/aria-disabled=/.test(floor), "the lit floor was greyed, which says it is unavailable");
+  // The other two rungs on the same row keep their wiring -- this is the floor's rule,
+  // not a row-wide one.
+  assert.match(toggleTag(html, "streaming"), /data-act="invitation-licence"/);
+});
+
+test("AND A DARK ONE RELEASES THROUGH THE INVITATION ACT, never the member one", () => {
+  // The requirement the whole item turns on: the press has to reach
+  // set_organisation_invitation_licence with a null product. main.js picks the RPC off
+  // data-act and the row off data-invitation, so those two attributes ARE the routing.
+  for (const row of [HELD_INVITATION, { ...HELD_INVITATION, licence_product: "streaming" }]) {
+    const floor = toggleTag(licenceControl(row, NEITHER), "own");
+    assert.match(floor, /data-act="invitation-licence"/, "the release went to the member write");
+    assert.match(floor, /data-invitation="inv-held"/);
+    assert.ok(!/data-account=/.test(floor), "an invitation row named an account it does not have");
+    // Releasing consumes nothing, so an exhausted Organisation never bars it -- which
+    // is why NEITHER is the dashboard used here.
+    assert.ok(!/aria-disabled=/.test(floor), "the release was barred for want of a spare seat");
+    // And what it asks the server for is nothing at all: "own" is not on the LADDER,
+    // so licenceLadderTarget's `rung < 1` guard answers null from either rung above.
+    assert.equal(licenceLadderTarget(row.licence_product, "own"), null);
+  }
+});
+
+test("THE INVITATION'S FLOOR SAYS SOMETHING DIFFERENT, because one sentence would be a guess", () => {
+  // The member's words claim the person pays through the App Store -- a fact about
+  // somebody the table can see. On an address nobody has answered from that is a guess,
+  // and A45 was right to refuse it. The invitation is told only what the ORGANISATION
+  // is doing, which is knowable on both rows.
+  const invitation = toggleTag(licenceControl(INVITATION, BOTH_SPARE), "own");
+  const member = toggleTag(licenceControl(MEMBER, BOTH_SPARE), "own");
+  assert.match(
+    invitation,
+    /title="No seat held, for newparent@greenfield\.test - this Organisation is holding nothing for them\. The invitation still stands; they simply arrive with no seat, and buy their own licence from the App Store if they want one\."/,
+  );
+  // aria-label carries it too: a title is not reliably announced.
+  assert.match(invitation, /aria-label="No seat held, for newparent@greenfield\.test - this Organisation is holding nothing/);
+  assert.notEqual(LICENCE_FLOOR_LABEL_INVITATION, LICENCE_FLOOR_LABEL);
+  // The two sentences are not each other's, in either direction. A single sentence for
+  // both rows is the failure this case exists to catch.
+  assert.ok(!/funds nothing for them/.test(invitation), "the member sentence reached an invitation");
+  assert.ok(
+    !/is holding nothing for them/.test(member),
+    "the invitation sentence reached a member",
+  );
+  // BOTH NAME THE APP STORE, AND THE INVITATION NAMES IT IN THE FUTURE TENSE. A46's
+  // founder instruction is that this control explain the purchase, and the invitation
+  // row has the control now -- a floor that explained itself on half the table would be
+  // the A45 gap restated. What must NOT appear is a claim about something already done:
+  // "buy ... if they want one" is a thing they would have to do, which is knowable
+  // about an address nobody has answered from. The member's clause is the one that
+  // cannot appear here, because "this console cannot see whether they have" presumes
+  // somebody who could have.
+  assert.match(invitation, /buy their own licence from the App Store if they want one/);
+  assert.ok(
+    !/cannot see whether they have/.test(invitation),
+    "an invitation was credited with a purchase nobody can see",
+  );
+  assert.ok(
+    !/\bhave bought\b|\bhas bought\b|\bbought\b/.test(invitation),
+    "an invitation's floor spoke about a purchase in the past tense",
+  );
+});
+
+test("THE APP STORE SENTENCE IS IN THE CELL'S HOUSE HINT, not only in a native title", () => {
+  // WHICH POP-UP THIS IS, AND WHY IT IS THIS ONE. The button carries a native `title`,
+  // which appears after about a second, in the OS's own unstyleable box, and never on a
+  // phone. The cell already mounts the house popover beside the control --
+  // tip(licenceWords(...)): styled, instant, and opened on TAP by main.js through
+  // aria-expanded. The founder asked for a clear pop-up hint, so the sentence goes
+  // where this console's pop-up hints live.
+  //
+  // NOT a second .tip on the button itself. That pattern exists (.tip-act, in the
+  // Change column) and is wrong twice here: it wraps the button in an inline-block
+  // inside a group pinned at 110px, and it deliberately does not open on tap -- because
+  // a tap on a glyph button performs the act -- so a phone would never see it.
+  for (const [row, label] of [
+    [MEMBER, LICENCE_FLOOR_LABEL],
+    [INVITATION, LICENCE_FLOOR_LABEL_INVITATION],
+  ]) {
+    const words = said(row, BOTH_SPARE);
+    assert.match(words, /buy their own licence from the App Store/, "the hint lost the App Store");
+    assert.ok(words.includes(label), "the hint does not name the control it explains");
+    // The row is right there, so the hint does not repeat the address the way the
+    // button's aria-label must. heldSeatNote sets that house style one line above it.
+    assert.ok(!/for newparent@greenfield\.test -/.test(words));
+    assert.ok(!/for parent@greenfield\.test -/.test(words));
+  }
+});
+
+test("and it is said only where it describes the row, not on every row that has a floor", () => {
+  // With a seat held, the floor is an OFFER rather than a description: the marks and
+  // heldSeatNote already say what the Organisation is funding, and the button's own
+  // title is where an offer belongs. Printing "they buy their own" over a row holding a
+  // photographer seat would contradict the cell it sits in.
+  for (const row of [PHOTOGRAPHER, HELD_INVITATION, { ...MEMBER, licence_product: "streaming" }]) {
+    assert.ok(
+      !/App Store/.test(said(row, BOTH_SPARE)),
+      "the floor's description reached a row that holds a seat",
+    );
+  }
+  // AND NEVER ON AN AWAITING ROW, whose floor is lit for the ordinary reason -- nothing
+  // is held -- while the Organisation is actively trying to hold something. "Buy their
+  // own if they want one" would contradict the promise; awaitingSeatNote already
+  // reconciles the lit mark with it, in that row's own words.
+  const awaiting = said(AWAITING_SEAT_INVITATION, BOTH_SPARE);
+  assert.ok(!/App Store/.test(awaiting), "an awaiting row was told to go and buy one");
+  assert.match(awaiting, /No seat held is lit because none is held yet/);
+});
+
+test("the no-step-down sentence names the button the row actually has", () => {
+  // A45 made this sentence take the ROW because the two kinds needed different truths
+  // from one control. A46 keeps that shape and changes the answer: both kinds have a
+  // floor now, so the sentence names one or the other and never "Streaming", which was
+  // the arm A45 kept for the row that had no floor.
+  assert.match(noStepDownSentence(MEMBER), /Press Their own to take the seat back altogether/);
+  assert.match(
+    noStepDownSentence(HELD_INVITATION),
+    /Press No seat held to take the seat back altogether/,
+  );
+  assert.ok(!/Press Streaming/.test(noStepDownSentence(HELD_INVITATION)));
+  // And it is the sentence the barred Photographer toggle actually carries, on the row
+  // where stepping down needs a streaming seat that is not spare.
+  assert.match(
+    toggleTag(licenceControl(HELD_INVITATION, NO_STREAMING), "photographer"),
+    /data-unavailable="[^"]*Press No seat held/,
+  );
+});
+
+test("AN AWAITING ROW'S FLOOR IS LIT AND UNPRESSABLE, and the hint says why", () => {
+  // The one invitation state where the lit mark could be misread. licence_product is
+  // null on a row that was minted PROMISING a seat and could not be given one, so the
+  // floor lights -- correctly, nothing is held -- beside a Status column reading
+  // "Awaiting photographer seat". Two true statements that look like a contradiction,
+  // so the hint reconciles them rather than leaving the administrator to.
+  const html = licenceControl(AWAITING_SEAT_INVITATION, BOTH_SPARE);
+  const floor = toggleTag(html, "own");
+  assert.equal(optionHeld(html, "own"), true);
+  assert.ok(!/data-act=/.test(floor), "an awaiting row's lit floor was wired to a write");
+  const words = said(AWAITING_SEAT_INVITATION, BOTH_SPARE);
+  assert.match(words, /No seat held is lit because none is held yet/);
+  assert.match(words, /the promise stands and the seat does not/);
+  // Cancel is still the other way out and the sentence still names it. The server has a
+  // third path -- a null product releases a HELD invitation email and sends it naming
+  // no licence -- and no button on this row reaches it, because the only press that
+  // would is the one at the rung the floor lights.
+  assert.match(words, /cancel it instead and the promise is withdrawn/);
+  assert.match(words, /waiting for a photographer seat/);
+});
+
+test("a non-admin reads the invitation floor as words too, not as the bare word None", () => {
+  // A45 gave the member's read-only cell the floor's own words and left the invitation
+  // reading "None" -- the same blank, on the row kind that had no control either. Both
+  // halves move together, because the cell and the control ask one predicate.
+  const live = renderMemberRows([INVITATION], null, { canAdmin: false, dash: DASH });
+  assert.match(live, />No seat held</);
+  assert.ok(!/>None</.test(live));
+  // A HELD invitation still reads its product, exactly as before.
+  const held = renderMemberRows([HELD_INVITATION], null, { canAdmin: false, dash: DASH });
+  assert.match(held, />Photographer</);
+  // And a dead one still says None: it can take no seat at all, so it has no positive
+  // statement to make.
+  const dead = renderMemberRows([CANCELLED_INVITATION], null, { canAdmin: false, dash: DASH });
+  assert.match(dead, />None</);
+  assert.ok(!/No seat held/.test(dead));
 });
 
 test("a plain member reads the floor as words, because None was the whole problem", () => {
@@ -712,17 +995,20 @@ test("the whole Members table offers a licence control only on rows that can tak
     "a licence control appeared on a row the database would refuse, or is missing " +
       "from one it would accept",
   );
-  // And each kind is wired to the write that can actually act on it. Both counts are
-  // exactly what they were before A45, and that is the assertion rather than an
-  // accident:
+  // And each kind is wired to the write that can actually act on it. Neither count is
+  // the number of rungs on screen, and that is the whole point of asserting them:
   //
-  //   invitation-licence stays 4 -- two live invitations, two rungs each, no floor.
+  //   invitation-licence is 5 -- two live invitations, three rungs each, MINUS the one
+  //   floor that is lit. INVITATION holds nothing, so its floor is lit and carries no
+  //   act; HELD_INVITATION holds a photographer seat, so its floor is dark and carries
+  //   the release. A45 pinned this at 4 deliberately -- two rungs each, no floor at all
+  //   -- and A46 gave the invitation row the floor, so 4 became 5. Six would mean the
+  //   lit floor had been handed the shared wiring, and a press on it would open "Give
+  //   back the seat held for them?" over an invitation holding no seat.
+  //
   //   licence stays 2 -- one active member on this fixture, holding nothing, so its
   //   floor is LIT and therefore carries no act at all.
-  //
-  // A count of 3 here would mean the lit floor had been handed the shared wiring, and
-  // a press on it would open "Take their seat back?" over somebody with no seat.
-  assert.equal((html.match(/data-act="invitation-licence"/g) ?? []).length, 4);
+  assert.equal((html.match(/data-act="invitation-licence"/g) ?? []).length, 5);
   assert.equal((html.match(/data-act="licence"/g) ?? []).length, 2);
   // The same table one rung up: a member holding streaming has a DARK floor, which is
   // a real release and does carry the act. Three rungs, three acts.

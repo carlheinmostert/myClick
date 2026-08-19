@@ -11,7 +11,7 @@
 
 ## Purpose
 
-Small `help-contract.yaml` files beside app and web modules record implemented, user-visible behavior as evidence for the human-authored Help corpus. They are not finished Help copy and they do not make internal engineering documents available to Help or the Assistant.
+Small `help-contract.yaml` files record implemented, user-visible behavior as evidence for the human-authored Help corpus. They sit beside the app modules they describe; the web contracts are held under `help-contracts/web/` instead, for the reason given in [Layout](#layout). They are not finished Help copy and they do not make internal engineering documents available to Help or the Assistant.
 
 `implemented` is current implementation truth. `planned` is separately recorded and is never projected into live Help evidence.
 
@@ -22,13 +22,20 @@ Small `help-contract.yaml` files beside app and web modules record implemented, 
 - `discrepancies/*.yaml` — machine-readable conflicts that require an explicit human decision.
 - `generated/app-contracts.json` — deterministic help-safe projection.
 - module-local `help-contract.yaml` files — contracts and `owns` mappings.
+- `web/help/`, `web/join/` — the contracts for the web modules, held here rather than beside the
+  code. `web/` is the Vercel deploy root, so every file under it is uploaded and served: both web
+  contracts answered 200 on `myclick.camera` until 2026-08-18, handing out the internal source and
+  test paths in their `evidence` blocks. The directory names mirror the paths each contract `owns`.
+  Nothing else changes by holding them here — `contract_paths()` finds contracts anywhere in the
+  repo, and `owns` globs and `evidence` paths resolve from the repo root, never from the contract's
+  own directory.
 - `scripts/help_contracts.py` — schema, semantic, evidence, inventory, impact and projection validator.
 
 Only allowlisted narrative, fact, role, screen, concept, icon, atom, build and hash fields cross into `myclick-help`. Code paths, test paths, planned behavior, internal notes and discrepancy evidence do not.
 
 ## Feature workflow
 
-1. Change the implementation and its nearest `help-contract.yaml` in the same app PR.
+1. Change the implementation and the `help-contract.yaml` that `owns` it in the same app PR — the one beside the code, or the matching one under `help-contracts/web/` for a web module.
 2. Give every new fact a stable id and real code evidence.
 3. Mark privacy, security, retention, permission, recognition and destination claims `load_bearing: true` and cite at least one automated test.
 4. Regenerate the projection:

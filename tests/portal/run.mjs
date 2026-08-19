@@ -285,10 +285,15 @@ await runSmoke();
 
 if (!hasStagingSecrets()) {
   // NOT A SKIP IN THE SENSE ABOVE, AND DELIBERATELY STILL 0. This is the whole live half
-  // not being attempted, which is the documented CI posture: the secrets are absent, so
-  // the case files below are never even imported. Exit 2 is reserved for a live case that
-  // was reached and could not run -- overloading it here would make the everyday CI run
-  // permanently amber and drain the signal out of the code that matters.
+  // not being attempted: the secrets are absent, so the case files below are never even
+  // imported. Exit 2 is reserved for a live case that was reached and could not run --
+  // overloading it here would make such a run permanently amber and drain the signal out
+  // of the code that matters.
+  //
+  // THIS IS NO LONGER THE EVERYDAY CI PATH, and the comment used to say it was. All three
+  // PORTAL_* secrets have been set on the repository since 2026-08-13, so portal-e2e.yml
+  // takes the live branch on any run that can see them. This branch is now the fork pull
+  // request and the developer who has not exported them.
   console.log(
     "portal-e2e: staging secrets unset — live cases not run (not attempted, so not counted " +
       "as skips). Set PORTAL_SUPABASE_URL, PORTAL_SUPABASE_SERVICE_ROLE_KEY, " +

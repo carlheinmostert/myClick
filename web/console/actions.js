@@ -264,9 +264,12 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
                     // Streaming, which does release outright and was the only free
                     // press on the row when this was written. A member's row now has a
                     // floor button under Streaming that both releases AND says what it
-                    // means -- "Their own" -- so that is the one to name. The
-                    // invitation version of this dialog below still says Streaming,
-                    // and must: an invitation row gets no floor button.
+                    // means -- "Their own" -- so that is the one to name.
+                    //
+                    // A46 GAVE THE INVITATION DIALOG BELOW THE SAME TREATMENT, which
+                    // this note used to say was impossible: that row has a floor now,
+                    // named "No seat held". Both dialogs name a real button; neither
+                    // names the other's.
                     //
                     // Turning Photographer off does not hand a seat back. It leaves
                     // them holding a REAL streaming licence, taken out of the streaming
@@ -325,16 +328,18 @@ export function makeActions({ api, confirm, reload, sleep, emailWait } = {}) {
                     // a STREAMING seat is reserved in its place, out of this
                     // Organisation's streaming pool and billed from now.
                     //
-                    // A45 -- THIS ONE STILL SAYS STREAMING, AND MUST. The member
-                    // dialog above was re-pointed at the floor button A45 added; an
-                    // invitation row does not get one, because "this person is a
-                    // member of the Organisation and funds themselves" is a claim
-                    // about somebody who has ARRIVED (see licenceFloorApplies). So
-                    // Streaming is still the release on this row and still the
-                    // truthful answer -- and the missing button is not mentioned in
-                    // the copy, because naming a control this row does not have
-                    // would be worse than the omission it explained.
-                    "The photographer seat returns to the Organisation and a streaming seat is held for them instead, taken from this Organisation's streaming seats and billed like any other - this moves them down a step rather than giving the seat back. To hold nothing for them, press Streaming instead. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
+                    // A46 -- IT NAMES THE FLOOR NOW, AND THAT IS THE POINT OF THE
+                    // ITEM. A45 sent this sentence to Streaming because the row had
+                    // no floor button: "they fund themselves" is a claim about
+                    // somebody who has ARRIVED, so the rung was withheld from
+                    // invitations. The state was identical either way -- no licence
+                    // held -- and the objection was to the WORDING, so A46 gave the
+                    // rung its own words instead of withholding the rung. The button
+                    // is there, it is called "No seat held", and it says what the
+                    // press does. Streaming still releases outright and always did;
+                    // it just never said so, which is why an administrator reading
+                    // this sentence had to be told rather than shown.
+                    "The photographer seat returns to the Organisation and a streaming seat is held for them instead, taken from this Organisation's streaming seats and billed like any other - this moves them down a step rather than giving the seat back. To hold nothing for them, press No seat held instead. When they arrive they will be able to receive photos but not publish them, and they will not get their own 200 GB of Flow. Nothing changes for them today - a held seat switches nothing on until they arrive.",
               confirmLabel: to === null ? "Give the seat back" : "Hold a streaming seat",
             }
           : null,
