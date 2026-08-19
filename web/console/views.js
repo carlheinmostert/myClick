@@ -3049,7 +3049,15 @@ export function renderLicences(options = {}) {
 // audit log and promoted the Organisation's pre-A24 history in, which brought joins,
 // creation and sponsorship onto the surface as well. The room is the Organisation's audit,
 // not its billing history.
-const AUDIT_ACTION_LABELS = {
+//
+// EXPORTED so tests/console/audit-action-labels.test.mjs can hold it against the set of
+// codes that can actually land on this surface, which that file derives by reading every
+// _audit_append call site in supabase/schema/functions and supabase/migrations. Nothing in
+// web/ imports it -- auditActionLabel below is the only reader in the shipped console. The
+// export exists so a new writer arrives labelled or arrives red, rather than arriving as a
+// raw identifier on a school's own page, which is how the two entries at the foot of this
+// map were found.
+export const AUDIT_ACTION_LABELS = {
   "organisation.members_invited": "Invited members",
   "organisation.licence_set": "Changed a licence",
   "organisation.seat_reserved": "Held a seat for an invitation",
@@ -3118,6 +3126,27 @@ const AUDIT_ACTION_LABELS = {
   // A21. Audience 'organisation' since it was written, but never labelled.
   "organisation.streaming_superseded_by_photographer":
     "Released a streaming seat a Photographer seat covers",
+
+  // THE TWO THAT REACHED LIVE SCHOOLS AS RAW IDENTIFIERS (2026-08-19). Three rows across
+  // Greenfield Preparatory and myClick Organisation, none on the test Organisation, which
+  // is why no test run had ever put one in front of a reader. Both got onto this surface
+  // the same way the five above did -- 0133 §3c promoted them -- and both were missed
+  // because a code's WRITER can be gone while its rows stay: audit_log is append-only and
+  // retained indefinitely, so retirement removes the writer and never the row.
+  //
+  // That is the failure this map cannot be trusted to catch by inspection, so it no longer
+  // is. tests/console/audit-action-labels.test.mjs reads the call sites and fails on an
+  // unlabelled reachable code; the retired pair below are named in its retired set, which
+  // is the part no source enumeration can find on its own.
+  //
+  // create_organisation_invitation minted an unaddressed cohort join link -- a role and a
+  // number of uses, no addressee -- and A22 retired it on 2026-08-13. "Join link" is what
+  // the console called the thing while it existed.
+  "organisation.invitation_created": "Created a join link",
+  // 0119's backfill loop, releasing the second paid seat where one account held two of the
+  // same product. It runs once per database and can never run again, and its row is on this
+  // surface for good.
+  "organisation.seat_released_duplicate": "Released a duplicate seat",
 };
 
 export function auditActionLabel(action) {
