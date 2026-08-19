@@ -182,11 +182,15 @@ test("listOrganisationMemberRows passes the id under the parameter name the func
   ]);
 });
 
-test("listOrganisationAuditLog passes the id under the parameter name the function declares", async () => {
+// A66: the room reads list_organisation_audit_ROWS. The _log function is untouched and
+// still granted -- widening its return type would have needed a DROP, which a canonical
+// file may not carry -- but the console must not be the thing still calling it, because
+// that is the read that hands back a bare uuid where a person's name belongs.
+test("listOrganisationAuditRows passes the id under the parameter name the function declares", async () => {
   const client = fakeClient({ data: [], error: null });
-  await makeApi(client).listOrganisationAuditLog("org-123");
+  await makeApi(client).listOrganisationAuditRows("org-123");
   assert.deepEqual(client.calls, [
-    { name: "list_organisation_audit_log", args: { p_organisation_id: "org-123" } },
+    { name: "list_organisation_audit_rows", args: { p_organisation_id: "org-123" } },
   ]);
 });
 

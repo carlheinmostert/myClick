@@ -114,7 +114,7 @@ const client = makeClient({
         return OK([DASH]);
       case "list_organisation_member_rows":
         return OK([MEMBER]);
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return OK([]);
       case "invite_organisation_members_by_email":
         return OK([
@@ -195,7 +195,7 @@ test("a server refusal about the message is shown VERBATIM in the modal", async 
     if (name === "list_my_organisations") return OK([ORG]);
     if (name === "get_organisation_dashboard") return OK([DASH]);
     if (name === "list_organisation_member_rows") return OK([MEMBER]);
-    if (name === "list_organisation_audit_log") return OK([]);
+    if (name === "list_organisation_audit_rows") return OK([]);
     return BOOM(`unstubbed rpc ${name}`);
   };
 

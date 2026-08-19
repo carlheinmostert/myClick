@@ -262,12 +262,10 @@ function paintMembers() {
   rain.mount(el("member-rows"));
 }
 
+// A66: the Members read is no longer an input. The server resolves the actor and the
+// subject of every row, so this room paints correctly even when the Members read failed.
 function paintAudit() {
-  el("audit-rows").innerHTML = renderAuditRows(
-    current.auditRows ?? [],
-    viewer.id,
-    current.rows,
-  );
+  el("audit-rows").innerHTML = renderAuditRows(current.auditRows ?? [], viewer.id);
 }
 
 function showAdminRoom(room) {
@@ -389,7 +387,7 @@ async function reload(regions) {
 
   if (regions.includes(REGION.AUDIT)) {
     try {
-      current.auditRows = fresh.auditRows = await api.listOrganisationAuditLog(organisationId);
+      current.auditRows = fresh.auditRows = await api.listOrganisationAuditRows(organisationId);
       clearNotice("audit-notice");
       paintAudit();
     } catch (e) {

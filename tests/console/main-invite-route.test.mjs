@@ -37,7 +37,7 @@ const client = makeClient({
         return OK([DASH]);
       case "list_organisation_member_rows":
         return OK([MEMBER]);
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return OK([]);
       case "accept_organisation_invitation":
         accepted.push(args.p_invitation_token);

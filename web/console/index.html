@@ -141,6 +141,19 @@
           deletion that does not happen, which is the thing ADR-0057 §8 tells this console
           never to do. A period is owed (A42); until it exists the line says what is true
           rather than a number nobody has decided.
+
+          A66 REWORDED THE MIDDLE SENTENCE BECAUSE THE CHANGE MADE IT FALSE. It read "A
+          removal names the person by the address you had on record", which was true while
+          removal was the only event that could name anybody — every other row printed a
+          uuid. The room resolves both the actor and the subject on every event now, so the
+          old sentence understated what is on screen, and a retention note that understates
+          what is displayed is the same defect as one that overstates what is deleted.
+
+          WHAT IS RETAINED DID NOT CHANGE, and the line still has to say so. Only ONE row
+          type STORES an address (A29 / ADR-0059 — remove_organisation_member, so a removal
+          can still name who it was about once the membership row is deleted). Every other
+          row resolves its people live from the Members record, holds nothing of its own,
+          and stops naming them the moment that record goes.
         -->
         <div id="audit-room" hidden>
           <div class="room-head">
@@ -148,8 +161,10 @@
           </div>
           <p class="room-note">
             Kept for as long as the Organisation exists, so joins, removals and seat
-            changes can always be traced. A removal names the person by the address you
-            had on record. We never use anything here to contact anybody.
+            changes can always be traced. People are named by the address you had on
+            record; a removal is the one entry that keeps that address, because the
+            member's record is deleted with them. We never use anything here to contact
+            anybody.
           </p>
           <div id="audit-notice"></div>
           <div id="audit-region">
