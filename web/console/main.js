@@ -136,6 +136,10 @@ let current = {
   // function's RETURNS TABLE is a drop-and-recreate and 0018 is the scar that
   // says what a recreate does to an ACL.
   billing: null,
+  // A58. The proof-of-concept deadline: whether this Organisation is being billed at
+  // all, and the date that changes. Its own read for the same reason billing is --
+  // widening a granted RETURNS TABLE is a drop-and-recreate, and 0018 is the scar.
+  terms: null,
   orders: null,
   topups: null,
   rows: null,
@@ -250,6 +254,7 @@ function paintLicenses() {
   el("licenses-region").innerHTML = renderLicences({
     dash: current.dashboard,
     billing: current.billing,
+    terms: current.terms,
     orders: current.orders,
     topups: current.topups,
     pending: current.pending,
@@ -351,12 +356,14 @@ async function reload(regions) {
     // is a fault; zeros are a legitimate state; a page that could not tell them apart
     // would report a broken read as a school that owns nothing.
     try {
-      const [billing, orders, topups] = await Promise.all([
+      const [billing, terms, orders, topups] = await Promise.all([
         api.getOrganisationBilling(organisationId),
+        api.getOrganisationBillingTerms(organisationId),
         api.listOrganisationSeatOrders(organisationId),
         api.listOrganisationFlowTopups(organisationId),
       ]);
       current.billing = fresh.billing = billing;
+      current.terms = fresh.terms = terms;
       current.orders = fresh.orders = orders;
       current.topups = fresh.topups = topups;
       // A re-read moves the standing figures, so whatever quote is on screen is now
@@ -366,6 +373,10 @@ async function reload(regions) {
       await quoteNow();
     } catch (e) {
       current.billing = null;
+      // NULLED WITH THE REST, deliberately. A page that kept a stale "you are not being
+      // charged yet" over a read that has just failed would be reassuring somebody about
+      // money on evidence it no longer has.
+      current.terms = null;
       current.orders = null;
       current.topups = null;
       noticeInto(

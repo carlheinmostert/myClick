@@ -3075,6 +3075,145 @@ export function renderOrders(orders) {
   return `${head}${earlier}`;
 }
 
+// ---------------------------------------------------------------------------
+// The proof-of-concept deadline (A58)
+// ---------------------------------------------------------------------------
+
+// WHAT EACH WARNING'S STATE MEANS TO A PERSON. A closed server vocabulary rendered
+// into words here, the same disposition address_status and member_status have: the
+// server decides the state, the console decides the sentence, and neither invents the
+// other's half.
+//
+// 'sent' AND 'delivered' ARE TWO ENTRIES AND NOT ONE, because they are two facts and
+// only the second one lets a school be charged. Collapsing them would hide from a
+// bursar the exact distinction their invoice turns on.
+const WARNING_WORDS = {
+  queued: "is on its way",
+  sending: "is on its way",
+  sent: "has been sent",
+  delivered: "reached you",
+  failed: "could not be sent",
+  bounced: "came back undelivered",
+};
+
+// "in 42 days", and the three cases where a number is the wrong word. A countdown is
+// not printed at all once the date has passed -- that is the held case, and it has its
+// own sentence.
+export function daysWord(days) {
+  // null, undefined and "" are ABSENCE and must not become zero. Number(null) is 0, so
+  // a bare Number() here prints "today" for an Organisation that has no deadline at
+  // all -- the same trap rands() carries its own paragraph about, three lines from a
+  // sentence about when somebody starts being charged.
+  if (days === null || days === undefined || days === "") return "";
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n === 0) return "today";
+  if (n === 1) return "tomorrow";
+  return `in ${n} days`;
+}
+
+// THE SCHOOL SEES ITS DEADLINE AND CANNOT MOVE IT. The date, what happens on it, who
+// set it, and where we write about it -- and no control anywhere in the block, because
+// set_organisation_billing_terms is granted to nobody. This is the same shape the
+// discount line has on the invoice below: a negotiated term the customer reads and
+// verifies rather than one they are silently subject to.
+//
+// A PAYING CUSTOMER GETS NOTHING HERE, deliberately. Almost every Organisation is
+// billing_exempt = false with no date, and a block telling them they are being billed
+// normally, above a table that says exactly what they pay, is noise on every page load
+// for the sake of a state nobody needs told.
+//
+// NULL IS A FAILED READ AND RENDERS NOTHING, because main.js has already put a notice
+// above this region saying so. get_organisation_billing_terms returns exactly one row
+// even for an Organisation on no arrangement at all, so an absent row is never "no
+// arrangement" -- and a block that guessed "you are being billed normally" from a read
+// that failed would be the worst sentence on a page about money.
+export function renderBillingTerms(terms) {
+  if (!terms) return "";
+
+  const exempt = terms.billing_exempt === true;
+  const starts = terms.billing_starts_on ? asDate(terms.billing_starts_on) : "";
+  const held = terms.billing_start_held === true;
+  const email = terms.billing_email ? String(terms.billing_email) : "";
+
+  // The ordinary customer. Nothing to say.
+  if (!exempt && !starts) return "";
+
+  // A PROOF OF CONCEPT THAT CONVERTED. One quiet line, not a tinted block: the date is
+  // history now and the table below is the live fact.
+  if (!exempt) {
+    return `<p class="status-line">${escapeHtml(
+      `Your proof of concept ended on ${starts}. What follows is what you pay.`,
+    )}</p>`;
+  }
+
+  // THE SEVEN-DAY WARNING IS THE ONE THAT DECIDES, so it is the one reported when it
+  // exists. Before it is raised the thirty-day one is all there is to report.
+  const which =
+    terms.seven_day_warning_state && terms.seven_day_warning_state !== "not-raised"
+      ? {
+          label: "Our seven-day reminder",
+          state: terms.seven_day_warning_state,
+          to: terms.seven_day_warning_sent_to,
+        }
+      : terms.thirty_day_warning_state && terms.thirty_day_warning_state !== "not-raised"
+        ? {
+            label: "Our thirty-day reminder",
+            state: terms.thirty_day_warning_state,
+            to: terms.thirty_day_warning_sent_to,
+          }
+        : null;
+
+  // WE WILL WRITE BEFORE *WHAT*. An exemption with no deadline has nothing for the two
+  // reminders to be measured against, and the sentence "we will write thirty days
+  // before" then names no event at all. It is only offered where there is a date, which
+  // is also the only case in which the sweep would ever compose either warning.
+  const mailLine = which
+    ? `${which.label} to ${which.to || email} ${
+        WARNING_WORDS[which.state] ?? `is in state ${which.state}`
+      }.`
+    : email && starts
+      ? `We will write to ${email} thirty days before, and again seven days before.`
+      : "";
+
+  // BILLING IS HELD. It is held because we could not prove the reminder reached
+  // anybody, which is the one thing on this page the school can actually fix -- so the
+  // sentence names the address and says nothing is being charged meanwhile.
+  if (held) {
+    return `<div class="minted">
+        <strong>${escapeHtml(`Billing was due to start on ${starts}, and we have held it.`)}</strong>
+        <p>${escapeHtml(
+          `${mailLine} Nothing is being charged while we cannot reach you. Tell us which address to use and we will start again from there.`,
+        )}</p>
+      </div>`;
+  }
+
+  const when = starts
+    ? `Billing starts on ${starts}${
+        daysWord(terms.days_until_billing_starts)
+          ? `, ${daysWord(terms.days_until_billing_starts)}`
+          : ""
+      }.`
+    : "There is no date on which that changes.";
+
+  // "YET" IS A PROMISE THAT SOMETHING IS COMING, and with no deadline nothing is. The
+  // word is dropped rather than left to sit one clause above a sentence that flatly
+  // contradicts it.
+  return `<div class="minted">
+      <strong>${escapeHtml(starts ? "You are not being charged yet." : "You are not being charged.")}</strong>
+      <p>${escapeHtml(
+        `${when}${starts ? " This date was agreed with us and cannot be changed from this console." : ""}${
+          mailLine ? ` ${mailLine}` : ""
+        }`,
+      )}</p>
+      <p>${escapeHtml(
+        starts
+          ? "What follows is what you will pay from that date."
+          : "What follows is what you would pay.",
+      )}</p>
+    </div>`;
+}
+
 // THE PAGE. One invoice, the control that applies it, then what has already been
 // bought: the top-up history and the orders.
 //
@@ -3093,6 +3232,9 @@ export function renderLicences(options = {}) {
   const {
     dash = null,
     billing = null,
+    // A58. Its own read, so a proof-of-concept deadline still shows on a page whose
+    // money read failed, and a failed terms read does not blank the invoice.
+    terms = null,
     orders = null,
     topups = null,
     pending = null,
@@ -3100,6 +3242,11 @@ export function renderLicences(options = {}) {
     quoteState = "ready",
     nowMs = null,
   } = options;
+
+  // THE DEADLINE COMES FIRST, ABOVE EVERY FIGURE. "You are not being charged yet"
+  // changes what every number under it means, so a reader who stops after one block
+  // has read the one that matters.
+  const poc = renderBillingTerms(terms);
 
   const targets = pendingTargets(pending, billing ?? dash);
 
@@ -3141,7 +3288,7 @@ export function renderLicences(options = {}) {
     : "";
 
   if (!billing) {
-    return `<p class="status-line">${escapeHtml(photographerLine)}</p>
+    return `${poc}<p class="status-line">${escapeHtml(photographerLine)}</p>
       ${renderFlowRegion(dash, topups, nowMs)}`;
   }
 
@@ -3151,7 +3298,7 @@ export function renderLicences(options = {}) {
   // two ledgers of things already bought. The top-up history used to sit under the
   // Flow heading, which no longer exists -- putting it between the button and its own
   // outcome would have separated the press from the receipt.
-  return `${outstanding}
+  return `${poc}${outstanding}
     ${renderInvoice(billing, { dash, targets, quote, quoteState, nowMs, photographerLine })}
     ${invoiceFoot(billing, targets, quote, quoteState)}
     ${renderOrders(orders)}
