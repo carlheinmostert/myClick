@@ -1,3 +1,33 @@
+// Server-side store for the Help review tool: the collaborator authorisation flow,
+// AES-256-GCM session sealing, and the GitHub issue shapes the tool reads and writes.
+// Required by ./help-review.js, which is the only entry point.
+//
+// THE LEADING UNDERSCORE IS LOAD-BEARING. Do not rename this file, and do not move it
+// back out of api/.
+//
+// It used to live at web/.help-review-server/review_store.js. web/ is the Vercel deploy
+// root -- scripts/deploy-console.sh runs `cd web && vercel --prod` -- so every file under
+// it is uploaded, and everything outside api/ is served as a static asset. This file was
+// therefore public: https://myclick.camera/.help-review-server/review_store.js answered
+// 200 with 32216 bytes of this source. No secret leaked (the session secret is read from
+// env at call time, never embedded), but publishing an authorisation path is free
+// reconnaissance against a product whose posture is that the company holding the servers
+// learns as little as possible.
+//
+// The fix the two help-contract leaks used -- move it out of web/ -- is not available
+// here, because help-review.js requires this module at runtime and a deploy run from web/
+// uploads only what is under web/. Outside that root the module would simply not exist in
+// the deployment, and the function would fail with MODULE_NOT_FOUND. A .vercelignore rule
+// breaks it the same way, for the same reason.
+//
+// So it moved INTO api/, which is the one directory under the deploy root that Vercel does
+// not serve as static assets -- verified against production rather than assumed:
+// /api/help-review.js returns 404 while /help/review-core.js returns 200. The underscore
+// then stops Vercel turning it into a function of its own; per Vercel's "Adding utility
+// files to the /api directory", files beginning with `_` are not turned into functions.
+// Both properties are needed: api/ makes it unreadable, the underscore makes it not an
+// endpoint. tests/console/server-code-not-web-served.test.mjs holds both.
+
 "use strict";
 
 const crypto = require("node:crypto");

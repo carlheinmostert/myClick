@@ -1675,6 +1675,32 @@ struct SetDistributionParams: Encodable, Sendable {
     }
 }
 
+/// `withdraw_distribution(p_person_id, p_click_id)` (migration 0045) — a GUARDIAN stops onward delivery of
+/// the photos of one dependent that this Click has ALREADY published. `is_guardian`-gated server-side.
+///
+/// This is NOT `set_distribution(false)` under another name, and the two must never be collapsed.
+/// `set_distribution` is forward-only BY DESIGN — it writes the consent flag and deliberately leaves the
+/// revoked marker alone, so copies already streamed keep flowing. `withdraw_distribution` advances the
+/// Click's distribution epoch and stamps `distribution_revocation.revoked_epoch` at the new value, which
+/// makes delivery-gate clause 5 (`_stream_blob_deliverable_to`) refuse every already-published blob this
+/// dependent is a subject of. Immediate, and pending on nobody.
+///
+/// The blobs are DENIED, never destroyed: they keep their `state='live'` row and their storage object and
+/// age out on their own retention clock. Crypto-shredding here would be irreversible, would foreclose the
+/// photographer correction loop, and would take out a photo other families' children are also in on one
+/// parent's tap.
+///
+/// The RPC returns the new epoch; the app discards it (nothing on the client is keyed by it).
+struct WithdrawDistributionParams: Encodable, Sendable {
+    var personID: UUID
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+    }
+}
+
 // MARK: - Family 5: premises (0008)
 
 /// `public.premises_kind` (0003). A premises is `permanent` (always active for the Click) or

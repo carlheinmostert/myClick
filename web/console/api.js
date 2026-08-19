@@ -156,11 +156,19 @@ export function makeApi(client) {
       );
     },
 
-    // A24: Seat-Admin monetary-impact audit. Newest first. Empty for a non-admin.
-    async listOrganisationAuditLog(organisationId) {
+    // A24 / A66: the Seat-Admin audit. Newest first. Empty for a non-admin.
+    //
+    // list_organisation_audit_ROWS, not _log, and the extra word is the whole change: the
+    // rows arrive with the actor and the subject already resolved to the address this
+    // Organisation has on record, so the room never prints a person as a raw uuid and
+    // never has to borrow the Members read to work out who somebody was.
+    // list_organisation_audit_log is still there, still granted, still what the SQL tests
+    // read -- a return type cannot be widened without a DROP, and a canonical file may not
+    // carry one (see the new function's header).
+    async listOrganisationAuditRows(organisationId) {
       return unwrap(
-        await client.rpc("list_organisation_audit_log", { p_organisation_id: organisationId }),
-        "list_organisation_audit_log",
+        await client.rpc("list_organisation_audit_rows", { p_organisation_id: organisationId }),
+        "list_organisation_audit_rows",
       );
     },
 
@@ -386,6 +394,31 @@ export function makeApi(client) {
       );
       if (rows.length !== 1) {
         throw new Error(`get_organisation_billing must return exactly one row, got ${rows.length}`);
+      }
+      return rows[0];
+    },
+
+    // THE PROOF-OF-CONCEPT DEADLINE, AND WHETHER THEY ARE BEING BILLED AT ALL.
+    // ALWAYS exactly one row for an admin of an active Organisation, including the
+    // ordinary case of one that is on no proof of concept -- so zero rows is a fault
+    // and never "no arrangement", and must never render as a page quietly implying
+    // the school is being charged normally when the read failed.
+    //
+    // A SEPARATE CALL FROM getOrganisationBilling on purpose, and the same reason
+    // that one is separate from the dashboard: widening a granted function's RETURNS
+    // TABLE is a drop-and-recreate, and 0018 is the scar that says what a recreate
+    // does to an ACL.
+    async getOrganisationBillingTerms(organisationId) {
+      const rows = unwrap(
+        await client.rpc("get_organisation_billing_terms", {
+          p_organisation_id: organisationId,
+        }),
+        "get_organisation_billing_terms",
+      );
+      if (rows.length !== 1) {
+        throw new Error(
+          `get_organisation_billing_terms must return exactly one row, got ${rows.length}`,
+        );
       }
       return rows[0];
     },

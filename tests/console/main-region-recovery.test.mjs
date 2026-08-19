@@ -44,7 +44,7 @@ const client = makeClient({
       case "list_organisation_member_rows":
         membersReads.push(membersFail ? "fail" : "ok");
         return membersFail ? BOOM("Failed to fetch") : OK([MEMBER]);
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         linkReads.push(linksFail ? "fail" : "ok");
         return linksFail
           ? BOOM("Failed to fetch")

@@ -61,7 +61,7 @@ const client = makeClient({
         return OK([MEMBER, PHOTOGRAPHER, HELD_INVITATION, INVITATION]);
       // The read that fails all the way through this file. Its notice is the one a
       // cancelled confirmation must not erase.
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return BOOM("Failed to fetch");
       case "set_organisation_role":
         return roleFails ? BOOM("permission denied for function") : OK(null);

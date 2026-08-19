@@ -1917,12 +1917,22 @@ export function memberNotes(row, rows, viewerAccountId) {
 // row looks exactly like a healthy one -- one small mark among eleven -- and an
 // administrator scanning for a person never sees it.
 //
-// There are seven, not one:
+// There are nine, not one:
 //
 //   seat stuck           a live addressed invitation whose addressee is already a
 //                        member. Nothing an admin can press makes this row disappear,
 //                        and the seat stays billed and unassignable for up to
 //                        fourteen days.
+//   not delivered        (A48) an invitation email that did not arrive -- refused
+//                        before it was shaped, abandoned after five failed attempts,
+//                        or bounced off the recipient's server afterwards. Until A48
+//                        all three rendered as a healthy "Invited", because nothing
+//                        downstream of the send looked at email_state.
+//   delivery unknown     (A48) an invitation row whose delivery state is missing,
+//                        blank, or a word this console has never heard of -- including
+//                        a server too old to return the column at all. Same rule as
+//                        "Flow unknown" below: the one row whose standing we cannot
+//                        read must not be the one row that looks healthy.
 //   no device            an ACTIVE member with no identity key. They receive nothing,
 //                        and nothing about the rest of the row says so.
 //   extra seat(s)        a second Organisation seat this one-seat-per-row table
@@ -1971,6 +1981,11 @@ export function memberFaults(row, rows, options = {}) {
   if (row.row_kind === "invitation") {
     const stranded = strandedInvitationNote(row, rows);
     if (stranded) faults.push({ word: "seat stuck", why: stranded });
+    // A48. AFTER "seat stuck", because that one is about a seat nobody can recover and
+    // this one is about a message nobody got: the more expensive fault reads first, and
+    // the order here is the order the words and the hint lines both come out in.
+    const delivery = deliveryFault(row);
+    if (delivery) faults.push(delivery);
   } else {
     if (row.member_status === "active" && row.has_identity_key === false) {
       faults.push({ word: "no device", why: "No device yet - nothing will reach them." });
@@ -1986,6 +2001,90 @@ export function memberFaults(row, rows, options = {}) {
     faults.push({ word: "seats unknown", why: SEAT_TOTALS_UNREAD });
   }
   return faults;
+}
+
+// A48 — WHAT BECAME OF THE INVITATION EMAIL, and the fault word for a row nobody got.
+//
+// THIS IS THE MISSING HALF OF A TEST THAT PASSED. A-T34 proved the reserved-domain guard
+// refuses an undeliverable address before a request is shaped -- terminally, no retries.
+// It proved nothing about the rows that get PAST that guard and fail afterwards, because
+// nothing downstream looked: list_organisation_member_rows had no branch on email_state,
+// so a failed invitation fell through to 'awaiting_email_verification' and rendered
+// identically to a healthy one. An administrator who mistyped an address saw "Invited"
+// forever, and the reason -- sitting in email_last_error the whole time -- was reachable
+// by no RPC and named nowhere in this file.
+//
+// THE WORD GOES IN STATUS BECAUSE THAT IS WHERE AN ADMINISTRATOR ALREADY LOOKS, and
+// because the founder rule of 2026-08-14 leaves it nowhere else: a hint may hold an
+// explanation, and may never hold the only notice that something is wrong. A bad row
+// reads "Invited - not delivered"; a healthy one still reads "Invited".
+//
+// IT WARNS AND IT DOES NOT BLOCK (Carl, A48). Most bounces are transient -- a full
+// mailbox, a mail server misconfigured for a week -- and blocking a re-send would strand a
+// real parent behind a machine's judgement. The never-deliverable case is already refused
+// at the builder. Nothing here touches memberActions, which gates Re-send on
+// isLiveInvitationStatus(member_status) alone, and a bounce moves neither member_status
+// nor email_state; the sentence below tells the administrator so in as many words.
+//
+// 'accepted' AND 'delivered' ARE BOTH HEALTHY AND BOTH READ "Invited". The server keeps
+// them apart because only the second is evidence anything reached a mail server, which is
+// what A58's fail-closed billing rule will have to stand on. That distinction is worth
+// nothing to somebody scanning a roster for a person, so it costs this column no pixels.
+const DELIVERY_STATUSES_WITHOUT_FAULT = new Set([
+  // Nothing has been emailed. member_status already says why in full ("Waiting for a
+  // photographer seat"), and a second word for one state would be the same notice twice.
+  "not_sent",
+  "in_flight",
+  "accepted",
+  "delivered",
+]);
+
+const DELIVERY_STILL_RESENDABLE =
+  "Re-sending is still open - most bounces are temporary, and the addresses that could never work are refused before we try.";
+
+export function deliveryFault(row) {
+  if (row.row_kind !== "invitation") return null;
+  const status = row.delivery_status;
+
+  // A status this console cannot read is a fault, exactly as flowFault and
+  // memberStatusLabel treat their own unreadable states: the one row whose standing we
+  // cannot determine must not be the one row that looks healthy. `undefined` reaches here
+  // when the server is older than this console and its function returns no such column --
+  // a real deployment fault, and the sentence names it rather than leaving somebody to
+  // guess why every invitation lit up at once.
+  if (status === undefined) {
+    return {
+      word: "delivery unknown",
+      why: "This console asked what became of the invitation email and the server did not answer, which usually means it is running an older version of the Members read. The invitation itself is unaffected.",
+    };
+  }
+  if (status === null || status === "") {
+    return {
+      word: "delivery unknown",
+      why: "No delivery state was recorded for this invitation, so we cannot tell you whether it arrived.",
+    };
+  }
+  if (DELIVERY_STATUSES_WITHOUT_FAULT.has(status)) return null;
+  if (status === "not_delivered") {
+    return { word: "not delivered", why: deliveryFailureReason(row) };
+  }
+  // 'unknown' from the server, or a word added there that this console has never heard
+  // of. Both mean the same thing to a reader and get the same honest answer.
+  return {
+    word: "delivery unknown",
+    why: `The server reported a delivery state this console does not recognise ("${status}"), so we cannot tell you whether the invitation arrived.`,
+  };
+}
+
+// THE SENTENCE BEHIND THE WORD. delivery_detail is the receiving mail server's own verdict
+// (as Resend worded it) when the mail bounced, or our note of a send that never got out.
+// It is often absent -- a bounce with no message, a failure recorded before A48 -- and a
+// reason we do not have is not a reason to invent, so the fallback says only what is
+// certainly true and then says what can be done about it.
+export function deliveryFailureReason(row) {
+  const detail = typeof row.delivery_detail === "string" ? row.delivery_detail.trim() : "";
+  if (detail) return `The invitation did not reach them: ${detail} ${DELIVERY_STILL_RESENDABLE}`;
+  return `The invitation did not reach them, and no reason was recorded. ${DELIVERY_STILL_RESENDABLE}`;
 }
 
 // The Flow states that are faults, gated on the row HAVING a Flow position at all.
@@ -2498,10 +2597,25 @@ export function renderOverviewCards(dash, memberRows = null) {
     </div>`;
 }
 
-// Quiet breadcrumb. Overview: "Org · N members · M seats". Room: "Org / Room"
-// with Org linking back. No "Back to dashboard".
+// Quiet breadcrumb, and the FIRST rung is the way out of the Organisation (A65):
+//
+//   overview   Your Organisations / Greenfield Preparatory · 12 members · 48 seats
+//   room       Your Organisations / Greenfield Preparatory / Members
+//
+// THE PICKER RUNG IS UNCONDITIONAL, and this function is deliberately not told how
+// many Organisations the reader is in. A rung that appears on somebody's second
+// Organisation and not on their first is a rung nobody learns is there, and the
+// picker lists one Organisation perfectly well. The full reasoning, and the older
+// rule it replaced, is recorded against #org-crumb in index.html.
+//
+// Both rungs are BUTTONS carrying data-act, dispatched by the listener on #org-crumb
+// in main.js: the crumb sits outside #admin-region -- a plain member gets a header
+// and a crumb and nothing else -- so it cannot ride the admin region's dispatcher.
 export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
   const name = escapeHtml(orgName ?? "");
+  const picker =
+    `<button type="button" class="crumb-link" data-act="back-picker">Your Organisations</button>` +
+    `<span class="sep">/</span>`;
   if (!room || room === "overview") {
     const meta = [];
     if (memberCount != null && memberCount !== "") meta.push(`${escapeHtml(memberCount)} members`);
@@ -2509,11 +2623,11 @@ export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
     const metaHtml = meta.length
       ? `<span class="meta">· ${meta.join(" · ")}</span>`
       : "";
-    return `<span class="here">${name}</span>${metaHtml}`;
+    return `${picker}<span class="here">${name}</span>${metaHtml}`;
   }
   const roomLabel =
     room === "licenses" ? "Licenses" : room === "members" ? "Members" : room === "audit" ? "Audit log" : String(room);
-  return `<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
+  return `${picker}<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -3193,6 +3307,145 @@ export function renderOrders(orders) {
   return `${head}${earlier}`;
 }
 
+// ---------------------------------------------------------------------------
+// The proof-of-concept deadline (A58)
+// ---------------------------------------------------------------------------
+
+// WHAT EACH WARNING'S STATE MEANS TO A PERSON. A closed server vocabulary rendered
+// into words here, the same disposition address_status and member_status have: the
+// server decides the state, the console decides the sentence, and neither invents the
+// other's half.
+//
+// 'sent' AND 'delivered' ARE TWO ENTRIES AND NOT ONE, because they are two facts and
+// only the second one lets a school be charged. Collapsing them would hide from a
+// bursar the exact distinction their invoice turns on.
+const WARNING_WORDS = {
+  queued: "is on its way",
+  sending: "is on its way",
+  sent: "has been sent",
+  delivered: "reached you",
+  failed: "could not be sent",
+  bounced: "came back undelivered",
+};
+
+// "in 42 days", and the three cases where a number is the wrong word. A countdown is
+// not printed at all once the date has passed -- that is the held case, and it has its
+// own sentence.
+export function daysWord(days) {
+  // null, undefined and "" are ABSENCE and must not become zero. Number(null) is 0, so
+  // a bare Number() here prints "today" for an Organisation that has no deadline at
+  // all -- the same trap rands() carries its own paragraph about, three lines from a
+  // sentence about when somebody starts being charged.
+  if (days === null || days === undefined || days === "") return "";
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n === 0) return "today";
+  if (n === 1) return "tomorrow";
+  return `in ${n} days`;
+}
+
+// THE SCHOOL SEES ITS DEADLINE AND CANNOT MOVE IT. The date, what happens on it, who
+// set it, and where we write about it -- and no control anywhere in the block, because
+// set_organisation_billing_terms is granted to nobody. This is the same shape the
+// discount line has on the invoice below: a negotiated term the customer reads and
+// verifies rather than one they are silently subject to.
+//
+// A PAYING CUSTOMER GETS NOTHING HERE, deliberately. Almost every Organisation is
+// billing_exempt = false with no date, and a block telling them they are being billed
+// normally, above a table that says exactly what they pay, is noise on every page load
+// for the sake of a state nobody needs told.
+//
+// NULL IS A FAILED READ AND RENDERS NOTHING, because main.js has already put a notice
+// above this region saying so. get_organisation_billing_terms returns exactly one row
+// even for an Organisation on no arrangement at all, so an absent row is never "no
+// arrangement" -- and a block that guessed "you are being billed normally" from a read
+// that failed would be the worst sentence on a page about money.
+export function renderBillingTerms(terms) {
+  if (!terms) return "";
+
+  const exempt = terms.billing_exempt === true;
+  const starts = terms.billing_starts_on ? asDate(terms.billing_starts_on) : "";
+  const held = terms.billing_start_held === true;
+  const email = terms.billing_email ? String(terms.billing_email) : "";
+
+  // The ordinary customer. Nothing to say.
+  if (!exempt && !starts) return "";
+
+  // A PROOF OF CONCEPT THAT CONVERTED. One quiet line, not a tinted block: the date is
+  // history now and the table below is the live fact.
+  if (!exempt) {
+    return `<p class="status-line">${escapeHtml(
+      `Your proof of concept ended on ${starts}. What follows is what you pay.`,
+    )}</p>`;
+  }
+
+  // THE SEVEN-DAY WARNING IS THE ONE THAT DECIDES, so it is the one reported when it
+  // exists. Before it is raised the thirty-day one is all there is to report.
+  const which =
+    terms.seven_day_warning_state && terms.seven_day_warning_state !== "not-raised"
+      ? {
+          label: "Our seven-day reminder",
+          state: terms.seven_day_warning_state,
+          to: terms.seven_day_warning_sent_to,
+        }
+      : terms.thirty_day_warning_state && terms.thirty_day_warning_state !== "not-raised"
+        ? {
+            label: "Our thirty-day reminder",
+            state: terms.thirty_day_warning_state,
+            to: terms.thirty_day_warning_sent_to,
+          }
+        : null;
+
+  // WE WILL WRITE BEFORE *WHAT*. An exemption with no deadline has nothing for the two
+  // reminders to be measured against, and the sentence "we will write thirty days
+  // before" then names no event at all. It is only offered where there is a date, which
+  // is also the only case in which the sweep would ever compose either warning.
+  const mailLine = which
+    ? `${which.label} to ${which.to || email} ${
+        WARNING_WORDS[which.state] ?? `is in state ${which.state}`
+      }.`
+    : email && starts
+      ? `We will write to ${email} thirty days before, and again seven days before.`
+      : "";
+
+  // BILLING IS HELD. It is held because we could not prove the reminder reached
+  // anybody, which is the one thing on this page the school can actually fix -- so the
+  // sentence names the address and says nothing is being charged meanwhile.
+  if (held) {
+    return `<div class="minted">
+        <strong>${escapeHtml(`Billing was due to start on ${starts}, and we have held it.`)}</strong>
+        <p>${escapeHtml(
+          `${mailLine} Nothing is being charged while we cannot reach you. Tell us which address to use and we will start again from there.`,
+        )}</p>
+      </div>`;
+  }
+
+  const when = starts
+    ? `Billing starts on ${starts}${
+        daysWord(terms.days_until_billing_starts)
+          ? `, ${daysWord(terms.days_until_billing_starts)}`
+          : ""
+      }.`
+    : "There is no date on which that changes.";
+
+  // "YET" IS A PROMISE THAT SOMETHING IS COMING, and with no deadline nothing is. The
+  // word is dropped rather than left to sit one clause above a sentence that flatly
+  // contradicts it.
+  return `<div class="minted">
+      <strong>${escapeHtml(starts ? "You are not being charged yet." : "You are not being charged.")}</strong>
+      <p>${escapeHtml(
+        `${when}${starts ? " This date was agreed with us and cannot be changed from this console." : ""}${
+          mailLine ? ` ${mailLine}` : ""
+        }`,
+      )}</p>
+      <p>${escapeHtml(
+        starts
+          ? "What follows is what you will pay from that date."
+          : "What follows is what you would pay.",
+      )}</p>
+    </div>`;
+}
+
 // THE PAGE. One invoice, the control that applies it, then what has already been
 // bought: the top-up history and the orders.
 //
@@ -3211,6 +3464,9 @@ export function renderLicences(options = {}) {
   const {
     dash = null,
     billing = null,
+    // A58. Its own read, so a proof-of-concept deadline still shows on a page whose
+    // money read failed, and a failed terms read does not blank the invoice.
+    terms = null,
     orders = null,
     topups = null,
     pending = null,
@@ -3218,6 +3474,11 @@ export function renderLicences(options = {}) {
     quoteState = "ready",
     nowMs = null,
   } = options;
+
+  // THE DEADLINE COMES FIRST, ABOVE EVERY FIGURE. "You are not being charged yet"
+  // changes what every number under it means, so a reader who stops after one block
+  // has read the one that matters.
+  const poc = renderBillingTerms(terms);
 
   const targets = pendingTargets(pending, billing ?? dash);
 
@@ -3259,7 +3520,7 @@ export function renderLicences(options = {}) {
     : "";
 
   if (!billing) {
-    return `<p class="status-line">${escapeHtml(photographerLine)}</p>
+    return `${poc}<p class="status-line">${escapeHtml(photographerLine)}</p>
       ${renderFlowRegion(dash, topups, nowMs)}`;
   }
 
@@ -3269,7 +3530,7 @@ export function renderLicences(options = {}) {
   // two ledgers of things already bought. The top-up history used to sit under the
   // Flow heading, which no longer exists -- putting it between the button and its own
   // outcome would have separated the press from the receipt.
-  return `${outstanding}
+  return `${poc}${outstanding}
     ${renderInvoice(billing, { dash, targets, quote, quoteState, nowMs, photographerLine })}
     ${invoiceFoot(billing, targets, quote, quoteState)}
     ${renderOrders(orders)}
@@ -3315,6 +3576,18 @@ export const AUDIT_ACTION_LABELS = {
   // nobody can perform any more is not an act that never happened.
   "organisation.member_reinstated": "Reinstated a member",
   "organisation.invitation_revoked": "Cancelled an invitation",
+
+  // A48. THE ONE ROW A MACHINE WRITES INTO THIS ROOM, and it needed the founder's
+  // overrule to get here: the recommendation was that a bounce is infrastructure
+  // reporting rather than somebody doing something. Carl: an audit log records facts
+  // people later RELY on, and a failed delivery of a document that creates an obligation
+  // is exactly that -- "we invoiced them" is unsupportable if the invoice never arrived.
+  // The rule holds in general and not only for invoices.
+  //
+  // It is worded in the PASSIVE and names no actor, because none of the other labels'
+  // implied "somebody pressed a thing" is true here. A mail server refused a message
+  // hours after an administrator did the only act they performed.
+  "organisation.invitation_email_bounced": "An invitation email bounced",
 
   // JOINING, which a Seat-Admin can see from here on rather than only in history.
   // A41 (0133) promoted this Organisation's past joins into this room but left the
@@ -3386,23 +3659,96 @@ export function auditActionLabel(action) {
   return AUDIT_ACTION_LABELS[action] ?? String(action);
 }
 
-export function renderAuditDetail(detail) {
-  if (!detail || typeof detail !== "object") return "";
+// A66 — WHAT AN AUDIT ROW SAYS WHERE A PERSON'S ADDRESS WOULD GO, AND IT IS NEVER A UUID.
+//
+// list_organisation_audit_rows resolves the actor and the subject to the address this
+// Organisation has on record, and hands back a CLOSED vocabulary for the three answers
+// that are not an address. This is the rendering of that vocabulary, and it is the exact
+// counterpart of CONTACT_STATUS_NOTES on the Members table.
+//
+// THE THREE NON-ADDRESS ANSWERS ARE THREE SENTENCES, NOT ONE (founder decision,
+// 2026-08-19). "Closed their account" is something the person DID, and a school is
+// entitled to know it happened -- close_account destroys the address deliberately
+// (ADR-0057), so the absence has a cause and the cause is the answer. "No longer on
+// record" is the opposite: a question we cannot answer, because the membership row is
+// gone (ADR-0059) and nobody captured an address at the time. Collapsing them would tell
+// an administrator their records had been lost when in fact somebody had simply left.
+//
+// AN UNRECOGNISED STATUS RENDERS VERBATIM, on the same rule contactNote follows:
+// something added server-side should look odd on screen, not invisible.
+const AUDIT_ADDRESS_NOTES = {
+  account_closed: "someone who has since closed their account",
+  none_recorded: "a member with no address on record",
+  no_longer_on_record: "a member no longer on record",
+};
+
+// THE ONE PLACE AN AUDIT ROW NAMES A PERSON. Address first; otherwise the sentence for
+// whichever unavailable state the server reported.
+//
+// A NULL STATUS MEANS THERE IS NOBODY HERE, not that we failed to resolve one -- most
+// actions name no subject at all (an invite batch, a Flow top-up, a seat order). The
+// caller decides what to do with that; this returns null rather than inventing a phrase
+// for an absent person.
+export function auditPersonLabel(address, status) {
+  if (address) return address;
+  if (!status) return null;
+  return AUDIT_ADDRESS_NOTES[status] ?? status;
+}
+
+// The Who cell. "You" still wins, exactly as it does on the Members table -- an admin
+// reading their own actions should see themselves, not their address.
+//
+// A NULL ACTOR IS AN OPERATOR ACTION, NOT A MISSING ONE. The operator-only functions are
+// granted to nobody and run with the service role, which has no auth.uid(), so the helper
+// stamps a null actor (see credit_organisation_flow_pack's header). "Unknown" is what
+// this console has always said for those and is deliberately unchanged here: what that
+// cell ought to say for a myClick operator is an open question, and answering it by
+// accident inside a change about addresses would be the wrong way to settle it.
+export function auditActorLabel(row, viewerAccountId) {
+  if (!row.actor_id) return "Unknown";
+  if (viewerAccountId && row.actor_id === viewerAccountId) return "You";
+  return auditPersonLabel(row.actor_address, row.actor_address_status) ?? "Unknown";
+}
+
+// The Detail cell.
+//
+// THE TWO KEYS THAT NAME A PERSON ARE LIFTED OUT AND RENDERED AS ONE RESOLVED LINE.
+// `account_id` is a raw uuid -- the thing this change exists to stop printing -- and
+// `subject_address` is the copy remove_organisation_member captured at write time, which
+// the server has already folded into subject_address for us. Printing either alongside
+// the resolved line would show the same person twice, once unreadably.
+//
+// EVERYTHING ELSE IS PRINTED AS IT WAS. The remaining keys are quantities, products,
+// dates and ids of things rather than people, and a read that decided which of them an
+// administrator may see would be an audit log editing itself.
+const AUDIT_DETAIL_PERSON_KEYS = new Set(["account_id", "subject_address"]);
+
+export function renderAuditDetail(detail, subject) {
   const parts = [];
-  for (const [key, value] of Object.entries(detail)) {
-    if (value === null || value === undefined || value === "") continue;
-    parts.push(`${key}: ${value}`);
+  if (subject) parts.push(`member: ${subject}`);
+  if (detail && typeof detail === "object") {
+    for (const [key, value] of Object.entries(detail)) {
+      if (AUDIT_DETAIL_PERSON_KEYS.has(key)) continue;
+      if (value === null || value === undefined || value === "") continue;
+      parts.push(`${key}: ${value}`);
+    }
   }
   return parts.join("; ");
 }
 
-export function renderAuditRows(rows, viewerAccountId, memberRows) {
+// A66 — memberRows IS GONE FROM THIS SIGNATURE AND THAT IS THE POINT. The Who cell used
+// to be resolved by joining the audit row to whatever the Members read happened to be
+// holding, which made this room depend on a different room's read having succeeded and
+// made an old row change its mind whenever the roster changed. The server resolves both
+// people now, in the same round trip that fetches the rows.
+export function renderAuditRows(rows, viewerAccountId) {
   return (rows ?? [])
     .map((row) => {
       const when = escapeHtml(String(row.created_at ?? "").replace("T", " ").slice(0, 19));
-      const who = escapeHtml(accountLabel(row.actor_id, viewerAccountId, memberRows) ?? "Unknown");
+      const who = escapeHtml(auditActorLabel(row, viewerAccountId));
       const what = escapeHtml(auditActionLabel(row.action));
-      const detail = escapeHtml(renderAuditDetail(row.detail));
+      const subject = auditPersonLabel(row.subject_address, row.subject_address_status);
+      const detail = escapeHtml(renderAuditDetail(row.detail, subject));
       const invoice = escapeHtml(row.invoice_number || "—");
       return `<tr><td class="when">${when}</td><td>${who}</td><td>${what}</td><td class="muted">${detail}</td><td class="when">${invoice}</td></tr>`;
     })

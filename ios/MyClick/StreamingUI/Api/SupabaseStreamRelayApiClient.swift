@@ -1307,19 +1307,11 @@ private struct RetractStreamBlobParams: Encodable, Sendable {
     }
 }
 
-// `SetDistributionParams` (p_person_id, p_click_id, p_distribute) is the shared RPC param struct, defined
-// once in `ApiTypes.swift` (the home for RPC params) and reused here so the relay's `set_distribution` call
-// and `ApiClient.setDistribution` send the exact same wire shape. (The withdraw params stay local — no other
-// caller needs them yet.)
-
-private struct WithdrawDistributionParams: Encodable, Sendable {
-    let personID: UUID
-    let clickID: UUID
-    enum CodingKeys: String, CodingKey {
-        case personID = "p_person_id"
-        case clickID = "p_click_id"
-    }
-}
+// `SetDistributionParams` (p_person_id, p_click_id, p_distribute) and `WithdrawDistributionParams`
+// (p_person_id, p_click_id) are shared RPC param structs, defined once in `ApiTypes.swift` (the home for RPC
+// params) and reused here so the relay's calls and `ApiClient`'s send the exact same wire shape. The withdraw
+// params were local until the Clicks per-dependent screen grew its own caller (`ApiClient.withdrawDistribution`,
+// the parent-facing stop); one struct now, so the two ports cannot drift apart.
 
 private struct SetReceiveScopeParams: Encodable, Sendable {
     let clickID: UUID
