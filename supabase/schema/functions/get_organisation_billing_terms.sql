@@ -60,14 +60,21 @@
 -- distinction that decides whether it gets charged.
 --
 -- ---------------------------------------------------------------------------
--- THE HOLD REASON IS SHOWN TO THE SCHOOL, DELIBERATELY
+-- THE HOLD IS NOT HIDDEN FROM THE SCHOOL, AND THE WORDS ARE STILL THE CONSOLE'S
 -- ---------------------------------------------------------------------------
--- billing_start_hold_reason is written for the operator, and it is returned here too. If
--- an Organisation's billing address is bouncing, that Organisation needs to know more than
--- we need to keep it quiet - and the sentence is about our mail to them, not about
--- anything internal. The address each warning actually went to is returned with it, because
--- "we could not reach you" is only actionable when it names WHERE we wrote, which is not
+-- billing_start_held is a boolean and the school reads it: if an Organisation's billing
+-- address is bouncing, that Organisation needs to know more than we need to keep it
+-- quiet. The address each warning actually went to is returned with it, because "we
+-- could not reach you" is only actionable when it names WHERE we wrote, which is not
 -- necessarily the billing address they can see today.
+--
+-- billing_start_hold_reason RIDES ALONG AND IS THE OPERATOR'S OWN PROSE. The console
+-- deliberately does NOT print it: it composes its own sentence from the warning-state
+-- vocabulary above, which is a CLOSED set the server owns, exactly as it does for
+-- address_status and member_status. A renderer keying off free text would break the day
+-- somebody improved a sentence. The column is returned because it is the operator's
+-- answer to the same question, on the same row, and any surface that wants the reason
+-- rather than a rendering of it should have it rather than re-derive it.
 --
 -- STABLE, security definer, empty search_path, admin-gated in the query - the same posture
 -- as every other Organisation read.
@@ -165,7 +172,7 @@ as $$
 $$;
 
 comment on function public.get_organisation_billing_terms(uuid) is
-    'A58 - what a Seat-Admin may see about their own proof-of-concept deadline: whether they are being billed today, the date that ends, how many days that is, the state of both warnings and the address each went to, and any hold on the billing start. THE SCHOOL SEES ITS DEADLINE AND CANNOT MOVE IT - the same split get_organisation_billing records for discount_percent, where the admin reads the negotiated term and set_organisation_billing_terms is granted to nobody. A NEW FUNCTION rather than a widened get_organisation_billing, because widening a granted RETURNS TABLE is a drop-and-recreate, which the canonical lint refuses quoting the 0018 ACL scar. EXACTLY ONE ROW for an admin of an ACTIVE Organisation including one on no proof of concept at all (exempt false, no date, both warnings ''not-raised''), and ZERO for everybody else, admin-gated inside the query rather than by raising - so an absent row is a FAULT and never an empty state. The warning-state columns are NOT NULL text so every state has a word and none renders as an empty cell, and ''sent'' is deliberately not collapsed into ''delivered'': only delivery lets billing start, and that is the distinction which decides whether the school is charged. The hold reason is shown TO THE SCHOOL on purpose - an Organisation whose billing address is bouncing needs to know that more than we need to keep it quiet - with the address each warning actually went to beside it, because "we could not reach you" is only actionable when it names where we wrote. Only the warnings for the CURRENTLY SET deadline are joined; a warning about a date an operator has since moved is not this Organisation''s position and would read as though they had been warned about a deadline they no longer have.';
+    'A58 - what a Seat-Admin may see about their own proof-of-concept deadline: whether they are being billed today, the date that ends, how many days that is, the state of both warnings and the address each went to, and any hold on the billing start. THE SCHOOL SEES ITS DEADLINE AND CANNOT MOVE IT - the same split get_organisation_billing records for discount_percent, where the admin reads the negotiated term and set_organisation_billing_terms is granted to nobody. A NEW FUNCTION rather than a widened get_organisation_billing, because widening a granted RETURNS TABLE is a drop-and-recreate, which the canonical lint refuses quoting the 0018 ACL scar. EXACTLY ONE ROW for an admin of an ACTIVE Organisation including one on no proof of concept at all (exempt false, no date, both warnings ''not-raised''), and ZERO for everybody else, admin-gated inside the query rather than by raising - so an absent row is a FAULT and never an empty state. The warning-state columns are NOT NULL text so every state has a word and none renders as an empty cell, and ''sent'' is deliberately not collapsed into ''delivered'': only delivery lets billing start, and that is the distinction which decides whether the school is charged. The HOLD is shown to the school on purpose - an Organisation whose billing address is bouncing needs to know that more than we need to keep it quiet - with the address each warning actually went to beside it, because "we could not reach you" is only actionable when it names where we wrote; billing_start_hold_reason rides along as the OPERATOR''s own prose and the console composes its own sentence from the closed warning-state vocabulary instead, because a renderer keying off free text breaks the day somebody improves a sentence. Only the warnings for the CURRENTLY SET deadline are joined; a warning about a date an operator has since moved is not this Organisation''s position and would read as though they had been warned about a deadline they no longer have.';
 
 revoke execute on function public.get_organisation_billing_terms(uuid) from public, anon;
 grant  execute on function public.get_organisation_billing_terms(uuid)  to authenticated;
