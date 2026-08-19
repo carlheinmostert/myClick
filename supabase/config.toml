@@ -337,6 +337,7 @@ sql_paths = [
   "./schema/functions/list_my_people_click_exposure.sql",
   "./schema/functions/list_my_premises.sql",
   "./schema/functions/list_organisation_audit_log.sql",
+  "./schema/functions/list_organisation_audit_rows.sql",
   "./schema/functions/list_organisation_flow_topups.sql",
   "./schema/functions/list_organisation_member_rows.sql",
   "./schema/functions/list_organisation_members.sql",

@@ -156,11 +156,19 @@ export function makeApi(client) {
       );
     },
 
-    // A24: Seat-Admin monetary-impact audit. Newest first. Empty for a non-admin.
-    async listOrganisationAuditLog(organisationId) {
+    // A24 / A66: the Seat-Admin audit. Newest first. Empty for a non-admin.
+    //
+    // list_organisation_audit_ROWS, not _log, and the extra word is the whole change: the
+    // rows arrive with the actor and the subject already resolved to the address this
+    // Organisation has on record, so the room never prints a person as a raw uuid and
+    // never has to borrow the Members read to work out who somebody was.
+    // list_organisation_audit_log is still there, still granted, still what the SQL tests
+    // read -- a return type cannot be widened without a DROP, and a canonical file may not
+    // carry one (see the new function's header).
+    async listOrganisationAuditRows(organisationId) {
       return unwrap(
-        await client.rpc("list_organisation_audit_log", { p_organisation_id: organisationId }),
-        "list_organisation_audit_log",
+        await client.rpc("list_organisation_audit_rows", { p_organisation_id: organisationId }),
+        "list_organisation_audit_rows",
       );
     },
 

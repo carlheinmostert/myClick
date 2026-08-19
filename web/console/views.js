@@ -3126,23 +3126,96 @@ export function auditActionLabel(action) {
   return AUDIT_ACTION_LABELS[action] ?? String(action);
 }
 
-export function renderAuditDetail(detail) {
-  if (!detail || typeof detail !== "object") return "";
+// A66 — WHAT AN AUDIT ROW SAYS WHERE A PERSON'S ADDRESS WOULD GO, AND IT IS NEVER A UUID.
+//
+// list_organisation_audit_rows resolves the actor and the subject to the address this
+// Organisation has on record, and hands back a CLOSED vocabulary for the three answers
+// that are not an address. This is the rendering of that vocabulary, and it is the exact
+// counterpart of CONTACT_STATUS_NOTES on the Members table.
+//
+// THE THREE NON-ADDRESS ANSWERS ARE THREE SENTENCES, NOT ONE (founder decision,
+// 2026-08-19). "Closed their account" is something the person DID, and a school is
+// entitled to know it happened -- close_account destroys the address deliberately
+// (ADR-0057), so the absence has a cause and the cause is the answer. "No longer on
+// record" is the opposite: a question we cannot answer, because the membership row is
+// gone (ADR-0059) and nobody captured an address at the time. Collapsing them would tell
+// an administrator their records had been lost when in fact somebody had simply left.
+//
+// AN UNRECOGNISED STATUS RENDERS VERBATIM, on the same rule contactNote follows:
+// something added server-side should look odd on screen, not invisible.
+const AUDIT_ADDRESS_NOTES = {
+  account_closed: "someone who has since closed their account",
+  none_recorded: "a member with no address on record",
+  no_longer_on_record: "a member no longer on record",
+};
+
+// THE ONE PLACE AN AUDIT ROW NAMES A PERSON. Address first; otherwise the sentence for
+// whichever unavailable state the server reported.
+//
+// A NULL STATUS MEANS THERE IS NOBODY HERE, not that we failed to resolve one -- most
+// actions name no subject at all (an invite batch, a Flow top-up, a seat order). The
+// caller decides what to do with that; this returns null rather than inventing a phrase
+// for an absent person.
+export function auditPersonLabel(address, status) {
+  if (address) return address;
+  if (!status) return null;
+  return AUDIT_ADDRESS_NOTES[status] ?? status;
+}
+
+// The Who cell. "You" still wins, exactly as it does on the Members table -- an admin
+// reading their own actions should see themselves, not their address.
+//
+// A NULL ACTOR IS AN OPERATOR ACTION, NOT A MISSING ONE. The operator-only functions are
+// granted to nobody and run with the service role, which has no auth.uid(), so the helper
+// stamps a null actor (see credit_organisation_flow_pack's header). "Unknown" is what
+// this console has always said for those and is deliberately unchanged here: what that
+// cell ought to say for a myClick operator is an open question, and answering it by
+// accident inside a change about addresses would be the wrong way to settle it.
+export function auditActorLabel(row, viewerAccountId) {
+  if (!row.actor_id) return "Unknown";
+  if (viewerAccountId && row.actor_id === viewerAccountId) return "You";
+  return auditPersonLabel(row.actor_address, row.actor_address_status) ?? "Unknown";
+}
+
+// The Detail cell.
+//
+// THE TWO KEYS THAT NAME A PERSON ARE LIFTED OUT AND RENDERED AS ONE RESOLVED LINE.
+// `account_id` is a raw uuid -- the thing this change exists to stop printing -- and
+// `subject_address` is the copy remove_organisation_member captured at write time, which
+// the server has already folded into subject_address for us. Printing either alongside
+// the resolved line would show the same person twice, once unreadably.
+//
+// EVERYTHING ELSE IS PRINTED AS IT WAS. The remaining keys are quantities, products,
+// dates and ids of things rather than people, and a read that decided which of them an
+// administrator may see would be an audit log editing itself.
+const AUDIT_DETAIL_PERSON_KEYS = new Set(["account_id", "subject_address"]);
+
+export function renderAuditDetail(detail, subject) {
   const parts = [];
-  for (const [key, value] of Object.entries(detail)) {
-    if (value === null || value === undefined || value === "") continue;
-    parts.push(`${key}: ${value}`);
+  if (subject) parts.push(`member: ${subject}`);
+  if (detail && typeof detail === "object") {
+    for (const [key, value] of Object.entries(detail)) {
+      if (AUDIT_DETAIL_PERSON_KEYS.has(key)) continue;
+      if (value === null || value === undefined || value === "") continue;
+      parts.push(`${key}: ${value}`);
+    }
   }
   return parts.join("; ");
 }
 
-export function renderAuditRows(rows, viewerAccountId, memberRows) {
+// A66 — memberRows IS GONE FROM THIS SIGNATURE AND THAT IS THE POINT. The Who cell used
+// to be resolved by joining the audit row to whatever the Members read happened to be
+// holding, which made this room depend on a different room's read having succeeded and
+// made an old row change its mind whenever the roster changed. The server resolves both
+// people now, in the same round trip that fetches the rows.
+export function renderAuditRows(rows, viewerAccountId) {
   return (rows ?? [])
     .map((row) => {
       const when = escapeHtml(String(row.created_at ?? "").replace("T", " ").slice(0, 19));
-      const who = escapeHtml(accountLabel(row.actor_id, viewerAccountId, memberRows) ?? "Unknown");
+      const who = escapeHtml(auditActorLabel(row, viewerAccountId));
       const what = escapeHtml(auditActionLabel(row.action));
-      const detail = escapeHtml(renderAuditDetail(row.detail));
+      const subject = auditPersonLabel(row.subject_address, row.subject_address_status);
+      const detail = escapeHtml(renderAuditDetail(row.detail, subject));
       const invoice = escapeHtml(row.invoice_number || "—");
       return `<tr><td class="when">${when}</td><td>${who}</td><td>${what}</td><td class="muted">${detail}</td><td class="when">${invoice}</td></tr>`;
     })
