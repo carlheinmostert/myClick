@@ -816,10 +816,18 @@ struct ClickDependentDetailView: View {
             if isOwn {
                 Section {
                     if withdrawnThisSession {
-                        Label(withdrawnConfirmation, systemImage: "checkmark.circle")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("withdraw-distribution-done")
+                        // Hand-built rather than a `Label`: this confirmation runs to five lines, and a
+                        // Label centres its glyph against the whole block, which parks the tick halfway
+                        // down the paragraph. Aligned to the first line it reads as a tick on a sentence.
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "checkmark.circle")
+                            Text(withdrawnConfirmation)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("withdraw-distribution-done")
                     } else {
                         Text(withdrawExplainer)
                             .font(.callout)
