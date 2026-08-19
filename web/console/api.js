@@ -390,6 +390,31 @@ export function makeApi(client) {
       return rows[0];
     },
 
+    // THE PROOF-OF-CONCEPT DEADLINE, AND WHETHER THEY ARE BEING BILLED AT ALL.
+    // ALWAYS exactly one row for an admin of an active Organisation, including the
+    // ordinary case of one that is on no proof of concept -- so zero rows is a fault
+    // and never "no arrangement", and must never render as a page quietly implying
+    // the school is being charged normally when the read failed.
+    //
+    // A SEPARATE CALL FROM getOrganisationBilling on purpose, and the same reason
+    // that one is separate from the dashboard: widening a granted function's RETURNS
+    // TABLE is a drop-and-recreate, and 0018 is the scar that says what a recreate
+    // does to an ACL.
+    async getOrganisationBillingTerms(organisationId) {
+      const rows = unwrap(
+        await client.rpc("get_organisation_billing_terms", {
+          p_organisation_id: organisationId,
+        }),
+        "get_organisation_billing_terms",
+      );
+      if (rows.length !== 1) {
+        throw new Error(
+          `get_organisation_billing_terms must return exactly one row, got ${rows.length}`,
+        );
+      }
+      return rows[0];
+    },
+
     // WHAT AN ORDER WOULD COST, BEFORE IT IS PLACED. A read: it provisions nothing
     // and records nothing.
     //
