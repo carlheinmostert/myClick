@@ -284,26 +284,80 @@ test("AND A DARK FLOOR IS THE RELEASE, from either rung above", () => {
   }
 });
 
-test("the floor names the App Store in WORDS and carries no Apple mark", () => {
-  // The mechanism has to be said, or a lit button is an unexplained assertion. It may
-  // not be said with Apple's logo: an Apple mark on a lit button reads as a receipt,
-  // which is both a claim this console cannot make and a leak of somebody's private
-  // purchasing onto their Organisation's screen.
+test("the floor says they BUY their own from the App Store, in words and not in a logo", () => {
+  // The mechanism has to be said, or a lit button is an unexplained assertion. A45 said
+  // it vaguely -- "whatever they use, they pay for themselves through the App Store" --
+  // and the founder's instruction for A46 was that the hint say plainly that they will
+  // have to buy their own licence there. It does, in those words.
+  //
+  // AND IT STILL CLAIMS NO PURCHASE, which is the line the sentence walks. "They buy
+  // their own licence" is what they must do; the clause after it says outright that
+  // this console cannot see whether they have. A table that appeared to know would be
+  // both a claim it cannot make and a leak of somebody's private purchasing onto their
+  // Organisation's screen.
   const html = licenceControl(MEMBER, BOTH_SPARE);
   const floor = toggleTag(html, "own");
-  assert.match(floor, /title="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. Whatever they use, they pay for themselves through the App Store\."/);
-  assert.match(floor, /aria-label="Their own, for parent@greenfield\.test - this Organisation funds nothing/);
-  // The mark is two closed paths in currentColor, so it inverts with the button like
-  // the other two, and it mints no document-wide id to collide with a second row's.
-  assert.match(html, /<svg class="glyph" data-solo /);
-  const solo = html.slice(html.indexOf("<svg class=\"glyph\" data-solo"), html.indexOf("data-rain"));
-  assert.match(solo, /fill="currentColor"/, "the floor's mark cannot invert with the button");
-  assert.ok(!/#[0-9a-f]{3,6}/i.test(solo), "the floor's mark carries a hard-coded colour");
-  assert.ok(!/url\(#/.test(solo), "the floor's mark mints a document-wide name to collide on");
-  // Two closed paths and no <circle>: the rain owns every circle in this cell, which
-  // is what makes "36 dots and nothing else" worth asserting one test below.
-  assert.equal((solo.match(/<path /g) ?? []).length, 2);
-  assert.ok(!/<circle/.test(solo));
+  assert.match(floor, /title="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. They buy their own licence from the App Store, and this console cannot see whether they have\."/);
+  // aria-label carries the WHOLE sentence, not a shortened one: a screen reader landing
+  // on this button has no row around it and no popover it is guaranteed to reach.
+  assert.match(floor, /aria-label="Their own, for parent@greenfield\.test - this Organisation funds nothing for them\. They buy their own licence from the App Store, and this console cannot see whether they have\."/);
+  assert.ok(!/Whatever they use/.test(floor), "the vague A45 wording is still on the button");
+});
+
+test("THE FLOOR'S MARK IS A DOWNLOAD ARROW, and it borrows nothing from Apple", () => {
+  // A45 drew a head and shoulders -- somebody standing alone. Founder rejection,
+  // 2026-08-19: a bust says SOLITUDE, and solitude is not the fact. The fact is that
+  // the licence comes from somewhere else and they fetch it themselves, so the mark is
+  // a shaft, a chevron head and a tray: what an App Store DOES rather than what it is
+  // called.
+  //
+  // APPLE'S OWN MARK IS RULED OUT AND STAYS RULED OUT: it is a badge with text and a
+  // minimum size that cannot survive 34x30, it is a colour mark on a monochrome page,
+  // and Apple licenses it for LINKING to your app rather than as a semantic icon. The
+  // reasoning is written out where the geometry is, so it is not reopened.
+  const html = licenceControl(MEMBER, BOTH_SPARE);
+  assert.match(html, /<svg class="glyph" data-download /);
+  const mark = html.slice(
+    html.indexOf('<svg class="glyph" data-download'),
+    html.indexOf("data-rain"),
+  );
+
+  // The drawing itself: a vertical shaft, a chevron, and an open tray beneath.
+  assert.ok(mark.includes('d="M11 7 V23"'), "the arrow lost its shaft");
+  assert.ok(mark.includes('d="M5 17 L11 23 L17 17"'), "the arrow lost its head");
+  assert.ok(mark.includes('d="M4 27 V32 H18 V27"'), "the arrow lost the tray it points into");
+
+  // STROKED, NOT FILLED, and currentColor is on the stroke so the mark still inverts
+  // with the button when aria-pressed="true" fills it and sets color: var(--bg).
+  assert.match(mark, /stroke="currentColor"/, "the floor's mark cannot invert with the button");
+  assert.match(mark, /fill="none"/);
+  assert.ok(!/#[0-9a-f]{3,6}/i.test(mark), "the floor's mark carries a hard-coded colour");
+
+  // THE TWO STRUCTURAL PROPERTIES THE BUST HAD, WHICH THE REDRAW HAD TO KEEP.
+  //
+  // No defs and no per-instance id. irisGlyph mints one because its blade is <use>d and
+  // a <use> resolves against the WHOLE DOCUMENT -- forty rows would share one name. A
+  // second row is rendered here so that a per-instance id could not hide as a constant.
+  assert.ok(!/url\(#/.test(mark), "the floor's mark mints a document-wide name to collide on");
+  assert.ok(!/<defs/.test(mark), "the floor's mark grew a defs block to collide on");
+  assert.ok(!/ id=/.test(mark), "the floor's mark carries an id, which forty rows would share");
+  // The SAME mark on a second row, sliced out of its own control -- a per-instance id
+  // would differ between the two, a constant one would be identical, and neither is
+  // allowed. The rest of the control is excluded deliberately: irisGlyph DOES mint an
+  // id, legitimately, and sweeping it in here would make this assertion unfailable.
+  const floorMark = (row) => {
+    const control = licenceControl(row, BOTH_SPARE);
+    const start = control.indexOf('<svg class="glyph" data-download');
+    return control.slice(start, control.indexOf("</svg>", start));
+  };
+  assert.ok(!/ id=/.test(floorMark(PHOTOGRAPHER)), "a second row's floor minted an id");
+  assert.equal(floorMark(MEMBER), floorMark(PHOTOGRAPHER), "the floor's mark varies by row");
+
+  // And no <circle>: the rain owns every circle in this cell, which is what makes
+  // "36 dots and nothing else" worth asserting one test below. The bust had to draw its
+  // head as a path to avoid costing the suite that; an arrow has no round part at all.
+  assert.equal((mark.match(/<path /g) ?? []).length, 3);
+  assert.ok(!/<circle/.test(mark));
 });
 
 // ---------------------------------------------------------------------------
@@ -402,7 +456,7 @@ test("THE INVITATION'S FLOOR SAYS SOMETHING DIFFERENT, because one sentence woul
   const member = toggleTag(licenceControl(MEMBER, BOTH_SPARE), "own");
   assert.match(
     invitation,
-    /title="No seat held, for newparent@greenfield\.test - this Organisation is holding nothing for them\. The invitation still stands; they simply arrive with no seat, and whatever they use after that they pay for themselves\."/,
+    /title="No seat held, for newparent@greenfield\.test - this Organisation is holding nothing for them\. The invitation still stands; they simply arrive with no seat, and buy their own licence from the App Store if they want one\."/,
   );
   // aria-label carries it too: a title is not reliably announced.
   assert.match(invitation, /aria-label="No seat held, for newparent@greenfield\.test - this Organisation is holding nothing/);
@@ -414,10 +468,69 @@ test("THE INVITATION'S FLOOR SAYS SOMETHING DIFFERENT, because one sentence woul
     !/is holding nothing for them/.test(member),
     "the invitation sentence reached a member",
   );
+  // BOTH NAME THE APP STORE, AND THE INVITATION NAMES IT IN THE FUTURE TENSE. A46's
+  // founder instruction is that this control explain the purchase, and the invitation
+  // row has the control now -- a floor that explained itself on half the table would be
+  // the A45 gap restated. What must NOT appear is a claim about something already done:
+  // "buy ... if they want one" is a thing they would have to do, which is knowable
+  // about an address nobody has answered from. The member's clause is the one that
+  // cannot appear here, because "this console cannot see whether they have" presumes
+  // somebody who could have.
+  assert.match(invitation, /buy their own licence from the App Store if they want one/);
   assert.ok(
-    !/App Store/.test(invitation),
+    !/cannot see whether they have/.test(invitation),
     "an invitation was credited with a purchase nobody can see",
   );
+  assert.ok(
+    !/\bhave bought\b|\bhas bought\b|\bbought\b/.test(invitation),
+    "an invitation's floor spoke about a purchase in the past tense",
+  );
+});
+
+test("THE APP STORE SENTENCE IS IN THE CELL'S HOUSE HINT, not only in a native title", () => {
+  // WHICH POP-UP THIS IS, AND WHY IT IS THIS ONE. The button carries a native `title`,
+  // which appears after about a second, in the OS's own unstyleable box, and never on a
+  // phone. The cell already mounts the house popover beside the control --
+  // tip(licenceWords(...)): styled, instant, and opened on TAP by main.js through
+  // aria-expanded. The founder asked for a clear pop-up hint, so the sentence goes
+  // where this console's pop-up hints live.
+  //
+  // NOT a second .tip on the button itself. That pattern exists (.tip-act, in the
+  // Change column) and is wrong twice here: it wraps the button in an inline-block
+  // inside a group pinned at 110px, and it deliberately does not open on tap -- because
+  // a tap on a glyph button performs the act -- so a phone would never see it.
+  for (const [row, label] of [
+    [MEMBER, LICENCE_FLOOR_LABEL],
+    [INVITATION, LICENCE_FLOOR_LABEL_INVITATION],
+  ]) {
+    const words = said(row, BOTH_SPARE);
+    assert.match(words, /buy their own licence from the App Store/, "the hint lost the App Store");
+    assert.ok(words.includes(label), "the hint does not name the control it explains");
+    // The row is right there, so the hint does not repeat the address the way the
+    // button's aria-label must. heldSeatNote sets that house style one line above it.
+    assert.ok(!/for newparent@greenfield\.test -/.test(words));
+    assert.ok(!/for parent@greenfield\.test -/.test(words));
+  }
+});
+
+test("and it is said only where it describes the row, not on every row that has a floor", () => {
+  // With a seat held, the floor is an OFFER rather than a description: the marks and
+  // heldSeatNote already say what the Organisation is funding, and the button's own
+  // title is where an offer belongs. Printing "they buy their own" over a row holding a
+  // photographer seat would contradict the cell it sits in.
+  for (const row of [PHOTOGRAPHER, HELD_INVITATION, { ...MEMBER, licence_product: "streaming" }]) {
+    assert.ok(
+      !/App Store/.test(said(row, BOTH_SPARE)),
+      "the floor's description reached a row that holds a seat",
+    );
+  }
+  // AND NEVER ON AN AWAITING ROW, whose floor is lit for the ordinary reason -- nothing
+  // is held -- while the Organisation is actively trying to hold something. "Buy their
+  // own if they want one" would contradict the promise; awaitingSeatNote already
+  // reconciles the lit mark with it, in that row's own words.
+  const awaiting = said(AWAITING_SEAT_INVITATION, BOTH_SPARE);
+  assert.ok(!/App Store/.test(awaiting), "an awaiting row was told to go and buy one");
+  assert.match(awaiting, /No seat held is lit because none is held yet/);
 });
 
 test("the no-step-down sentence names the button the row actually has", () => {

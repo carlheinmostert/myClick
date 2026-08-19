@@ -504,18 +504,40 @@ export function irisGlyph(px, key) {
   );
 }
 
-// THE FLOOR'S MARK (A45), and the only one of the three that does not draw a
-// product -- because at this rung there is no product. The rung says the Organisation
-// funds nothing for this person and that they are here on their own, so the mark is
-// the person: a head and shoulders, alone in the frame.
+// THE FLOOR'S MARK (A45, redrawn in A46), and the only one of the three that does not
+// draw a product -- because at this rung there is no product. The other two rungs draw
+// what the Organisation is paying for; this one has to draw where the person gets it
+// instead, which is the App Store.
 //
-// APPLE'S LOGO IS RULED OUT AND THE WORDS CARRY THE APP STORE INSTEAD. The button is a
+// IT WAS A PERSON AND IT IS NOW A DOWNLOAD ARROW: a shaft, a chevron head, and a tray
+// under it. A45 drew the head and shoulders of somebody standing alone, reading the
+// rung as "they are here on their own". Founder rejection, 2026-08-19. A bust says
+// SOLITUDE, and solitude is not the fact -- the fact is that the licence comes from
+// somewhere else and they fetch it themselves. An arrow into a tray says what an App
+// STORE DOES rather than what it is called, which is the one drawing that survives
+// having no words next to it.
+//
+// APPLE'S OWN MARK WAS CONSIDERED AND IS RULED OUT ON THREE SEPARATE GROUNDS, written
+// down so this is not reopened:
+//
+//   1. IT IS A BADGE WITH TEXT, NOT AN ICON. Apple ships "Download on the App Store"
+//      as a lockup with a minimum size measured in tens of points wide. This control
+//      is a 34x30 button in a width-pinned column. The badge cannot be drawn here at
+//      any size that is still the badge.
+//   2. IT IS A COLOUR MARK IN A MONOCHROME CONSOLE. Every mark on this page is
+//      currentColor and inverts with its button. A brand mark recoloured to fit is no
+//      longer the brand mark, and one left in colour breaks the page.
+//   3. IT IS LICENSED FOR LINKING, NOT FOR MEANING. Apple's guidelines grant the badge
+//      to point at YOUR app on the store. This button points at nothing; it states
+//      what the Organisation is funding. Using the badge as a semantic icon is outside
+//      the grant, and this is the surface where borrowing somebody's artwork would be
+//      read as an endorsement of a school's billing.
+//
+// SO THE APP STORE IS IN THE WORDS AND THE MECHANISM IS IN THE MARK. The button is a
 // DECLARATION of what the Organisation is doing, never an INDICATOR that anybody has
 // bought anything -- this console cannot see a member's App Store account and must
-// never look as though it can. An Apple mark on a lit button would read as a receipt,
-// which is both a lie and a leak of somebody's private purchasing onto their
-// Organisation's screen. The mechanism is named in the title and the aria-label, in
-// words that cannot be mistaken for a verification.
+// never look as though it can. A downloaded-from-somewhere-else arrow claims no
+// purchase; a receipt-shaped mark would.
 //
 // SAME FRAME AND SAME INK AS THE OTHER TWO. `px` is the HEIGHT and the width follows
 // the canonical 22:38 frame, exactly as streamGlyph and irisGlyph do, so all three
@@ -523,30 +545,42 @@ export function irisGlyph(px, key) {
 // others. Everything is `currentColor` at full strength, so the mark inverts with the
 // button when `aria-pressed="true"` fills it and sets `color: var(--bg)`.
 //
-// NO DEFS AND NO ids, WHICH IS THE POINT RATHER THAN AN OMISSION. irisGlyph has to
-// mint a per-instance id because its blade is drawn once and `<use>`d seven times, and
-// a `<use>` resolves against the WHOLE DOCUMENT -- forty rows sharing one name would
-// have thirty-nine of them referencing the first row's path. This mark is two closed
-// paths and references nothing, so it carries no document-wide name to collide on and
-// needs no key.
+// STROKED RATHER THAN FILLED, and the attributes sit on a `<g>` exactly as strokeIcon
+// does it -- one wrapper the three paths inherit from, rather than the same five
+// attributes written out three times. currentColor is on the stroke now instead of the
+// fill, so the inversion above still holds.
 //
-// TWO PATHS, AND THE HEAD IS DELIBERATELY NOT A `<circle>`. The rain owns every
-// `<circle>` in this cell, which is what makes "36 dots and nothing else" a statement
-// worth asserting; a head drawn as a circle element would quietly cost the suite that
-// invariant for no gain in the drawing.
+// BOTH STRUCTURAL PROPERTIES OF THE OLD MARK SURVIVE, AND THEY ARE THE REASON THE
+// REDRAW IS THREE LINES RATHER THAN A DISCUSSION:
 //
-// IT IS BUILT TO BE SWAPPED. The geometry is two named constants and the drawing is
-// four lines -- if a later eye reads something else more clearly at 34x30, this is the
-// whole of what changes.
-const SOLO_HEAD = "M4.8 11.5a6.2 6.2 0 1 0 12.4 0a6.2 6.2 0 1 0-12.4 0Z";
-const SOLO_SHOULDERS = "M1.6 35.5C1.6 26.9 5.8 20.9 11 20.9C16.2 20.9 20.4 26.9 20.4 35.5Z";
+//   NO DEFS AND NO PER-INSTANCE id. irisGlyph has to mint one because its blade is
+//   drawn once and `<use>`d seven times, and a `<use>` resolves against the WHOLE
+//   DOCUMENT -- forty rows sharing one name would have thirty-nine of them referencing
+//   the first row's path. This mark is three open paths and references nothing, so it
+//   carries no document-wide name to collide on and needs no key. An arrow satisfies
+//   that by being an arrow; it was not arranged.
+//
+//   NO `<circle>`, STILL DELIBERATELY. The rain owns every `<circle>` in this cell,
+//   which is what makes "36 dots and nothing else" a testable invariant. The bust had
+//   to draw its head as a path to avoid costing the suite that; a shaft, a chevron and
+//   a tray have no round part to be tempted by.
+//
+// IT IS STILL BUILT TO BE SWAPPED. The geometry is three named constants and the
+// drawing is five lines -- if a later eye reads something else more clearly at 34x30,
+// this is the whole of what changes.
+const DOWNLOAD_SHAFT = "M11 7 V23";
+const DOWNLOAD_HEAD = "M5 17 L11 23 L17 17";
+const DOWNLOAD_TRAY = "M4 27 V32 H18 V27";
 
-export function soloGlyph(px) {
+export function downloadGlyph(px) {
   const w = px * (22 / 38);
   return (
-    `<svg class="glyph" data-solo width="${w.toFixed(1)}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
-    `<path d="${SOLO_HEAD}" fill="currentColor"/>` +
-    `<path d="${SOLO_SHOULDERS}" fill="currentColor"/>` +
+    `<svg class="glyph" data-download width="${w.toFixed(1)}" height="${px}" viewBox="0 0 22 38" aria-hidden="true">` +
+    `<g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="${DOWNLOAD_SHAFT}"/>` +
+    `<path d="${DOWNLOAD_HEAD}"/>` +
+    `<path d="${DOWNLOAD_TRAY}"/>` +
+    `</g>` +
     `</svg>`
   );
 }
@@ -1042,34 +1076,74 @@ export function licenceFloorApplies(row) {
 // "the Organisation funds nothing for them" as the whole name would contradict itself
 // the moment the button was dark.
 //
-// AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK. "Whatever they use" is
-// careful: this console has not checked and cannot check whether they have bought
-// anything, so the sentence names where they would pay for it and claims no purchase.
+// AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK, WHICH A46 MADE PLAIN.
 //
-// A46 -- TWO SENTENCES FOR ONE STATE, BECAUSE ONE OF THEM WOULD BE A GUESS ON THE OTHER
-// ROW. The rung is the same on both kinds and the honest sentence is not.
+// It used to read "whatever they use, they pay for themselves through the App Store" --
+// careful about claiming no purchase, and vague about the one thing an administrator
+// has to understand before pressing this. Founder instruction, 2026-08-19: the hint
+// must say that they will have to BUY THEIR OWN LICENCE FROM THE APP STORE. So it says
+// exactly that, in those words.
 //
-// A MEMBER is told they fund themselves through the App Store. They are here, so that
-// is a fact about somebody the table can see.
+// SAYING "buy" HERE IS NOT THE THING THE CONSOLE'S OWN GUARD FORBIDS, and the two are
+// worth telling apart because they look identical from a distance.
+// views.test.mjs bans buy / purchase / checkout from this file, because the
+// Organisation is INVOICED and never charged: seats go live, an invoice follows on
+// thirty-day terms, and a word implying a card at a till would send an administrator
+// looking for a payment field this console does not have. That rule is about what the
+// ORGANISATION does HERE. This sentence is about what a MEMBER does SOMEWHERE ELSE --
+// on the App Store, with their own Apple account, on Apple's terms, in a transaction
+// this console has no part in and cannot see. The guard is narrowed to exactly this
+// sentence rather than dropped, so a "buy seats" anywhere in the console still fails
+// it.
 //
-// AN INVITATION is told only what the ORGANISATION is doing: nothing is held for them.
-// It says nothing about the invitee's Apple account, their device, or whether they will
-// ever arrive -- none of which this console knows, and A45 was right that claiming any
-// of it would be a guess. What it does add is the consequence, because an administrator
-// reading a dark mark has to know what the press before it cost: they arrive with no
-// seat. "Whatever they use after that they pay for themselves" is the App Store, said
-// without naming a purchase nobody has made yet.
+// AND IT STILL CLAIMS NO PURCHASE. "They buy their own licence" is what they must do,
+// not something the table is reporting they have done -- which is why the member
+// sentence ends by saying outright that this console cannot see whether they have. A
+// lit mark is a DECLARATION of what the Organisation is funding, never a receipt.
+//
+// TWO SENTENCES FOR ONE STATE, BECAUSE ONE OF THEM WOULD BE A GUESS ON THE OTHER ROW.
+// The rung is the same on both kinds and the honest sentence is not.
+//
+// A MEMBER is told the Organisation funds nothing for them and that they buy their own
+// licence. They are here, so "they fund themselves" is a fact about somebody the table
+// can see.
+//
+// AN INVITATION is told first what the ORGANISATION is doing: nothing is held for them.
+// That is the part A45 was right about -- it says nothing about the invitee's Apple
+// account, their device, or whether they will ever arrive, none of which this console
+// knows. The App Store follows in the FUTURE tense: they arrive with no seat, and buy
+// their own licence if they want one. A thing they would have to do is knowable; a
+// thing they have done is not, and the sentence never says the second.
 export function licenceFloorWords(row, who) {
+  return `${licenceFloorLabel(row)}, for ${who} - ${licenceFloorReason(row)}`;
+}
+
+// THE SAME SENTENCE WITHOUT THE ADDRESS, BECAUSE IT IS SAID IN TWO PLACES AND ONLY ONE
+// OF THEM NEEDS TO NAME WHO (A46).
+//
+// The button's title and aria-label name the person, because a screen reader arriving
+// at a bare button has no row around it. The CELL'S HINT is already on the row, beside
+// that person's address, so repeating it there would be the only line in the tip that
+// does -- heldSeatNote says "No seat held for them yet", not "for alice@...". Splitting
+// the sentence is what keeps the two from drifting into two slightly different claims
+// about the App Store, which is the failure worth engineering against here.
+export function licenceFloorReason(row) {
   if (row.row_kind === "invitation") {
     return (
-      `${LICENCE_FLOOR_LABEL_INVITATION}, for ${who} - this Organisation is holding ` +
-      "nothing for them. The invitation still stands; they simply arrive with no seat, " +
-      "and whatever they use after that they pay for themselves."
+      "this Organisation is holding nothing for them. The invitation still stands; " +
+      "they simply arrive with no seat, and buy their own licence from the App Store " +
+      "if they want one."
     );
   }
+  // THE CLAUSE IS KEPT WHOLE INSIDE ONE STRING LITERAL, on both arms, and that is a
+  // requirement rather than a formatting preference. views.test.mjs bans "buy" from
+  // this file and exempts exactly this clause by removing it from the SOURCE before the
+  // ban runs -- so a line break through the middle of it leaves a bare "buy" behind and
+  // fails the guard. Reflow the sentence around it, never through it.
   return (
-    `${LICENCE_FLOOR_LABEL}, for ${who} - this Organisation funds nothing for them. ` +
-    "Whatever they use, they pay for themselves through the App Store."
+    "this Organisation funds nothing for them. They " +
+    "buy their own licence from the App Store, and this console cannot see whether " +
+    "they have."
   );
 }
 
@@ -1346,7 +1420,7 @@ export function licenceControl(row, dash) {
       lit ? "" : wiring
     } aria-pressed="${lit}" title="${escapeHtml(words)}" aria-label="${escapeHtml(
       words,
-    )}">${soloGlyph(22)}</button>`;
+    )}">${downloadGlyph(22)}</button>`;
   };
 
   // The iris is keyed on the row, because its blades reference a def by id and forty
@@ -1402,6 +1476,51 @@ export function licenceWords(row, dash) {
         : heldSeatNote(row.licence_product ?? null),
     );
   }
+
+  // A46 -- THE FLOOR'S SENTENCE IN THE CELL'S OWN HINT, WHICH IS WHERE THE FOUNDER'S
+  // "clear pop-up hint" ALREADY LIVES ON THIS CELL.
+  //
+  // THE CONSOLE HAS TWO HINT MECHANISMS AND THIS CELL ALREADY MOUNTS THE BETTER ONE.
+  // The floor button carries a native `title`, which the browser reveals after about a
+  // second, in the OS's own box, unstyleable, and never on a phone at all. Beside the
+  // control sits tip(licenceWords(...)) -- the house `.tip` popover: styled, instant on
+  // hover, opened by main.js on TAP through aria-expanded, and out of the layout when
+  // shut because .tip-body is display:none. The App Store sentence goes in THERE.
+  //
+  // A SECOND POPOVER ON THE BUTTON ITSELF WAS THE OTHER OPTION AND IS WRONG TWICE. The
+  // pattern for it exists -- .tip-act, which iconButton uses in the Change column --
+  // but (1) it wraps its button in a `<span class="tip">`, an inline-block inside this
+  // group's inline-flex, and this group is pinned at 110px across three 34px buttons
+  // and two 4px gaps with member-row-density asserting it; and (2) .tip-act
+  // deliberately does NOT open on tap, because a tap on a glyph button PERFORMS the
+  // act -- so on a phone the App Store sentence would be unreachable in the one place
+  // it was put. The cell's hint has neither problem, and one cell with two competing
+  // hints would be worse than either.
+  //
+  // THE title AND aria-label STAY ON THE BUTTON REGARDLESS. A screen reader landing on
+  // the control needs the whole sentence from the control, not from a sibling popover
+  // it may never reach.
+  //
+  // ONLY WHEN THE FLOOR IS LIT, because that is when the cell otherwise says nothing
+  // about who is paying. With a seat held, the lit marks and heldSeatNote already say
+  // what the Organisation is funding, and the floor is then an OFFER rather than a
+  // description -- the button's own title is the right place for an offer.
+  //
+  // AND NEVER ON AN AWAITING ROW. Its floor is lit for the ordinary reason (nothing is
+  // held) but the Organisation is actively trying to hold something, so "they buy their
+  // own if they want one" would contradict the row. awaitingSeatNote above already
+  // reconciles the lit mark with the promise, in that row's own words.
+  //
+  // BEFORE THE SEAT-TOTALS BAIL-OUT, deliberately: whether we could read the seat
+  // totals has nothing to do with who pays for a licence we are not buying.
+  if (
+    licenceFloorApplies(row) &&
+    (row.licence_product ?? null) === null &&
+    !isAwaitingSeatStatus(row.member_status)
+  ) {
+    words.push(`${licenceFloorLabel(row)} - ${licenceFloorReason(row)}`);
+  }
+
   if (!spare) {
     words.push(SEAT_TOTALS_UNREAD);
     return words;

@@ -21,6 +21,7 @@ import {
   productLabel,
   roleLabel,
   auditActionLabel,
+  licenceControl,
 } from "../../web/console/views.js";
 import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
@@ -916,6 +917,15 @@ test("the comment stripper actually strips, so these guards are measuring the pa
   assert.ok(views.includes("Update licences"), "the stripper ate the code as well");
 });
 
+// THE ONE SENTENCE ALLOWED TO SAY "buy", AND IT IS EXACT RATHER THAN A PATTERN.
+//
+// It is the licence floor's hint, in both its member and its invitation wording -- the
+// two are written to share this clause verbatim precisely so the exemption can be one
+// string instead of a family of them. licenceFloorReason in views.js is the only place
+// it is written; the member hint continues "and this console cannot see whether they
+// have", the invitation hint "if they want one".
+const LICENCE_FLOOR_BUY = "buy their own licence from the App Store";
+
 test("nothing on this console reads as a card checkout, because it is not one", () => {
   // THIS GUARD USED TO SAY SOMETHING ELSE, and the change is the change. It read
   // "nothing offers to buy, pay for or purchase anything", because the commit control
@@ -930,10 +940,53 @@ test("nothing on this console reads as a card checkout, because it is not one", 
   // in thirty days through a finance office. A button reading Checkout would send an
   // administrator looking for a card field that does not exist, and would misdescribe
   // the one thing about this page that is commercially unusual.
-  for (const [name, source] of [["index.html", html], ["views.js", views]]) {
+  //
+  // A46 -- ONE EXEMPTION, AND IT IS A DIFFERENT TRANSACTION RATHER THAN A SOFTENING OF
+  // THIS RULE. Everything above is about what the ORGANISATION does HERE: this console
+  // never charges a school, and the ban on till words is how that stays true. The
+  // licence floor's hint describes what a MEMBER does SOMEWHERE ELSE -- on the App
+  // Store, with their own Apple account, on Apple's terms, in a transaction this
+  // console has no part in, cannot see, and never touches. That case is not the one the
+  // rule was written for, and the founder's instruction was that the hint say plainly
+  // that they will have to buy their own licence from the App Store.
+  //
+  // SO THE WORD IS NARROWED TO THAT SENTENCE, NOT ALLOWED GENERALLY. The sanctioned
+  // clause is removed and then the ORIGINAL ban runs over everything left, unchanged
+  // and unweakened -- a "Buy seats" button, a "buy more storage" link, a checkout of
+  // any kind still fails exactly as before. Only the exact clause below is invisible to
+  // it, and the count is pinned so a second copy cannot be smuggled in under it.
+  //
+  // purchase / checkout / pay now ARE NOT NARROWED AT ALL. They describe a till, and
+  // nothing on this console -- including the App Store sentence -- is a till.
+  assert.equal(
+    (views.match(new RegExp(LICENCE_FLOOR_BUY, "g")) ?? []).length,
+    2,
+    "the sanctioned App Store clause is not the two licence-floor hints it is meant to be",
+  );
+  assert.ok(!html.includes(LICENCE_FLOOR_BUY), "the exemption leaked out of views.js into the page");
+
+  for (const [name, source] of [
+    ["index.html", html],
+    ["views.js", views.split(LICENCE_FLOOR_BUY).join("")],
+  ]) {
     for (const word of [/\bbuy\b/i, /\bpurchase/i, /\bcheckout\b/i, /\bpay now\b/i]) {
       assert.ok(!word.test(source), `${name} uses ${word} on a surface that is invoiced, not charged`);
     }
+  }
+});
+
+test("and the sanctioned clause is the licence floor's, not a string parked in the file", () => {
+  // The guard above exempts a literal, so the literal has to be provably the thing it
+  // was exempted FOR. Both floors are rendered and the clause is read off the control
+  // itself -- if somebody moved it into an unrelated sentence, or a "Buy seats" button
+  // borrowed the wording to get past the ban, this fails while the ban stays green.
+  for (const row of [MEMBER, INVITATION]) {
+    const floor = licenceControl(row, DASH);
+    const own = floor.slice(floor.indexOf('data-product="own"'));
+    assert.ok(
+      own.slice(0, own.indexOf("</button>")).includes(LICENCE_FLOOR_BUY),
+      "the App Store clause is not on the licence floor it was exempted for",
+    );
   }
 });
 
