@@ -3652,6 +3652,22 @@ export const AUDIT_ACTION_LABELS = {
   // same product. It runs once per database and can never run again, and its row is on this
   // surface for good.
   "organisation.seat_released_duplicate": "Released a duplicate seat",
+
+  // THE POC DEADLINE (0137). _sweep_organisation_billing_deadlines writes this one with an
+  // explicit p_audience => 'organisation' -- the school's own free period ending is, as the
+  // seam's comment puts it, the largest commercial event that has ever happened to its
+  // Organisation, so it is deliberately a row the school can read.
+  //
+  // It arrived unlabelled because the writer and the labeller were built on sibling
+  // branches off the same baseline: the sweep landed on one, this map and the test that
+  // enumerates it landed on the other, and neither branch was red on its own. The
+  // enumeration test caught it on the first run where both were present, which is the
+  // whole reason that test derives its set from the SQL rather than from a hand-kept list.
+  //
+  // Its companion code, organisation.billing_start_held, is deliberately absent: that call
+  // names p_audience => 'operator', because a Seat-Admin cannot fix a bounced billing
+  // address from the console. It is the operator's queue, not the school's news.
+  "organisation.billing_started": "Free period ended, billing started",
 };
 
 export function auditActionLabel(action) {
