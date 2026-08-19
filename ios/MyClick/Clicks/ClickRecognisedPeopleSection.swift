@@ -22,9 +22,10 @@ import RecognitionKit
 ///     list, every name shown. An admin's rows drill into the read-only sub-page (which carries the
 ///     "Remove from [Click]" lever); a non-admin's rows are inert.
 ///   * `ClickDependentDetailView` — the per-dependent sub-page both lists push: the two switches (`faceid`
-///     Recognise + `eye` Streamed) with the full category-aware guidance copy. YOUR OWN dependent is
-///     editable; an ADMIN viewing ANOTHER guardian's dependent sees the switches READ-ONLY plus a "Remove
-///     from [Click]" destructive action.
+///     Recognise + `eye` Streamed) with the full category-aware guidance copy, and — for your own dependent
+///     — the STOP beneath them ("Photos already streamed"). YOUR OWN dependent is editable; an ADMIN viewing
+///     ANOTHER guardian's dependent sees the switches READ-ONLY plus a "Remove from [Click]" destructive
+///     action, and no stop (it is not their consent to withdraw).
 ///
 /// THE TWO SWITCHES per dependent (NO pending state anywhere; switch 1 is instant):
 ///   * SWITCH 1 — "Recognise [dependent] in/at [Click]" = the opt-in association. ITEM 3 — ON (from off)
@@ -35,6 +36,15 @@ import RecognitionKit
 ///     APPROVED immediately. OFF (from on) is the guardian-gated `opt_out_person` revoke, behind a confirmation.
 ///   * SWITCH 2 — "Appear in the streamed photos" = `set_distribution`. LIGHTER (no checklist gate):
 ///     enabled only when switch 1 is ON; defaults OFF when newly recognised (fail-closed); disabled when off.
+///
+/// AND, BENEATH THEM, THE STOP (own dependent only) — "Stop sending out photos of [dependent]" =
+/// `withdraw_distribution`. Both switches govern the NEXT photo; this is the only control that reaches the
+/// copies this Click has ALREADY streamed. It is a separate act on purpose and must stay one: switch 2 is
+/// forward-only by explicit design (`set_distribution` never touches the revoked marker), so it cannot be
+/// quietly repurposed to do this job without breaking one promise or the other. Immediate, waits on nobody,
+/// and DENIES the photos rather than destroying them — they keep their bytes and expire on their own clock.
+/// The photographer correction loop (a pending state, a notification, re-blur, republish) is deliberately
+/// NOT here.
 ///
 /// Names are E2EE at rest (migration 0020/0028); the model decrypts on-device and fails closed to a
 /// neutral placeholder (never a leaked or wrong name). The guardian's own-dependent names read from the
@@ -257,6 +267,15 @@ private struct RecognisedPeopleFailureAlerts: ViewModifier {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(model.removeFailure ?? "")
+            }
+            // A failed WITHDRAWAL fails loud, and louder than the others in what it says: the guardian
+            // asked us to stop handing photos out and we did not. Nothing local moved, so a retry is clean.
+            .alert("Couldn't stop those photos",
+                   isPresented: Binding(get: { model.withdrawFailure != nil },
+                                        set: { if !$0 { model.withdrawFailure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(model.withdrawFailure ?? "")
             }
     }
 }
@@ -689,7 +708,14 @@ struct ClickDependentDetailView: View {
     private var isSchool: Bool { category == .school }
     private var recognised: Bool { model.isRecognisedHere(personID) }
     private var distributes: Bool { model.distributes(personID) }
-    private var working: Bool { model.removing == personID || optIn.isWorking }
+    /// Any write for THIS dependent is in flight — a remove, an inline opt-in, or the streaming withdrawal.
+    /// Everything editable on the page goes quiet while one runs.
+    private var working: Bool { model.removing == personID || model.withdrawing == personID || optIn.isWorking }
+    /// This session has already stopped the already-streamed photos for this dependent. SESSION state only —
+    /// see `ClickRecognisedPeopleModel.withdrawn`. False means "we have no note of it", never "photos are
+    /// definitely still going out", which is why its false branch offers the control rather than asserting
+    /// anything; re-running the stop is harmless.
+    private var withdrawnThisSession: Bool { model.withdrawn.contains(personID) }
 
     /// ITEM 3: all RECOGNISE consent statements checked — the recognise toggle ARMS.
     private var allRecogniseConsented: Bool { recogniseConsent.allSatisfy { $0 } }
@@ -774,11 +800,56 @@ struct ClickDependentDetailView: View {
                     armedHint: "flip the switch below to put \(name) in the streamed photos.")
             } footer: {
                 if isOwn {
-                    Text("Sharing (streaming) only affects new streamed photos — it can't reach copies already streamed out. Neither switch ever changes your own saved photos.")
+                    Text("Sharing (streaming) only affects new streamed photos — it can't reach copies already streamed out. Neither switch ever changes your own saved photos. To stop the ones already streamed, use the control below.")
                         .onFrostedBackdrop()
                 }
             }
             .cardSurface()
+
+            // THE STOP — `withdraw_distribution`. The one control on this page that reaches BACKWARD, to the
+            // copies this Click has already streamed. It is deliberately NOT switch 2 with a different label:
+            // switch 2 is forward-only by design and stays that way, and folding the two together would
+            // either quietly break that promise or quietly fail to keep this one. Own dependent only (the
+            // server re-checks `is_guardian` regardless); not gated on membership or on recognition, because
+            // a guardian who has already pulled their dependent out of the Click is exactly the person most
+            // likely to want this, and the RPC works for them.
+            if isOwn {
+                Section {
+                    if withdrawnThisSession {
+                        Label(withdrawnConfirmation, systemImage: "checkmark.circle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("withdraw-distribution-done")
+                    } else {
+                        Text(withdrawExplainer)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        // Two-tap arm-then-confirm, like every other consequential row (X45) — but NOT in
+                        // the destructive red. Red is the app's functional signal for "this destroys
+                        // something", and this destroys nothing: the photos stay where they are and expire
+                        // on their own. Painting it red would tell a parent we deleted their dependent's
+                        // photos, which is the one thing this control must never be mistaken for.
+                        InlineConfirmButton(
+                            title: "Stop sending out photos of \(name)",
+                            systemImage: "hand.raised",
+                            confirmVerb: "stop sending them out",
+                            message: withdrawArmedConsequence,
+                            isDestructive: false,
+                            accessibilityID: "withdraw-distribution",
+                            action: {
+                                Task { await model.withdrawDistribution(personID); onChanged() }
+                            })
+                        .disabled(working)
+                    }
+                } header: {
+                    Text("Photos already streamed")
+                        .onFrostedBackdrop(.header)
+                } footer: {
+                    Text(withdrawLimit)
+                        .onFrostedBackdrop()
+                }
+                .cardSurface()
+            }
 
             if working {
                 Section {
@@ -1004,6 +1075,42 @@ struct ClickDependentDetailView: View {
     /// Switch-2 hint when it's DISABLED (switch 1 off): point at switch 1 first.
     private var switch2DisabledHint: String {
         "Turn on 'Recognise \(name)' first."
+    }
+
+    // MARK: - The stop — copy for `withdraw_distribution`
+
+    // EVERY LINE BELOW IS LOAD-BEARING. The act is "stop handing out further copies of something we still
+    // hold"; the misreading to avoid at all costs is "we deleted your dependent's photos". So the copy says
+    // what stops, says plainly that nothing is deleted, and states the limit we have always stated — a copy
+    // already in another family's library is beyond our reach. Do not shorten these into a promise the
+    // product cannot keep.
+
+    /// The standing line ABOVE the control — what makes this different from switch 2, in one breath. Switch
+    /// 2 governs the next photo; this governs the ones already out on the relay.
+    private var withdrawExplainer: String {
+        "The switch above only changes new photos. This one reaches back: it stops us handing out any more copies of the photos of \(name) already streamed to \(clickName), and turns streaming off so nothing new goes out either."
+    }
+
+    /// Shown WHILE ARMED — the consequence, once, plainly. Honest that the stop is permanent for those
+    /// copies (turning streaming back on is forward-only and never lifts it) and, in the same breath, that
+    /// nothing is destroyed.
+    private var withdrawArmedConsequence: String {
+        "No one in \(clickName) will be able to open those photos again, and that part can't be undone. We don't delete them — they stay where they are and expire on their own."
+    }
+
+    /// The standing footer — the limit. A copy someone already opened or saved is on their phone, outside
+    /// anything we control, and saying so here is the whole point.
+    private var withdrawLimit: String {
+        let recognitionNote = recognised
+            ? "\(name) stays recognised either way, so the photographer still sees them clearly in their own photos, and your own photos don't change."
+            : "This doesn't change recognition, and your own photos don't change."
+        return "What we can't do is reach a copy someone has already opened or saved — that one lives on their phone now, and we've never pretended otherwise. \(recognitionNote) If nothing of \(name)'s has been streamed here, this simply has nothing to stop."
+    }
+
+    /// Shown in place of the control once this session's stop has landed. Says what happened, and repeats
+    /// the limit rather than letting the moment of relief imply more than we did.
+    private var withdrawnConfirmation: String {
+        "Stopped. We're not handing out any more copies of the photos of \(name) already streamed to \(clickName), and streaming is off. Anyone who already had a copy still has it."
     }
 }
 

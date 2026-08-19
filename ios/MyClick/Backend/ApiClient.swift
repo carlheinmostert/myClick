@@ -865,10 +865,39 @@ final class ApiClient {
     /// `is_guardian`-gated server-side: a non-guardian's call fails loud (the model reverts the optimistic
     /// row). Distribution-OFF makes the child blurred in every published copy while staying recognised /
     /// clear in the photographer's own My Photos copy; the seal path enforces it fail-closed.
+    ///
+    /// FORWARD-ONLY BY DESIGN — the RPC deliberately never touches the distribution-revoked marker, so
+    /// turning this off leaves already-published copies flowing. Stopping those is `withdrawDistribution`,
+    /// a different act; do not reach for this one to do that job.
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {
         try await callVoid(
             "set_distribution",
             params: SetDistributionParams(personID: personID, clickID: clickID, distribute: distribute)
+        )
+    }
+
+    /// A guardian STOPS ONWARD DELIVERY of the photos of one dependent this Click has already published
+    /// (`withdraw_distribution`, migration 0045). `is_guardian`-gated server-side: a non-guardian's call
+    /// fails loud. Immediate and unconditional — it waits on no admin and no photographer.
+    ///
+    /// The RPC advances the Click's distribution epoch and stamps the per-(person, Click) revoked marker at
+    /// the new value, which is what delivery-gate clause 5 compares each blob's `consent_epoch` against:
+    /// every blob published before this moment that has the dependent as a subject stops being handed out,
+    /// and `fetch_stream_blob_ciphertext` refuses it. In the same transaction it writes `distribute=false`,
+    /// so nothing new goes out either.
+    ///
+    /// NOTHING IS DESTROYED. The blobs stay `live` with their storage objects and expire on their own
+    /// retention clock — denial, not a shred. A shred could not be undone, would foreclose the photographer
+    /// correction loop, and would destroy a photo other families' children are in on one parent's action.
+    ///
+    /// Called through `callVoid`, which does NOT auto-retry: a mutation whose POST may already have
+    /// committed is the caller's to re-issue (#451). Re-issuing IS safe here — the marker is `greatest(old,
+    /// new)`, so a repeat can only ever deny more, never less — but the retry stays an explicit act.
+    /// The RPC's return (the new epoch) is discarded: nothing on the client is keyed by it.
+    func withdrawDistribution(clickID: UUID, personID: UUID) async throws {
+        try await callVoid(
+            "withdraw_distribution",
+            params: WithdrawDistributionParams(personID: personID, clickID: clickID)
         )
     }
 

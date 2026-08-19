@@ -4,10 +4,11 @@ import RecognitionKit
 /// The narrow surface the recognised-people model depends on — the RPC to list a Click's recognised
 /// (opted-in, state='approved') persons (migration 0028), the guardian-gated `opt_out_person` revoke
 /// (switch-1 OFF: a guardian removes their OWN child), the guardian-gated `set_distribution` share
-/// toggle (switch 2, migration 0052), and the admin-gated `admin_remove_person` (migration
-/// 0053 — the admin removes ANOTHER guardian's recognised child from the roster). So
+/// toggle (switch 2, migration 0052), the guardian-gated `withdraw_distribution` STOP (migration 0045 —
+/// onward delivery of what this Click already published), and the admin-gated `admin_remove_person`
+/// (migration 0053 — the admin removes ANOTHER guardian's recognised child from the roster). So
 /// `ClickRecognisedPeopleModel` is unit-testable with a fake instead of a live `SupabaseClient`.
-/// `ApiClient` already implements all four, so the conformance adds nothing to their behaviour.
+/// `ApiClient` already implements all five, so the conformance adds nothing to their behaviour.
 protocol RecognisedPeopleApi: Sendable {
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow]
     /// A guardian opts a person back out of THIS Click (revokes recognition consent) — switch-1 OFF for
@@ -17,7 +18,16 @@ protocol RecognisedPeopleApi: Sendable {
     /// A guardian sets whether one recognised child appears in shared (published) copies for THIS Click
     /// (`set_distribution`, migration 0052) — switch 2. Guardian-gated server-side; a non-guardian's call
     /// fails, which the model surfaces fail-loud and reverts the optimistic row.
+    ///
+    /// FORWARD-ONLY by explicit design: it never touches the distribution-revoked marker, so it cannot
+    /// stop a copy this Click has already published. That job is `withdrawDistribution`.
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws
+    /// A guardian STOPS ONWARD DELIVERY of the photos of one dependent this Click has ALREADY published
+    /// (`withdraw_distribution`, migration 0045). Guardian-gated server-side; a non-guardian's call fails,
+    /// which the model surfaces fail-loud (nothing changed). A DIFFERENT act from `setDistribution` — it
+    /// reaches backward, it is immediate and pending on nobody, and it denies the blobs rather than
+    /// destroying them (they expire on their own clock).
+    func withdrawDistribution(clickID: UUID, personID: UUID) async throws
     /// An ADMIN removes a recognised person from THIS Click's roster (`admin_remove_person`, migration
     /// 0053) — the admin's curation lever over OTHER guardians' children. Admin-gated server-side; a
     /// non-admin's call fails, which the model surfaces fail-loud (the person stays).
@@ -80,6 +90,22 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// A non-guardian's call is rejected server-side and lands here; the optimistic row is reverted so the
     /// shown state never diverges from the server (an over-claimed "shared" must be impossible).
     @Published var distributeFailure: String?
+    /// The person whose already-published photos are being stopped (`withdraw_distribution` in flight), or
+    /// `nil` when none is. One at a time, like the removes.
+    @Published private(set) var withdrawing: UUID?
+    /// A failed withdrawal fails loud here — surfaced as an alert by the view, cleared on dismiss. There is
+    /// NOTHING optimistic about this one: the local row is only touched once the server has committed, so a
+    /// failure means the photos really are still being handed out and the message has to say so.
+    @Published var withdrawFailure: String?
+    /// The people this SESSION has successfully withdrawn — purely so the view can confirm what just
+    /// happened and stop offering a control with nothing left to do.
+    ///
+    /// **This is session state, not server truth, and must never be read as "has never been withdrawn".**
+    /// No RPC exposes `distribution_revocation`, so a fresh `load()` legitimately comes back empty even for
+    /// a dependent withdrawn yesterday. The view treats an absent id as "we don't know" and simply offers
+    /// the control — re-running it is harmless, the marker being `greatest(old, new)` — never as a claim
+    /// that photos are still going out.
+    @Published private(set) var withdrawn: Set<UUID> = []
     /// The person ids the CURRENT account guards (`fetch_my_persons`, guardianship-gated server-side),
     /// loaded alongside the roster. This is the SERVER-truth signal — it SURVIVES A REINSTALL, unlike the
     /// local roster — used to scope which people are the guardian's own (their two-toggle cards) vs the
@@ -241,6 +267,10 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// over-claim "shared" beyond what the server actually holds. Distribution-OFF takes effect on the next
     /// published copy (the seal path reads it fresh + fail-closed); it does not reach photos already shared
     /// (revocation is forward-only), and never touches the child's recognition or My Photos clarity.
+    ///
+    /// Stopping the copies this Click has ALREADY published is `withdrawDistribution`, deliberately not
+    /// this. A successful turn-ON clears the session `withdrawn` note, because from that moment new photos
+    /// can flow again and there is something for the withdrawal control to stop once more.
     func setDistribution(_ personID: UUID, to distribute: Bool) async {
         guard case .loaded(var rows) = state,
               let index = rows.firstIndex(where: { $0.personID == personID }) else { return }
@@ -251,6 +281,7 @@ final class ClickRecognisedPeopleModel: ObservableObject {
         state = .loaded(rows)
         do {
             try await api.setDistribution(clickID: clickID, personID: personID, distribute: distribute)
+            if distribute { withdrawn.remove(personID) }
             Haptics.tap()
         } catch {
             // Revert the optimistic flip to the prior value — the server rejected it (e.g. a non-guardian),
@@ -263,6 +294,47 @@ final class ClickRecognisedPeopleModel: ObservableObject {
             distributeFailure = distribute
                 ? "Couldn't turn sharing (streaming) on for this dependent right now. Their setting is unchanged — try again in a moment."
                 : "Couldn't turn sharing (streaming) off for this dependent right now. Their setting is unchanged — try again in a moment."
+        }
+    }
+
+    // MARK: - Withdrawal — stop handing out what this Click already published
+
+    /// Stop onward delivery of the photos of one dependent this Click has ALREADY published
+    /// (`withdraw_distribution`). Guardian-gated server-side; one at a time.
+    ///
+    /// **This is a different act from switch 2 and the UI has to keep it that way.** Switch 2
+    /// (`setDistribution`) is forward-only by explicit design — it governs the NEXT published copy and
+    /// deliberately leaves the revoked marker alone. This reaches BACKWARD: the RPC advances the Click's
+    /// distribution epoch and stamps the marker at the new value, so delivery-gate clause 5 refuses every
+    /// blob published before this moment that has the dependent as a subject. It is immediate and waits on
+    /// nobody — no admin approval, no photographer action, no pending state.
+    ///
+    /// **The photos are denied, not destroyed.** Each blob keeps its `live` row and its stored bytes and
+    /// ages out on its own retention clock. That is deliberate: shredding could not be undone, would
+    /// foreclose any later correction, and would destroy a photo other families' children are also in on
+    /// one parent's tap.
+    ///
+    /// NOT optimistic, unlike `setDistribution`: nothing local moves until the server has committed. On
+    /// success we mirror the `distribute=false` the RPC wrote in the SAME transaction — a committed fact,
+    /// not a guess — so switch 2 cannot sit there still reading ON and over-claim that streaming is live.
+    /// On failure the message says plainly that nothing changed, because a parent who believes a stop
+    /// landed when it did not is the worst outcome this screen can produce.
+    func withdrawDistribution(_ personID: UUID) async {
+        guard withdrawing == nil else { return }   // one at a time
+        withdrawing = personID
+        defer { withdrawing = nil }
+        do {
+            try await api.withdrawDistribution(clickID: clickID, personID: personID)
+            // Mirror the server's own paired write (withdraw_distribution sets optin.distribute = false).
+            if case .loaded(var rows) = state,
+               let index = rows.firstIndex(where: { $0.personID == personID }) {
+                rows[index].distribute = false
+                state = .loaded(rows)
+            }
+            withdrawn.insert(personID)
+            Haptics.tap()
+        } catch {
+            withdrawFailure = "Couldn't stop those photos right now. Nothing has changed — the copies already streamed are still being handed out. Try again in a moment."
         }
     }
 }
