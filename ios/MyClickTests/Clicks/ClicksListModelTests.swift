@@ -109,6 +109,69 @@ final class ClicksListModelTests: XCTestCase {
                        "the member backfill seam ran for exactly the legacy row")
     }
 
+    // MARK: - Migration 0134 — the server-visible name takes precedence (ADR-0063 §3.6)
+
+    /// A Click that carries a SERVER-VISIBLE name shows THAT name, without decrypting anything. This
+    /// is the precedence rule the whole two-names design rests on: where a readable name exists, it IS
+    /// the Click's name, on every surface. ADR-0063 §3.6 requires this to land WITH the migration —
+    /// until it does, a Click renamed from a console goes on showing its old sealed name on a phone,
+    /// which is the exact drift precedence exists to prevent.
+    func test_serverVisibleName_winsOverTheSealedName_andSkipsDecrypt() async {
+        var published = row("Sealed Old Name")
+        published = MyClickRow(clickID: published.clickID,
+                               nameCiphertextBase64: published.nameCiphertextBase64,
+                               nameNeedsBackfill: false,
+                               nameServerVisible: "Grade 3 Photos",
+                               nameServerVisibleIsSet: true,
+                               category: .school, canCapture: false, isAdmin: true,
+                               state: .active, memberCount: 1)
+        let api = FakeClicksApi(); api.result = .success([published])
+        var decryptCalls = 0
+        let m = ClicksListModel(api: api, decryptName: { r in
+            decryptCalls += 1
+            return r.nameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        })
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Grade 3 Photos"],
+                       "where a readable name exists it IS the Click's name — the sealed one does not win")
+        XCTAssertEqual(decryptCalls, 0,
+                       "a Click with a readable name does not need the group key to show its name")
+    }
+
+    /// The other half, and the one that keeps the decision scoped: a Click with NO server-visible name
+    /// resolves exactly as it always has. Every Click in existence is in this state, so this is the
+    /// path that must not move.
+    func test_noServerVisibleName_stillDecryptsTheSealedName() async {
+        let api = FakeClicksApi(); api.result = .success([row("Greenfield 3B")])
+        let m = ClicksListModel(api: api, decryptName: { r in
+            r.nameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        })
+        await m.load()
+        XCTAssertFalse(m.clicks[0].nameServerVisibleIsSet)
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"])
+    }
+
+    /// A set-but-BLANK readable name can only come from a hand-edited row — both RPCs refuse blank —
+    /// and an empty name would render as nothing. It falls through to the sealed name rather than
+    /// blanking the Click: fail-closed, not fail-silent.
+    func test_blankServerVisibleName_fallsThroughToTheSealedName() async {
+        let base = row("Greenfield 3B")
+        let blank = MyClickRow(clickID: base.clickID,
+                               nameCiphertextBase64: base.nameCiphertextBase64,
+                               nameNeedsBackfill: false,
+                               nameServerVisible: "   ",
+                               nameServerVisibleIsSet: true,
+                               category: .peer, canCapture: false, isAdmin: true,
+                               state: .active, memberCount: 1)
+        let api = FakeClicksApi(); api.result = .success([blank])
+        let m = ClicksListModel(api: api, decryptName: { r in
+            r.nameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        })
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"],
+                       "a blank published name must not blank the Click — fall through to the sealed name")
+    }
+
     /// FIX D fail-soft: if the backfill seam fails (a non-member / no group key / transport), the legacy
     /// Click simply shows no name (fail-closed) — never a crash, never a leaked placeholder.
     func test_legacyClick_backfillFails_failsClosed_noName() async {

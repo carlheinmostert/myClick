@@ -64,6 +64,15 @@ final class ClickRenameModel: ObservableObject {
          seal: @escaping (String, UUID) async throws -> Data = { name, id in
              try await Backend.crypto.sealClickName(name, forClick: id)
          },
+         // Sends the SEALED half only, and deliberately says nothing about a Click's server-visible
+         // name (migration 0134). Under ADR-0063 §3.6's precedence rule a published readable name IS
+         // the Click's name, so a rename here re-seals the sealed half and leaves a published name
+         // standing — which means renaming a PUBLISHED Click from the phone would not change what the
+         // list shows. That state is unreachable today: no Click has a server-visible name (the field
+         // is forward-only and never backfilled) and no phone surface publishes one. Whether a phone
+         // rename should also re-publish, or should refuse and point at the console, is one of the
+         // open portal questions (ADR-0063 Decisions 2-6) and belongs to the feature that first makes
+         // a published Click reachable — not to a guess made here.
          write: @escaping (UUID, String) async throws -> Void = { id, ciphertext in
              try await Backend.api.updateClick(clickID: id, nameCiphertextBase64: ciphertext)
          },
