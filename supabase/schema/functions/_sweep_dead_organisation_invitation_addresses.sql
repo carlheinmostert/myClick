@@ -99,7 +99,33 @@ begin
     with swept as (
         update public.organisation_invitation i
            set addressee_email              = null,
-               addressee_email_forgotten_at = now()
+               addressee_email_forgotten_at = now(),
+               -- A48 — THE BOUNCE TEXT GOES WITH THE ADDRESS, and it has to, or this wave
+               -- would have quietly defeated the retention promise its own column comments
+               -- cite. email_bounce_detail is a RECEIVING MAIL SERVER'S free-text verdict,
+               -- passed through Resend and stored exactly as worded, and mail servers
+               -- routinely quote the mailbox they rejected ("550 5.1.1 <parent@school.za>:
+               -- Recipient address rejected"). Nulling addressee_email while leaving that
+               -- sentence behind would forget the address from the column an administrator
+               -- reads and keep a copy in the one nobody looks at, which is the worst of
+               -- both.
+               --
+               -- email_provider_message_id goes too. It is not itself an address, but it
+               -- RESOLVES to one in Resend's dashboard -- that is the whole reason the audit
+               -- row carries it as an evidence trail -- so a pointer surviving thirty days
+               -- past the thing it points at is a retention leak wearing an indirection.
+               -- The AUDIT row keeps its copy deliberately and that is a different promise:
+               -- audit_log is retained for traceability and is not erasable through any
+               -- RPC, which is exactly why nothing here pretends to reach it.
+               --
+               -- email_bounced_at, email_bounce_kind and email_delivered_at are KEPT. They
+               -- are dates and a three-word vocabulary, they name nobody, and they are what
+               -- lets somebody later ask "did this invitation ever arrive" about a row
+               -- whose address we have properly forgotten. The bounce PAIR constraint
+               -- (0136) is satisfied because neither of the two columns it binds is
+               -- touched here.
+               email_bounce_detail       = null,
+               email_provider_message_id = null
          where i.addressee_email is not null
            -- Belt: the partial index carries the same two predicates, and a row already
            -- swept has a null address anyway.
@@ -125,7 +151,7 @@ end;
 $$;
 
 comment on function public._sweep_dead_organisation_invitation_addresses() is
-    'A30 (founder decision 2026-08-15, paying ADR-0058 §4/§5) - nulls organisation_invitation.addressee_email thirty days after the invitation DIED, meaning revoked, expired or REDEEMED; the clock starts at death rather than at minting, so a cancellation on day 2 is forgotten on day 32 and an untouched 14-day invitation on day 44. A REDEEMED invitation is swept here like any other and clocks from its EXPIRY, which is the date every row carries (founder decision 2026-08-17, reversing A30): A30 had accept null the address at redemption instead, but addressee_email being present is the only mark that says an invitation is ADDRESSED, so clearing it turned a redeemed invitation into a cohort link and disarmed accept_organisation_invitation''s addressee guard for every later tap of that link. It stamps addressee_email_forgotten_at as well as nulling the address, and that stamp is load-bearing rather than bookkeeping: list_organisation_member_rows selects invitation rows on addressee_email being present, so a bare null would make a swept row VANISH from the Members table with nothing said, and the stamp is what lets that read distinguish "never had an address" from "had one and we let it go" and keep printing the row with address_status = ''address_forgotten''. Relay machinery, not a client surface: SECURITY DEFINER, no authenticated EXECUTE, scheduled daily at 03:20 UTC by migration 0130. Writes no audit row - audit_log is not erasable, so a record of the forgetting would outlive it. Returns how many addresses it let go, for a hand-run in psql.';
+    'A30 (founder decision 2026-08-15, paying ADR-0058 §4/§5) - nulls organisation_invitation.addressee_email thirty days after the invitation DIED, meaning revoked, expired or REDEEMED; the clock starts at death rather than at minting, so a cancellation on day 2 is forgotten on day 32 and an untouched 14-day invitation on day 44. A REDEEMED invitation is swept here like any other and clocks from its EXPIRY, which is the date every row carries (founder decision 2026-08-17, reversing A30): A30 had accept null the address at redemption instead, but addressee_email being present is the only mark that says an invitation is ADDRESSED, so clearing it turned a redeemed invitation into a cohort link and disarmed accept_organisation_invitation''s addressee guard for every later tap of that link. It stamps addressee_email_forgotten_at as well as nulling the address, and that stamp is load-bearing rather than bookkeeping: list_organisation_member_rows selects invitation rows on addressee_email being present, so a bare null would make a swept row VANISH from the Members table with nothing said, and the stamp is what lets that read distinguish "never had an address" from "had one and we let it go" and keep printing the row with address_status = ''address_forgotten''. Relay machinery, not a client surface: SECURITY DEFINER, no authenticated EXECUTE, scheduled daily at 03:20 UTC by migration 0130. A48 widened WHAT it forgets, on the same clock and in the same statement: email_bounce_detail is a receiving mail server''s free-text verdict and those routinely quote the mailbox they rejected, and email_provider_message_id resolves to the recipient in Resend''s dashboard - so nulling addressee_email alone would forget the address from the column an administrator reads and keep it in two nobody looks at. email_bounced_at, email_bounce_kind and email_delivered_at are kept, because a date and a three-word vocabulary name nobody and are what still answer "did this invitation ever arrive". Writes no audit row - audit_log is not erasable, so a record of the forgetting would outlive it. Returns how many addresses it let go, for a hand-run in psql.';
 
 -- Relay machinery. postgres and service_role retain EXECUTE implicitly as owners;
 -- pg_cron runs as the job owner. No client role has any business calling this.

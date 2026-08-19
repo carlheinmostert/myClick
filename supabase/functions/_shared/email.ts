@@ -12,6 +12,7 @@ import {
   buildOrganisationInvitationResendRequest,
   buildResendRequest,
   classifyEmailFailure,
+  readResendMessageId,
   UnsendableRecipientError,
 } from "./email-core.mjs";
 
@@ -30,6 +31,7 @@ export {
   NOTICE_FROM_MAILBOX,
   ORGANISATION_INVITE_PATH,
   organisationInviteUrl,
+  readResendMessageId,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
   RESERVED_RECIPIENT_DOMAINS,
@@ -82,6 +84,11 @@ export interface EmailSendResult {
   status: number;
   retry: boolean;
   reason?: string;
+  // A48. Resend's id for an accepted send -- the only key a later bounce webhook has back
+  // to the row this email belongs to. Present only when ok is true, and NULL even then if
+  // Resend answered 2xx with a body carrying no readable id: the email went either way, so
+  // that case is untrackable rather than failed.
+  providerMessageId?: string | null;
 }
 
 function denoGetEnv(name: string): string | undefined {
@@ -151,7 +158,32 @@ export async function sendOrganisationInvitationEmail(
 async function sendResend(request: { url: string; init: RequestInit }): Promise<EmailSendResult> {
   const response = await fetch(request.url, request.init);
 
-  if (response.ok) return { ok: true, status: response.status, retry: false };
+  // A48. THE SUCCESS BODY IS READ NOW, WHERE IT USED TO BE THROWN AWAY.
+  //
+  // Resend answers a successful send with exactly `{ "id": "<uuid>" }`, and the bounce
+  // webhook carries that same uuid as data.email_id. It is the ONLY join a delivery event
+  // has back to an invitation row -- the recipient address cannot serve, because one
+  // Organisation may invite an address twice and two Organisations may invite it
+  // independently. Discarding this body is why, before A48, a bounce had nothing to
+  // attach itself to and a failed invitation was invisible in the console.
+  //
+  // A body we cannot read an id out of does NOT fail the send: see readResendMessageId.
+  // The message has already gone; re-sending it would be the worse outcome.
+  if (response.ok) {
+    let providerMessageId: string | null = null;
+    try {
+      providerMessageId = readResendMessageId(await response.json());
+    } catch {
+      // A 2xx with an unreadable body. The email went; we simply cannot track it.
+    }
+    if (!providerMessageId) {
+      console.error(
+        "email: Resend accepted the send but returned no usable id, so a later bounce " +
+          "cannot be joined to this row",
+      );
+    }
+    return { ok: true, status: response.status, retry: false, providerMessageId };
+  }
 
   let reason = response.statusText;
   try {

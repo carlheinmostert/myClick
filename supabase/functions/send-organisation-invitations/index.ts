@@ -60,7 +60,18 @@ Deno.serve(async (req) => {
     try {
       const result = await sendOrganisationInvitationEmail(delivery);
       if (result.ok) {
-        const finalState = await mark(svc, delivery.invitation_id, "sent", null);
+        // A48. Resend's id for this send travels with the mark, because the mark is the
+        // one atomic write that follows a send and that id is the only join a later
+        // bounce webhook has back to this invitation. It may legitimately be null -- a
+        // 2xx whose body carried no readable id -- and the RPC never overwrites a real
+        // id with a null.
+        const finalState = await mark(
+          svc,
+          delivery.invitation_id,
+          "sent",
+          null,
+          result.providerMessageId ?? null,
+        );
         if (finalState === "pending") {
           summary.retried += 1;
         } else {
@@ -120,11 +131,15 @@ async function mark(
   invitationId: string,
   state: "sent" | "failed" | "pending",
   error: string | null,
+  providerMessageId: string | null = null,
 ): Promise<string | null> {
   const { data, error: rpcError } = await svc.rpc("mark_organisation_invitation_email", {
     p_invitation_id: invitationId,
     p_state: state,
     p_error: error,
+    // A48. Only ever non-null on a 'sent' mark. The RPC coalesces, so a failed or
+    // retrying attempt cannot erase the id of an attempt that did reach Resend.
+    p_provider_message_id: providerMessageId,
   });
   if (rpcError) throw rpcError;
   return (data as string | null) ?? null;

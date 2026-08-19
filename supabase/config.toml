@@ -96,6 +96,20 @@ verify_jwt = false
 [functions.send-organisation-invitations]
 verify_jwt = false
 
+# --- Resend delivery webhook: bounces and delivery confirmations (A48) -----------------
+#
+# Called by RESEND, not by us, so there is no JWT and no dispatch secret to send: Resend
+# chooses what it puts on the request and it puts Svix headers there. verify_jwt=false is
+# mandatory for the same reason as the two above -- a CLI redeploy defaults it to true and
+# the gateway would 401 every bounce before the function ever ran, while Resend's dashboard
+# showed the endpoint failing and the console went on claiming every invitation was fine.
+#
+# THIS IS NOT AN UNAUTHENTICATED ENDPOINT. The Svix signature over the raw body IS the
+# authentication (RESEND_WEBHOOK_SECRET), checked before the body is parsed, and a missing
+# secret is a 500 rather than a skipped check.
+[functions.resend-delivery-events]
+verify_jwt = false
+
 # --- Canonical database function definitions (ADR-0050) --------------------------------
 #
 # One file per function, edited in place, under supabase/schema/functions/. `supabase db reset`
@@ -242,6 +256,7 @@ sql_paths = [
   "./schema/functions/put_group_key_vault_wrap.sql",
   "./schema/functions/reclaim_identity_key.sql",
   "./schema/functions/record_biometric_verification.sql",
+  "./schema/functions/record_organisation_invitation_delivery_event.sql",
   "./schema/functions/reenroll_person.sql",
   "./schema/functions/reinstate_organisation_member.sql",
   "./schema/functions/reject_optin.sql",

@@ -749,3 +749,28 @@ export function classifyEmailFailure(status, reason) {
     reason,
   };
 }
+
+// ---------------------------------------------------------------------------
+// A48 — THE ID RESEND HANDS BACK, WHICH IS THE ONLY KEY A BOUNCE HAS.
+//
+// The A48 probe against the live account established the whole of Resend's success
+// contract: POST /emails answers `{ "id": "<uuid>" }` and nothing else. The bounce
+// webhook then carries that same uuid as data.email_id. sendResend was reading the
+// response body only on FAILURE, to pull a human reason out of it, and throwing the
+// success body away -- so nothing on this side of the wire ever saw the id, and a bounce
+// arriving an hour later had nothing to join back to.
+//
+// IT RETURNS NULL RATHER THAN THROWING, and that is a deliberate trade rather than a
+// missing guard. By the time this is called the email HAS BEEN SENT: Resend answered 2xx
+// and a message is on its way to a real parent. Throwing here would put the invitation
+// back to 'pending' and the drain would send it AGAIN. A send we cannot later join to a
+// bounce is a smaller failure than a duplicate email, so the null propagates, the row is
+// still marked sent, and the dispatcher logs the shape it could not read.
+// ---------------------------------------------------------------------------
+export function readResendMessageId(body) {
+  if (!body || typeof body !== "object") return null;
+  const id = body.id;
+  if (typeof id !== "string") return null;
+  const trimmed = id.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}

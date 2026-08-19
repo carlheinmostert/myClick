@@ -28,6 +28,7 @@ import {
   organisationInviteAcceptLine,
   organisationInviteLicenceSentence,
   organisationInviteUrl,
+  readResendMessageId,
   assertSendableRecipient,
   DEFAULT_RESEND_ENDPOINT,
   RESEND_ENDPOINT,
@@ -893,4 +894,30 @@ test("classifyEmailFailure carries the status and reason through", () => {
     retry: true,
     reason: "Service Unavailable",
   });
+});
+
+// ---------------------------------------------------------------------------
+// A48 — the id Resend hands back, which is the only key a bounce has.
+//
+// Established by probe against the live account on 2026-08-19: POST /emails answers
+// `{ "id": "<uuid>" }` and nothing else, and the bounce webhook carries that same uuid as
+// data.email_id. sendResend read the response body only on FAILURE and threw the success
+// body away, so nothing on this side ever saw the id and a bounce had nothing to join to.
+// ---------------------------------------------------------------------------
+
+test("the id is read out of a real Resend success body", () => {
+  assert.equal(
+    readResendMessageId({ id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" }),
+    "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794",
+  );
+});
+
+test("A BODY WITH NO USABLE ID ANSWERS NULL RATHER THAN THROWING, and that is deliberate", () => {
+  // By the time this is called the email HAS BEEN SENT -- Resend answered 2xx and a message
+  // is on its way to a real parent. Throwing would put the invitation back to 'pending' and
+  // the drain would send it AGAIN. An untrackable send is a smaller failure than a
+  // duplicated one, so the null propagates and the row is still marked sent.
+  for (const body of [null, undefined, {}, { id: null }, { id: 42 }, { id: "" }, { id: "   " }, "a string"]) {
+    assert.equal(readResendMessageId(body), null);
+  }
 });

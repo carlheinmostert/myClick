@@ -28,6 +28,12 @@ export const MEMBER = {
   address_status: "on_record",
   role: "member",
   member_status: "active",
+  // A48. NULL on a member row, exactly as the server returns it: an invitation email is
+  // something that happens to an INVITATION, and this person is already here. deliveryFault
+  // gates on row_kind before it reads either column, so neither can raise a word on a
+  // member row -- and the fixture carrying them is what proves that rather than assuming it.
+  delivery_status: null,
+  delivery_detail: null,
   joined_at: "2026-07-01T00:00:00Z",
   removed_at: null,
   invited_at: null,
@@ -67,6 +73,12 @@ export const INVITATION = {
   address_status: "addressed",
   role: "member",
   member_status: "awaiting_email_verification",
+  // A48. The healthy live invitation: Resend accepted the send and nothing has come back
+  // to say it failed. 'accepted' rather than 'delivered' because no delivery webhook has
+  // arrived -- the two are different facts on the server and both render as a plain
+  // "Invited", so this fixture stands for either.
+  delivery_status: "accepted",
+  delivery_detail: null,
   joined_at: null,
   removed_at: null,
   invited_at: "2026-08-09T10:00:00Z",
