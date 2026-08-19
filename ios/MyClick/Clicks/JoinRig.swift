@@ -267,6 +267,7 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     }
     func optOutPerson(clickID: UUID, personID: UUID) async throws {}
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {}
+    func withdrawDistribution(clickID: UUID, personID: UUID) async throws {}
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 

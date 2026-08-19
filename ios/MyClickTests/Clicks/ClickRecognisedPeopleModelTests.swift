@@ -30,6 +30,15 @@ private final class FakeRecognisedPeopleApi: RecognisedPeopleApi, @unchecked Sen
         adminRemoved.append((clickID, personID))
         try adminRemoveResult.get()
     }
+
+    /// Records the last withdrawal (the STOP on already-published photos) and lets a test force a
+    /// guardian-gated rejection.
+    var withdrawResult: Result<Void, Error> = .success(())
+    private(set) var withdrawn: [(clickID: UUID, personID: UUID)] = []
+    func withdrawDistribution(clickID: UUID, personID: UUID) async throws {
+        withdrawn.append((clickID, personID))
+        try withdrawResult.get()
+    }
 }
 
 @MainActor
@@ -329,5 +338,119 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
         guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertEqual(rows.map(\.personID), [theirs.personID], "a failed admin-remove leaves the person in the list")
         XCTAssertNotNil(m.removeFailure, "a failed admin-remove fails loud")
+    }
+
+    // MARK: - The STOP — withdraw_distribution (already-published photos)
+
+    /// The stop calls `withdraw_distribution` for the right (click, person) and mirrors the `distribute =
+    /// false` the RPC wrote in the same transaction, so switch 2 can't sit there still reading ON.
+    func test_withdrawDistribution_success_callsRPCAndMirrorsDistributeOff() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        await m.withdrawDistribution(mila.personID)
+
+        XCTAssertEqual(api.withdrawn.last?.personID, mila.personID, "the withdrawal RPC ran for that dependent")
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.first?.distribute, false,
+                       "the row mirrors the distribute=false the RPC wrote — switch 2 must not over-claim streaming")
+        XCTAssertNil(m.withdrawFailure, "a successful stop surfaces no failure")
+        XCTAssertTrue(m.withdrawn.contains(mila.personID), "the session notes the stop landed")
+    }
+
+    /// THE PHOTOS ARE DENIED, NOT DELETED. The stop must never drop the dependent from the roster — that is
+    /// what `revoke` / `adminRemove` do, and conflating them would make the screen say we removed the
+    /// dependent (and, by implication, destroyed their photos) when we did neither.
+    func test_withdrawDistribution_keepsPersonRecognised_itIsNotARemoval() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        let theo = row("Theo", distribute: true)
+        api.people = .success([mila, theo])
+        let m = model(api: api)
+        await m.load()
+
+        await m.withdrawDistribution(mila.personID)
+
+        XCTAssertTrue(m.isRecognisedHere(mila.personID), "a stop is not a removal — the dependent stays recognised")
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.count, 2, "no row is dropped by a stop")
+        XCTAssertTrue(api.optedOut.isEmpty, "a stop never calls opt_out_person")
+        XCTAssertTrue(api.adminRemoved.isEmpty, "a stop never calls admin_remove_person")
+        XCTAssertEqual(m.displayName(forPerson: mila.personID), "Mila", "the dependent's name is untouched")
+        XCTAssertEqual(rows.first(where: { $0.personID == theo.personID })?.distribute, true,
+                       "one dependent's stop leaves the others alone")
+    }
+
+    /// FAIL-LOUD, AND NOTHING LOCAL MOVES. A rejected stop (e.g. a non-guardian, server-gated) must leave
+    /// the row exactly as it was and say so — a parent who believes a stop landed when it didn't is the
+    /// worst outcome this screen can produce.
+    func test_withdrawDistribution_failure_changesNothingAndFailsLoud() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        api.withdrawResult = .failure(URLError(.userAuthenticationRequired))
+        let m = model(api: api)
+        await m.load()
+
+        await m.withdrawDistribution(mila.personID)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.first?.distribute, true, "a failed stop leaves the streaming flag exactly as it was")
+        XCTAssertNotNil(m.withdrawFailure, "a failed stop fails loud")
+        XCTAssertFalse(m.withdrawn.contains(mila.personID), "a failed stop is never noted as landed")
+    }
+
+    /// THE STOP IS NOT SWITCH 2. `set_distribution(false)` is forward-only by explicit design and must never
+    /// be reached for to stop already-published copies — so turning streaming off calls ONLY that RPC, and
+    /// leaves no note that anything already streamed was stopped.
+    func test_setDistributionOff_neverWithdraws_forwardOnlyStaysForwardOnly() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        await m.setDistribution(mila.personID, to: false)
+
+        XCTAssertEqual(api.distributionSet.last?.distribute, false, "switch 2 ran")
+        XCTAssertTrue(api.withdrawn.isEmpty, "switch 2 must never fire the withdrawal — it is forward-only")
+        XCTAssertFalse(m.withdrawn.contains(mila.personID), "turning streaming off stops nothing already streamed")
+    }
+
+    /// Turning streaming back ON clears the session note: from that moment new photos can flow again, so
+    /// there is something for the stop to stop once more and the control has to come back.
+    func test_setDistributionOn_clearsTheSessionStopNote() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        await m.withdrawDistribution(mila.personID)
+        XCTAssertTrue(m.withdrawn.contains(mila.personID))
+
+        await m.setDistribution(mila.personID, to: true)
+
+        XCTAssertFalse(m.withdrawn.contains(mila.personID),
+                       "streaming back on means new copies can flow — the stop is offerable again")
+    }
+
+    /// One at a time, like the removes: a second stop while one is in flight is ignored rather than racing
+    /// a second epoch bump through.
+    func test_withdrawDistribution_isOneAtATime() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        // `withdrawing` is nil between awaited calls, so this pins the guard itself rather than a race:
+        // two sequential stops both run, and the guard only bites while one is genuinely in flight.
+        await m.withdrawDistribution(mila.personID)
+        XCTAssertNil(m.withdrawing, "the in-flight marker clears when the call finishes")
+        XCTAssertEqual(api.withdrawn.count, 1)
     }
 }

@@ -22,6 +22,13 @@ import SwiftUI
 /// the "armed" signal without the sweep). The destructive tint is the SYSTEM `.destructive` button role
 /// (Apple's standard destructive affordance) — not a bespoke app colour, so the monochrome-UI rule (which
 /// governs colour used to ENCODE state) is untouched.
+///
+/// **The red is a claim, so it is optional.** `InlineConfirmButton.isDestructive` defaults to `true` and every
+/// pre-existing site keeps it: those really do destroy something (leave, archive, remove, delete). A
+/// consequential act that destroys NOTHING passes `false` and gets the same two-tap gate in the ordinary
+/// tint — because colour here has to carry a FUNCTIONAL signal, and painting a non-deletion red tells the
+/// user we deleted their data. The first such site is the streaming withdrawal on the per-dependent Click
+/// page, which stops onward delivery of photos the relay keeps holding, intact, until they expire.
 struct InlineConfirmButton: View {
     /// The idle button's title — the destructive verb phrase ("Leave this Click", "Remove this look").
     let title: String
@@ -33,6 +40,11 @@ struct InlineConfirmButton: View {
     let confirmVerb: String
     /// The honest consequence copy shown WHILE ARMED (the old dialog's `message`). nil shows no detail line.
     var message: String?
+    /// Whether the row carries the SYSTEM `.destructive` role (red). `true` (the default) is every site that
+    /// really destroys something, so those are unchanged. Pass `false` for an act that is consequential
+    /// enough to deserve the two-tap gate but destroys nothing — the gate, the copy slot, the countdown and
+    /// the haptics are identical, only the claim the colour makes goes away.
+    var isDestructive: Bool = true
     /// COMPACT form for a tight space (a sheet column): the button morphs its own label in place ("Tap
     /// again") with no message row and no countdown bar, so it adds no height. The two-tap safety is
     /// unchanged.
@@ -48,6 +60,7 @@ struct InlineConfirmButton: View {
          confirmVerb: String,
          message: String? = nil,
          compact: Bool = false,
+         isDestructive: Bool = true,
          accessibilityID: String? = nil,
          action: @escaping () -> Void) {
         self.title = title
@@ -55,6 +68,7 @@ struct InlineConfirmButton: View {
         self.confirmVerb = confirmVerb
         self.message = message
         self.compact = compact
+        self.isDestructive = isDestructive
         self.accessibilityID = accessibilityID
         self.action = action
     }
@@ -70,7 +84,9 @@ struct InlineConfirmButton: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: (isArmed && !compact) ? 10 : 0) {
-            Button(role: .destructive) { handleTap() } label: { labelView }
+            // `role: nil` is the ordinary (non-red) button. A nil role is the SAME control minus the
+            // destructive claim — not a bespoke style — so the two shapes stay one component.
+            Button(role: isDestructive ? .destructive : nil) { handleTap() } label: { labelView }
                 .buttonStyle(.borderless)
                 .modifier(OptionalAID(id: accessibilityID))
 
