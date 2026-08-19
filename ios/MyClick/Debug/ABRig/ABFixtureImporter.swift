@@ -5,7 +5,9 @@ import os
 
 /// Feeds a staged Mode-B fixture image through the REAL import path (`ViewfinderModel.importImages` →
 /// `ModeBImporter`: recognise at still fidelity → obscure → seal into the encrypted pocket → append to
-/// the Light Table). DEBUG + simulator only. No shortcut recogniser, no fake pocket — the same
+/// the Light Table). DEBUG-only — the `#if DEBUG` wrap is the whole gate; there is no simulator
+/// condition (removed 2026-07-27, `9184de82`). See `ABTestEntry` for what actually contains this,
+/// and ADR-0053 §4-§5. No shortcut recogniser, no fake pocket — the same
 /// collaborators a shutter/import in production uses, so the A-B run asserts real behaviour.
 @MainActor
 enum ABFixtureImporter {

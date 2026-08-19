@@ -105,7 +105,7 @@ final class AuthService {
 
     #if DEBUG
     /// Exchange a magic-link HASHED token for a real, refreshable Supabase session — the A-B rig's
-    /// non-interactive sign-in (DEBUG + simulator only; see `ABTestEntry`). The hashed token is minted
+    /// non-interactive sign-in (DEBUG-only; see `ABTestEntry`). The hashed token is minted
     /// out-of-band by the rig's service-role helper (`scripts/ab-rig/mint-session.mjs`,
     /// `auth.admin.generateLink({type:'magiclink'})`), so no email round-trip and no deep-link callback
     /// is needed. This is the SAME `verifyOTP(tokenHash:type:)` primitive the passkey path uses
@@ -119,7 +119,17 @@ final class AuthService {
     /// for flows with no session to mint).
     ///
     /// DEBUG-only: the only call site (`ABTestEntry.signInIfPresent`) is itself DEBUG-only, so this
-    /// never ships in the Release binary.
+    /// never ships in the Release binary. `DEBUG` is defined in no shipping configuration — not in
+    /// `Release`, and not in `ReleaseDev`, the beta_dev dev-TestFlight lane — so it is absent from
+    /// both TestFlight lanes as well as the App Store build.
+    ///
+    /// The SECOND, independent reason this cannot touch production: `SupabaseConfig.swift:33`
+    /// selects the deployment on `#if DEBUG || MYCLICK_STAGING`, so every Debug build points at the
+    /// STAGING Supabase project. A session minted through this path is a staging session.
+    ///
+    /// There is NO simulator gate. This comment used to say "DEBUG + simulator only"; the runtime
+    /// `DeviceEnvironment.isSimulator` condition was removed on 2026-07-27 (`9184de82`) so the rig
+    /// could run on device. See ADR-0053 §4-§5.
     @discardableResult
     func signInWithTokenHash(_ tokenHash: String) async throws -> Session {
         let response = try await client.auth.verifyOTP(tokenHash: tokenHash, type: .email)

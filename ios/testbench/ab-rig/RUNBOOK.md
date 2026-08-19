@@ -63,12 +63,41 @@ Before a run can start:
   accounts must have **signed in at least once** before 0100 was applied, because the
   backfill flags existing account rows by email — it cannot flag an account that doesn't
   exist yet.
-- **A debug `MyClick.app` built for the simulator** — `cd ios && xcodegen generate` (the
+- **A debug `MyClick.app`** — `cd ios && xcodegen generate` (the
   `.xcodeproj` is generated and git-ignored; a stale one fails with "cannot find type in
-  scope") then `xcodebuild` for an iOS Simulator destination, per the project's standard
-  device-build convention. The rig's launch-arg sign-in path is compiled only into DEBUG
-  builds and additionally gated at runtime on `DeviceEnvironment.isSimulator` — it is
-  structurally absent from any Release/App Store artifact.
+  scope") then `xcodebuild`, per the project's standard device-build convention. A
+  simulator destination is the usual choice for this runbook, but it is a convenience,
+  not a constraint: the rig also runs on a real device, which is where recognition scores
+  and Secure-Enclave keys behave for real.
+
+  **The gate is `#if DEBUG`, and nothing else.** This runbook previously said the sign-in
+  path was "additionally gated at runtime on `DeviceEnvironment.isSimulator`". That
+  condition was removed on 2026-07-27 (`9184de82`, implementing the 2026-07-26 amendment
+  to ADR-0053) so the rig could run on device; the amendment updated the two call sites
+  and left this sentence, and five source comments, describing a gate that no longer
+  exists. Anyone auditing the boundary from that sentence would have concluded a runtime
+  check protects it. It does not.
+
+  What does contain it, per ADR-0053 §4, is two independent structural facts:
+
+  1. **`DEBUG` is defined in no shipping configuration.** `ios/project.yml` sets
+     `SWIFT_ACTIVE_COMPILATION_CONDITIONS` explicitly for each configuration: only `Debug`
+     defines `DEBUG`. `ReleaseDev` (the beta_dev dev-TestFlight lane) and `Release` do not.
+     So the rig is structurally absent from both TestFlight lanes and from the App Store
+     artifact — the function, its caller and the launch-argument read all cease to exist.
+  2. **A Debug build cannot reach production data at all.**
+     `ios/MyClick/Backend/SupabaseConfig.swift:33` selects the deployment on
+     `#if DEBUG || MYCLICK_STAGING`, so every Debug build points at the **staging**
+     Supabase project. Even a Debug build on a real phone with a minted token hash signs
+     into a staging account.
+
+  A reviewer re-checks the first in one command from the repository root on
+  `origin/staging` — every rig file must print `#if DEBUG`, and no `Release` or
+  `ReleaseDev` line may contain `DEBUG`:
+
+  ```
+  head -1 ios/MyClick/Debug/ABRig/*.swift && grep -n 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' ios/project.yml
+  ```
 - **Fixtures staged at their bench paths** — `ios/testbench/fixtures/roster.json`
   (containing a well-enrolled `lauren`) and `ios/testbench/input/IMG_1844.HEIC` (bench
   test case 5: `lauren` plus one stranger, already labelled in
