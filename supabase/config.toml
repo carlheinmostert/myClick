@@ -102,12 +102,21 @@ verify_jwt = false
 # runs migrations first and then these, so tables/types/enums already exist by the time a body is
 # created. CREATE OR REPLACE is idempotent, so re-running the whole set is always safe.
 #
-# ORDER IS LOAD-BEARING AND THIS LIST IS GENERATED -- do not hand-sort it. plpgsql bodies are not
-# resolved at creation time and may go in any order; `language sql` bodies ARE resolved, so they
-# are topologically sorted by the functions they call. Alphabetical is NOT sufficient:
-# fetch_rotation_reseal_inputs calls is_admin and sorts before it.
+# ORDER IS LOAD-BEARING AND THIS LIST IS GENERATED -- do not hand-sort it, and do not hand-append
+# to it either. plpgsql bodies are not resolved at creation time and may go in any order;
+# `language sql` bodies ARE resolved, so they are topologically sorted by the functions they call.
+# Alphabetical is NOT sufficient: fetch_rotation_reseal_inputs calls is_admin and sorts before it.
 #
-# Regenerate with:  python3 scripts/sql_functions.py apply-order
+# THIS LIST IS THE ONLY THING `supabase db reset` READS. The staging deploy does not read it --
+# scripts/apply-schema-functions.sh asks apply-order, which reads the DIRECTORY and therefore
+# always ships every file. So a file added here and forgotten costs a developer a database that
+# is quietly missing functions, while the reset exits 0 and prints success, and nothing in CI
+# ever notices. That is not hypothetical: this list stood at 217 entries against 227 files.
+#
+# Regenerate with:  python3 scripts/sql_functions.py seed-paths --write
+# Check without writing:  python3 scripts/sql_functions.py seed-paths
+# The check is the `Seed sql_paths` job of .github/workflows/migration-hygiene.yml, on every PR
+# that touches supabase/** -- which is every PR that could cause the drift.
 
 [db.seed]
 enabled = true

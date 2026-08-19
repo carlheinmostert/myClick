@@ -7,6 +7,7 @@
 3. [What still belongs in a migration](#what-still-belongs-in-a-migration)
 4. [How these get applied](#how-these-get-applied)
 5. [Apply order is generated, not hand-sorted](#apply-order-is-generated-not-hand-sorted)
+   - [The same list, kept a second time, in `config.toml`](#the-same-list-kept-a-second-time-in-configtoml)
 6. [Verifying against a live database](#verifying-against-a-live-database)
 7. [The live-activity incident — why this directory exists](#the-live-activity-incident--why-this-directory-exists)
 8. [Known gaps](#known-gaps)
@@ -91,14 +92,43 @@ Two rules, and the second is not optional:
 
 1. **`plpgsql` bodies are not resolved at creation time.** With `check_function_bodies = on`
    Postgres syntax-checks the body but does not resolve the tables or functions it references, so
-   these can be created in any order. 122 of 146 functions are `plpgsql`.
+   these can be created in any order. They go first, alphabetically.
 2. **`language sql` bodies ARE resolved at creation time.** The parser resolves every referenced
-   relation and function, so one whose callee does not exist yet fails outright. These 24 are
+   relation and function, so one whose callee does not exist yet fails outright. These are
    topologically sorted by the calls they make.
 
 **Alphabetical is not sufficient** — `fetch_rotation_reseal_inputs` calls `is_admin` and sorts
-before it, so a naive alphabetical apply fails on a fresh database. The `sql_paths` list in
-`config.toml` is generated from this command; regenerate it when adding or removing a function.
+before it, so a naive alphabetical apply fails on a fresh database.
+
+(The split used to be quoted here as "122 of 146 are `plpgsql`, these 24 are sorted". Both
+numbers were years of commits out of date and neither was load-bearing, so they are gone rather
+than re-pinned: `python3 scripts/sql_functions.py seed-paths` prints the live count on every run,
+and a number with nothing checking it is a fact that drifts silently.)
+
+### The same list, kept a second time, in `config.toml`
+
+`[db.seed] sql_paths` in [`../config.toml`](../config.toml) is generated from `apply-order`, and
+it is the **only** thing `supabase db reset` reads. The staging deploy never touches it — that
+path reads the directory — so when the two disagree, `db reset` seeds what is listed, exits 0,
+prints a success line, and hands you a database quietly missing whatever was forgotten. It had
+reached 217 listed against 227 files on disk before anyone noticed.
+
+So it is checked rather than remembered:
+
+```
+python3 scripts/sql_functions.py seed-paths            # refuse if the list is not apply-order
+python3 scripts/sql_functions.py seed-paths --write    # regenerate it
+```
+
+The check runs as the `Seed sql_paths` job of `.github/workflows/migration-hygiene.yml`, on every
+PR that touches `supabase/**` — which is every PR that could possibly cause the drift, since both
+sides of the comparison live there. It also refuses `[db.seed] enabled = false`, the state
+`scripts/sql-test-rig.sh` sets for the duration of one `supabase start`: committed by accident,
+it makes `db reset` create zero functions and still exit 0. `tests/test_seed_paths.py` is the
+gate's own test suite.
+
+**Adding or removing a function is two commands, not one:** write the file, then run
+`seed-paths --write`.
 
 `apply-order` reads the **directory**, so a hand-authored file that no migration defines is still
 deployed. `extract` reads the **migrations**, so it never overwrites such a file. That pairing is

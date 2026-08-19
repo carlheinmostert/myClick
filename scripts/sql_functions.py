@@ -597,7 +597,10 @@ def apply_order():
         if not name.endswith(".sql"):
             continue
         path = os.path.join(FUNCTIONS, name)
-        text = open(path, encoding="utf-8").read()
+        # Closed explicitly: called from a unittest (tests/test_seed_paths.py) this runs with
+        # warnings on, and 227 leaked handles bury the one line that says what actually failed.
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
         stem = name[:-4]
         files[stem] = "supabase/schema/functions/" + name
         body = text[text.lower().find("create or replace"):]
@@ -723,15 +726,19 @@ def seed_paths_report(expected, actual, enabled):
     expected_set, actual_set = set(expected), set(actual)
     missing = [p for p in expected if p not in actual_set]
     stale = [p for p in actual if p not in expected_set]
+    duplicated = sorted(p for p in actual_set if actual.count(p) > 1)
     for p in missing:
         problems.append("ON DISK, NOT LISTED  {} -- `db reset` silently omits it".format(p))
     for p in stale:
         problems.append(
             "LISTED, NOT ON DISK  {} -- `db reset` fails on the missing file".format(p))
-    if len(actual) != len(actual_set):
-        for p in sorted(p for p in actual_set if actual.count(p) > 1):
-            problems.append("LISTED TWICE  {}".format(p))
-    if not problems and expected != actual:
+    for p in duplicated:
+        problems.append("LISTED TWICE  {}".format(p))
+    # Only meaningful once the two hold the same files: with a membership difference outstanding
+    # every entry after the first gap is shifted, so an index into it would name an innocent
+    # line. Deliberately NOT gated on `problems` being empty -- a disabled [db.seed] must not
+    # hide an unapplicable order.
+    if not missing and not stale and not duplicated and expected != actual:
         first = next(i for i, (a, b) in enumerate(zip(expected, actual)) if a != b)
         problems.append(
             "ORDER DIFFERS at entry {} -- expected {}, found {}. `language sql` bodies are "
