@@ -32,6 +32,8 @@
 --      fourteen-migration scar (0018 lost a grant this way and left create_account
 --      ANON-EXECUTABLE), and 0136 drops TWO functions.
 --   K. THE BOUNCE COLUMNS CANNOT BE HALF-WRITTEN, asserted against the table constraint.
+--   L. THE RETENTION SWEEP FORGETS THE BOUNCE TEXT WITH THE ADDRESS, or A48 would have
+--      quietly defeated the ADR-0058 promise its own column comments cite.
 --
 -- NOTE ON THE CLOCK: now() is transaction_timestamp() and is frozen for this transaction,
 -- so "before" and "after" are established by backdating rather than by waiting.
@@ -350,6 +352,40 @@ begin
     exception when check_violation then v_raised := true;
     end;
     assert v_raised, 'K: a non-lowercase bounce kind was accepted into a closed vocabulary';
+
+    -- ==================================================================
+    -- L. THE RETENTION SWEEP FORGETS THE BOUNCE TEXT WITH THE ADDRESS.
+    --
+    --    A48 would otherwise have quietly defeated the promise its own column comments
+    --    cite. email_bounce_detail is a receiving mail server's free-text verdict stored
+    --    exactly as worded, and mail servers routinely quote the mailbox they rejected;
+    --    email_provider_message_id resolves to the recipient in Resend's dashboard. Nulling
+    --    addressee_email alone would forget the address from the column an administrator
+    --    reads and keep it in two nobody looks at.
+    -- ==================================================================
+    update public.organisation_invitation
+       set email_bounce_detail = '550 5.1.1 <a48-bounce@test.local>: Recipient address rejected',
+           expiry = now() - interval '31 days'
+     where id = v_inv_b;
+
+    perform public._sweep_dead_organisation_invitation_addresses();
+
+    select i.addressee_email, i.email_bounce_detail, i.email_provider_message_id,
+           i.email_bounced_at, i.email_bounce_kind
+      into v_row
+      from public.organisation_invitation i where i.id = v_inv_b;
+
+    assert v_row.addressee_email is null, 'L: the sweep did not forget the address at all';
+    assert v_row.email_bounce_detail is null,
+        'L: the mail server''s verdict survived the sweep and still quotes the address: '
+        || coalesce(v_row.email_bounce_detail, '<null>');
+    assert v_row.email_provider_message_id is null,
+        'L: the Resend id survived the sweep, and it resolves to the recipient in their dashboard';
+
+    -- The dates and the closed vocabulary are KEPT: they name nobody, and they are what
+    -- still answer "did this invitation ever arrive" about a row we have properly forgotten.
+    assert v_row.email_bounced_at is not null and v_row.email_bounce_kind = 'transient',
+        'L: the sweep threw away the fact that it bounced, not just the words';
 end $$;
 
 -- ==================================================================
