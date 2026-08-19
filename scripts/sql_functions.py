@@ -654,6 +654,11 @@ def apply_order():
 # unrelated. CI stays green throughout, because CI never reads the list -- which is precisely
 # why the drift ran to ten files before anybody noticed.
 #
+# "CI never reads the list" is checkable, not an assertion: .github/workflows/supabase-sql-tests.yml
+# SEDS [db.seed] enabled to false before `supabase start` and applies the canonical set from
+# `apply-order` afterwards. The one workflow that builds a database from zero deliberately steps
+# around the only list that was wrong.
+#
 # So the list is not documentation. It is a second copy of a generated fact, and the only safe
 # thing to do with a second copy is assert it against the first on every change.
 #
