@@ -75,7 +75,7 @@ export function productLabel(product) {
   return PRODUCT_LABELS[product] || String(product);
 }
 
-// WHAT A PLAIN MEMBER READS IN THE LICENCE COLUMN (A45).
+// WHAT A PLAIN MEMBER READS IN THE LICENCE COLUMN (A45, widened to invitations in A46).
 //
 // It used to be productLabel alone, which printed the bare word "None" over a member
 // the Organisation funds nothing for -- the exact blank this whole item exists to
@@ -83,13 +83,20 @@ export function productLabel(product) {
 // while a plain member had one word conflating "nobody has decided" with "they are on
 // their own". So the floor's own words go here too.
 //
-// AND THE SAME PREDICATE DECIDES IT. A dead invitation and a residue row still read
-// "None", because the positive statement is a claim about an arrived member and
-// licenceFloorApplies is where that is settled once.
+// AND THE SAME PREDICATE DECIDES IT, WHICH IS WHY AN INVITATION ROW MOVED WITH THE
+// CONTROL. A45 left this cell reading "None" over a live invitation, for the reason it
+// withheld the button: the member sentence is a claim about somebody who has arrived.
+// A46 gave the invitation its own sentence instead of no sentence, so the read-only
+// cell reads it too -- "No seat held" over a live invitation the Organisation is
+// holding nothing for.
+//
+// A DEAD INVITATION AND A RESIDUE ROW STILL READ "None". Neither can take a seat at
+// all, so neither has anything positive to say, and licenceFloorApplies is where that
+// is settled once.
 export function readOnlyLicenceLabel(row) {
   const product = row.licence_product ?? null;
   if (product !== null) return productLabel(product);
-  return licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : productLabel(null);
+  return licenceFloorApplies(row) ? licenceFloorLabel(row) : productLabel(null);
 }
 
 // A timestamp shown as a plain date. No locale, no relative phrasing: an
@@ -834,13 +841,23 @@ export function awaitingSeatNote(status) {
   // is null -- so there is nothing on this row to release, and neither toggle sends
   // null from the bottom rung. It was pointing at a way out that does not exist.
   //
-  // A45 GIVES MEMBERS A FLOOR BUTTON AND DELIBERATELY DOES NOT GIVE ONE TO THIS ROW.
-  // "This person is a member of the Organisation and funds themselves" is a claim
-  // about somebody who has ARRIVED; on an invitation it would assert something
-  // unknowable. So this row keeps two rungs, and the only other way it ends is the
-  // Cancel button memberActions puts beside it -- which is true, reachable, and the
-  // one act an awaiting row actually offers.
-  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. Give them one here and the email goes straight out; cancel it instead and the promise is withdrawn.`;
+  // A46 -- THE ROW HAS A FLOOR NOW, AND IT IS THE ONE ROW WHERE THE FLOOR EXPLAINS
+  // ITSELF RATHER THAN OFFERING ITSELF. licenceFloorApplies gives every live
+  // invitation the bottom rung, and an awaiting row sits AT that rung -- licence_product
+  // is null -- so its floor is LIT, and a lit floor carries no act (see licenceControl).
+  // The mark is therefore a statement and not a way out: nothing is held, so there is
+  // nothing to give back. Saying so is the point -- without it, "No seat held" lit
+  // beside a Status column reading "Awaiting photographer seat" looks like a
+  // contradiction, and an administrator is left deciding which of the two to believe.
+  //
+  // SO CANCEL IS STILL THE OTHER WAY OUT, and this line still names it. The server has
+  // a third path -- set_organisation_invitation_licence with no product releases a HELD
+  // email and sends the invitation naming no licence -- and no button on this row
+  // reaches it, because the only press that would is the one at the rung the floor
+  // lights. That gap is recorded rather than papered over: giving a lit floor an act
+  // would put "Give back the seat held for them?" in front of somebody holding no seat,
+  // which is exactly the lie the floor's missing wiring exists to prevent.
+  return `Nothing has been emailed to them yet - this invitation is waiting for ${wanted}. ${LICENCE_FLOOR_LABEL_INVITATION} is lit because none is held yet - the promise stands and the seat does not. Give them one here and the email goes straight out; cancel it instead and the promise is withdrawn.`;
 }
 
 export function heldSeatNote(product) {
@@ -904,13 +921,22 @@ export function noSpareSentence(product) {
 // does it.
 //
 // A45 -- WHICH BUTTON THAT IS NOW DEPENDS ON THE ROW, so the sentence takes the row
-// rather than pointing everybody at Streaming. A member's row has a floor button
-// under Streaming and it is the one that SAYS what the press does; an invitation's
-// row does not get one (see licenceFloorApplies), so on that row Streaming is still
-// the release and still the truthful answer. One sentence naming the wrong control
-// on half the table would be worse than the two it replaces.
+// rather than pointing everybody at Streaming. A member's row has a floor button under
+// Streaming and it is the one that SAYS what the press does.
+//
+// A46 -- AND NOW BOTH KINDS HAVE ONE, SO THE "Streaming" ARM IS GONE RATHER THAN LEFT
+// STANDING. A45 kept it for the invitation row, which had no floor; every row that can
+// reach this sentence has one now -- licenceControl returns before it on a row that
+// cannot take a seat, and licenceWords returns before it on the same rows -- so the arm
+// had become unreachable, and an unreachable arm beside a live one is how a reader
+// concludes the wrong branch is the live one.
+//
+// WHAT SURVIVES IS THE SHAPE, AND IT IS THE POINT: the sentence still takes the ROW,
+// because the floor's NAME differs by row kind. A member is told to press Their own; an
+// invitation is told to press No seat held. One sentence naming the wrong control on
+// half the table would be worse than the two it replaces.
 export function noStepDownSentence(row) {
-  const release = licenceFloorApplies(row) ? LICENCE_FLOOR_LABEL : "Streaming";
+  const release = licenceFloorLabel(row);
   return (
     "Photographer cannot be turned off here: stepping down leaves them on a streaming " +
     `seat and no streaming seat is spare. Press ${release} to take the seat back ` +
@@ -956,21 +982,56 @@ const rungOf = (product) => {
 export const LICENCE_FLOOR_PRODUCT = "own";
 export const LICENCE_FLOOR_LABEL = "Their own";
 
+// AND THE INVITATION'S NAME FOR THE SAME RUNG (A46).
+//
+// THE STATE IS IDENTICAL AND THE HONEST SENTENCE IS NOT. Both rows hold no licence.
+// "Their own" says the person funds themselves through the App Store, which is a claim
+// about somebody who has ARRIVED -- on an address nobody has answered from it asserts
+// something unknowable, and that is the objection A45 raised. It was an objection to the
+// WORDING and it decided the SEMANTICS, which is the thing this constant undoes: the
+// invitation gets the rung, with words that are true of it.
+//
+// "No seat held" IS A STATEMENT ABOUT THE ORGANISATION, not about the invitee. It is
+// true whether or not they have an Apple account, a device, or any intention of
+// joining -- the only party it describes is the one reading the screen. It deliberately
+// matches heldSeatNote's "No seat held for them yet", so the mark and the sentence
+// underneath it say the same thing in the same words.
+//
+// AND IT IS STILL NOT "None". The bare word is what A35 deleted and what A45 refused to
+// bring back under a new name: it conflates "nobody has decided" with a decision.
+export const LICENCE_FLOOR_LABEL_INVITATION = "No seat held";
+
+// WHICH OF THE TWO NAMES THIS ROW'S FLOOR CARRIES. Asked in one place because it is
+// read in four: the button's title and aria-label, the read-only cell, the no-step-down
+// sentence, and the awaiting-seat note.
+export function licenceFloorLabel(row) {
+  return row.row_kind === "invitation" ? LICENCE_FLOOR_LABEL_INVITATION : LICENCE_FLOOR_LABEL;
+}
+
 // WHOSE ROW GETS THE FLOOR, asked in one place because the control and the plain
 // member's read-only cell have to agree about it.
 //
-// AN INVITATION DOES NOT GET IT. "This person is a member of the Organisation and
-// funds themselves" is a claim about somebody who has ARRIVED; on a row for somebody
-// who has not, it would assert something nobody can know -- they may have no Apple
-// account, no device, and no intention of joining. A held seat is a promise the
-// Organisation has made; "they are on their own" is a fact about a person, and this
-// table only has that fact once they are in it.
+// A46 -- AN INVITATION GETS IT NOW, AND THE QUESTION COLLAPSED INTO licenceIsWritable.
 //
-// NOR DOES RESIDUE. member_status is asked directly rather than through
-// licenceIsWritable because this predicate is also read on the plain member's cell,
-// where no control is drawn and licenceIsWritable is never consulted.
+// A45 withheld it: "this person is a member of the Organisation and funds themselves"
+// is a claim about somebody who has ARRIVED, and on an address nobody has answered from
+// it asserts something nobody can know. That reasoning was sound and it was about the
+// WORDING -- the underlying state is identical, no licence held -- so it should never
+// have decided which rows get the rung. Founder decision, 2026-08-18: the invitation
+// gets the control, with its own words. See LICENCE_FLOOR_LABEL_INVITATION.
+//
+// WHAT IS LEFT IS EXACTLY "would the server take a licence write on this row", which
+// licenceIsWritable already answers for both kinds -- an active membership, or a live
+// invitation. So it DELEGATES rather than restating the same two clauses: a floor press
+// IS a licence write, and two predicates with the same body are two predicates that
+// drift. This one keeps its own name because the call sites ask a different question
+// with it, and one of them -- the plain member's read-only cell -- draws no control at
+// all and would read strangely asking about writability.
+//
+// RESIDUE AND DEAD INVITATIONS STILL GET NOTHING. Neither can take a seat, so neither
+// has a positive statement to make, and both fall through to "None".
 export function licenceFloorApplies(row) {
-  return row.row_kind !== "invitation" && row.member_status === "active";
+  return licenceIsWritable(row);
 }
 
 // WHAT THE FLOOR SAYS ON HOVER AND TO A SCREEN READER (A45).
@@ -984,7 +1045,28 @@ export function licenceFloorApplies(row) {
 // AND THE APP STORE IS IN THE WORDS RATHER THAN IN THE MARK. "Whatever they use" is
 // careful: this console has not checked and cannot check whether they have bought
 // anything, so the sentence names where they would pay for it and claims no purchase.
-export function licenceFloorWords(who) {
+//
+// A46 -- TWO SENTENCES FOR ONE STATE, BECAUSE ONE OF THEM WOULD BE A GUESS ON THE OTHER
+// ROW. The rung is the same on both kinds and the honest sentence is not.
+//
+// A MEMBER is told they fund themselves through the App Store. They are here, so that
+// is a fact about somebody the table can see.
+//
+// AN INVITATION is told only what the ORGANISATION is doing: nothing is held for them.
+// It says nothing about the invitee's Apple account, their device, or whether they will
+// ever arrive -- none of which this console knows, and A45 was right that claiming any
+// of it would be a guess. What it does add is the consequence, because an administrator
+// reading a dark mark has to know what the press before it cost: they arrive with no
+// seat. "Whatever they use after that they pay for themselves" is the App Store, said
+// without naming a purchase nobody has made yet.
+export function licenceFloorWords(row, who) {
+  if (row.row_kind === "invitation") {
+    return (
+      `${LICENCE_FLOOR_LABEL_INVITATION}, for ${who} - this Organisation is holding ` +
+      "nothing for them. The invitation still stands; they simply arrive with no seat, " +
+      "and whatever they use after that they pay for themselves."
+    );
+  }
   return (
     `${LICENCE_FLOOR_LABEL}, for ${who} - this Organisation funds nothing for them. ` +
     "Whatever they use, they pay for themselves through the App Store."
@@ -1034,8 +1116,19 @@ export function licenceLadderTarget(current, product) {
 // the Organisation is doing, never an INDICATOR that anybody has bought anything --
 // see LICENCE_FLOOR_PRODUCT.
 //
-// AND IT IS ON MEMBERS ONLY. An invitation row keeps two rungs, because the claim is
-// about somebody who has arrived. See licenceFloorApplies.
+// AND SINCE A46 IT IS ON INVITATION ROWS TOO, WITH ITS OWN WORDS. A45 kept the rung
+// off them because "they fund themselves" is unknowable about an address nobody has
+// answered from -- true of the WORDING, and it should not have decided the SEMANTICS.
+// The state is identical on both kinds (no licence held) and the honest sentence
+// differs, so the invitation gets the rung and gets told "No seat held", which is a
+// statement about what the ORGANISATION is doing and is true whether or not the person
+// has ever signed in. See licenceFloorApplies and LICENCE_FLOOR_LABEL_INVITATION.
+//
+// WITHOUT IT AN ADMINISTRATOR WHO CHANGED THEIR MIND COULD NOT SAY SO IN THE OBVIOUS
+// PLACE. Streaming on a held row does release outright -- the ladder always answered
+// null there -- but the button that says "hold nothing" is the one an administrator
+// looks for, and the sentence that had to point at Streaming instead was explaining a
+// control rather than naming it.
 //
 // THEY ARE A LADDER, NOT A PAIR OF RIVALS, AND THAT IS THE MODEL RATHER THAN THE
 // WIDGET. A paid Photographer licence already INCLUDES Streaming (ADR-0042 -- the R99
@@ -1224,6 +1317,20 @@ export function licenceControl(row, dash) {
   // console's own idiom for "this press reaches nothing" -- it is how a blocked pair
   // already refuses to write -- and main.js returns on a toggle with no act.
   //
+  // A46 -- THE SAME RULE ON AN INVITATION, AND THE LIE IT AVOIDS IS ITS OWN. The
+  // wiring withheld here is the INVITATION act, so a lit floor that kept it would reach
+  // setInvitationLicence with to = null and open "Give back the seat held for them?"
+  // over an invitation holding no seat. Same shape, same falsehood, one row-kind over.
+  //
+  // AND ON AN AWAITING ROW THE WITHHELD PRESS IS THE ONE THING THE SERVER STILL OFFERS
+  // NOWHERE ELSE, which is worth writing down rather than discovering.
+  // set_organisation_invitation_licence with no product releases a HELD invitation
+  // email -- A28's escape hatch, the way an invitation promised a seat that never came
+  // goes out naming no licence. An awaiting row sits at rung 0, so its floor is lit, so
+  // no button reaches that path. Wiring it would mean lighting a mark that is also an
+  // act and dressing an email release as a seat release; it wants its own control, not
+  // this one. awaitingSeatNote says what the row CAN do instead of implying this.
+  //
   // IT IS NOT aria-disabled. Nothing is barred here: the press simply has nowhere to
   // go, exactly as clicking the radio you already hold had nowhere to go. A greyed
   // mark would say "this option is unavailable to you", which is the opposite of what
@@ -1234,7 +1341,7 @@ export function licenceControl(row, dash) {
   // still a write.
   const floor = () => {
     const lit = rungOf(current) === 0;
-    const words = licenceFloorWords(who);
+    const words = licenceFloorWords(row, who);
     return `<button type="button" class="lic" data-licence="${group}" data-product="${LICENCE_FLOOR_PRODUCT}"${
       lit ? "" : wiring
     } aria-pressed="${lit}" title="${escapeHtml(words)}" aria-label="${escapeHtml(
@@ -1245,6 +1352,12 @@ export function licenceControl(row, dash) {
   // The iris is keyed on the row, because its blades reference a def by id and forty
   // rows in one document would otherwise share one name. Same key the group uses. The
   // floor's mark needs no key at all -- it references nothing.
+  //
+  // licenceFloorApplies IS STILL ASKED, even though it now answers the same question
+  // licenceIsWritable answered at the top of this function and every row reaching here
+  // has passed that guard. It is asked because the read-only cell asks it too, and a
+  // control that decided the floor for itself is a control that can disagree with the
+  // cell a non-admin reads on the same row.
   return `<span class="licence" role="group" aria-label="${escapeHtml(label)}">${
     licenceFloorApplies(row) ? floor() : ""
   }${toggle("streaming", streamGlyph(22))}${toggle(
