@@ -3,7 +3,9 @@ import Foundation
 
 /// The A-B rig's on-device staging area, under the app's Documents container so the Group C
 /// orchestrator can push fixtures / enrol images in and read the A→B handoff out with `xcrun simctl`
-/// (no test biometrics ever ship in the app bundle; see the group NOTE). DEBUG + simulator only.
+/// (no test biometrics ever ship in the app bundle; see the group NOTE). DEBUG-only — the `#if DEBUG`
+/// wrap is the whole gate; there is no simulator condition (removed 2026-07-27, `9184de82`). See
+/// `ABTestEntry` for what actually contains this, and ADR-0053 §4-§5.
 ///
 /// Layout (relative to `baseDirectory`, default `Documents/ab-rig`):
 ///   fixtures/<name>          — a Mode-B import fixture image (Task B5)

@@ -66,11 +66,18 @@ name: Console tests
 #      the glob will not execute them.
 #
 # ONE HONEST CAVEAT, because the check is broader than its name.
-# tests/console/no-external-requests.test.mjs walks ALL of web/ (skipping help, api,
-# .help-review-server and .vercel), not just web/console/. So a future PR that adds a
-# CDN font or script under web/join/ or web/index.html will turn a check called
-# "Console tests" red. That is the gate working, but it will occasionally fire on a PR
-# that never touched the console.
+# Two tests here walk ALL of web/, not just web/console/, and they use different skip
+# sets on purpose:
+#   - tests/console/no-external-requests.test.mjs skips help, api and .vercel. It asks
+#     what a BROWSER would fetch, so serverless code and the vendored help snapshot are
+#     legitimately out of scope.
+#   - tests/console/server-code-not-web-served.test.mjs skips only .vercel, and walks
+#     into api/ deliberately. It asks what the deploy PUBLISHES, and api/ is precisely
+#     the directory whose contents must be checked rather than assumed.
+# So a future PR that adds a CDN font under web/join/, or drops a server-side module
+# anywhere under web/ outside api/, will turn a check called "Console tests" red. That
+# is the gate working, but it will occasionally fire on a PR that never touched the
+# console.
 #
 # ADVISORY UNTIL SOMEBODY PROMOTES IT. Because it always runs and always reports under
 # one name, it can be made a required check later without re-introducing the
