@@ -22,13 +22,21 @@ Small `help-contract.yaml` files record implemented, user-visible behavior as ev
 - `discrepancies/*.yaml` — machine-readable conflicts that require an explicit human decision.
 - `generated/app-contracts.json` — deterministic help-safe projection.
 - module-local `help-contract.yaml` files — contracts and `owns` mappings.
-- `web/help/`, `web/join/` — the contracts for the web modules, held here rather than beside the
-  code. `web/` is the Vercel deploy root, so every file under it is uploaded and served: both web
-  contracts answered 200 on `myclick.camera` until 2026-08-18, handing out the internal source and
-  test paths in their `evidence` blocks. The directory names mirror the paths each contract `owns`.
+- `web/help/`, `web/join/`, `web/console/` — the contracts for the web modules, held here rather
+  than beside the code. `web/` is the Vercel deploy root, so every file under it is uploaded and
+  served: the `help` and `join` contracts answered 200 on `myclick.camera` until 2026-08-18,
+  handing out the internal source and test paths in their `evidence` blocks. The `console` contract
+  joined them from a branch cut before that move and merged after it, so the assembled branch
+  reinstated the leak at a new path without a conflict; it was moved here before any deploy carried
+  it, so it never answered 200. The directory names mirror the paths each contract `owns`.
   Nothing else changes by holding them here — `contract_paths()` finds contracts anywhere in the
   repo, and `owns` globs and `evidence` paths resolve from the repo root, never from the contract's
   own directory.
+
+  Placement is the one property no other check sees — `validate` reports zero gaps wherever a
+  contract sits, and the projection is byte-identical either way. So it is asserted by a test
+  instead: `tests/console/help-contract-not-in-web.test.mjs`, which runs on every PR and fails if
+  any `help-contract.yaml` appears under `web/`.
 - `scripts/help_contracts.py` — schema, semantic, evidence, inventory, impact and projection validator.
 
 Only allowlisted narrative, fact, role, screen, concept, icon, atom, build and hash fields cross into `myclick-help`. Code paths, test paths, planned behavior, internal notes and discrepancy evidence do not.
