@@ -21,6 +21,8 @@ import {
   productLabel,
   roleLabel,
   auditActionLabel,
+  auditPersonLabel,
+  auditActorLabel,
 } from "../../web/console/views.js";
 import { MEMBER, PHOTOGRAPHER, INVITATION, SWEPT_INVITATION, DASH, HOSTILE, NOW } from "./fixtures.mjs";
 
@@ -789,24 +791,178 @@ test("Licenses card shows used / available, never spare or remaining", () => {
   assert.ok(!/spare/i.test(html));
 });
 
+// An audit row as list_organisation_audit_rows returns it: the actor and the subject
+// already resolved server-side, and the raw detail carried through untouched.
+const AUDIT_ROW = {
+  id: "aud-1",
+  created_at: "2026-08-13T10:00:00Z",
+  actor_id: "acc-9",
+  actor_address: "head@greenfield.test",
+  actor_address_status: "on_record",
+  action: "organisation.licence_set",
+  detail: { from: null, to: "photographer", account_id: "acc-2" },
+  subject_account_id: "acc-2",
+  subject_address: "teacher@greenfield.test",
+  subject_address_status: "on_record",
+  invoice_number: null,
+};
+
+const auditRow = (over) => ({ ...AUDIT_ROW, ...over });
+
 test("audit rows name when, who, what, detail, and empty invoice as a dash", () => {
-  const html = renderAuditRows(
-    [
-      {
-        created_at: "2026-08-13T10:00:00Z",
-        actor_id: MEMBER.account_id,
-        action: "organisation.licence_set",
-        detail: { from: null, to: "photographer", account_id: "acc-2" },
-        invoice_number: null,
-      },
-    ],
-    MEMBER.account_id,
-    [MEMBER],
-  );
+  const html = renderAuditRows([AUDIT_ROW], MEMBER.account_id);
   assert.ok(html.includes("Changed a licence"));
-  assert.ok(html.includes("You") || html.includes(MEMBER.account_id));
+  assert.ok(html.includes("head@greenfield.test"));
   assert.ok(html.includes("—"));
   assert.equal(auditActionLabel("organisation.members_invited"), "Invited members");
+});
+
+// ---------------------------------------------------------------------------
+// A66 -- the audit log names people, and never with a uuid
+// ---------------------------------------------------------------------------
+
+test("A66: the subject of an ordinary event is named by their address, not their account id", () => {
+  const html = renderAuditRows([AUDIT_ROW], null);
+  assert.ok(html.includes("member: teacher@greenfield.test"));
+  assert.ok(!html.includes("acc-2"), "the subject's raw account id reached the screen");
+});
+
+test("A66: the actor is named too -- a log that says what happened but not who did it is half a log", () => {
+  const html = renderAuditRows([AUDIT_ROW], null);
+  assert.ok(html.includes("head@greenfield.test"));
+  assert.ok(!html.includes("acc-9"), "the actor's raw account id reached the screen");
+});
+
+test("A66: you are still You, on your own actions", () => {
+  const html = renderAuditRows([auditRow({ actor_id: "acc-1" })], "acc-1");
+  assert.ok(html.includes(">You<"));
+});
+
+test("A66: a removal is named by the address captured on the row, once, not twice", () => {
+  // remove_organisation_member stores subject_address at write time; the server folds it
+  // into subject_address for us, so the raw key must not ALSO print in the detail cell.
+  const html = renderAuditRows(
+    [
+      auditRow({
+        action: "organisation.member_removed",
+        detail: { account_id: "acc-2", role: "member", subject_address: "gone@greenfield.test" },
+        subject_address: "gone@greenfield.test",
+      }),
+    ],
+    null,
+  );
+  assert.ok(html.includes("member: gone@greenfield.test"));
+  assert.equal(html.match(/gone@greenfield\.test/g).length, 1);
+  assert.ok(!html.includes("subject_address:"));
+});
+
+test("A66: a closed account and a vanished membership do NOT share a sentence", () => {
+  const closed = renderAuditRows(
+    [auditRow({ subject_address: null, subject_address_status: "account_closed" })],
+    null,
+  );
+  const gone = renderAuditRows(
+    [auditRow({ subject_address: null, subject_address_status: "no_longer_on_record" })],
+    null,
+  );
+  assert.ok(closed.includes("someone who has since closed their account"));
+  assert.ok(gone.includes("a member no longer on record"));
+  // The whole point of the pair: one is a thing the person chose, the other is a thing we
+  // cannot answer, and neither may be reported as the other.
+  assert.ok(!closed.includes("no longer on record"));
+  assert.ok(!gone.includes("closed their account"));
+});
+
+test("A66: a live member with nothing recorded is neither closed nor gone", () => {
+  const html = renderAuditRows(
+    [auditRow({ subject_address: null, subject_address_status: "none_recorded" })],
+    null,
+  );
+  assert.ok(html.includes("a member with no address on record"));
+});
+
+test("A66: no state of the vocabulary ever falls back to a uuid", () => {
+  for (const status of ["account_closed", "none_recorded", "no_longer_on_record"]) {
+    const html = renderAuditRows(
+      [
+        auditRow({
+          actor_address: null,
+          actor_address_status: status,
+          subject_address: null,
+          subject_address_status: status,
+        }),
+      ],
+      null,
+    );
+    assert.ok(!html.includes("acc-9"), `${status} printed the actor's uuid`);
+    assert.ok(!html.includes("acc-2"), `${status} printed the subject's uuid`);
+  }
+});
+
+test("A66: a status the server invents later renders verbatim rather than blank", () => {
+  assert.equal(auditPersonLabel(null, "something_new"), "something_new");
+  assert.equal(
+    auditActorLabel({ actor_id: "acc-9", actor_address: null, actor_address_status: "something_new" }, null),
+    "something_new",
+  );
+});
+
+test("A66: a null status is nobody, not an unresolved somebody", () => {
+  // Most actions name no subject at all. auditPersonLabel returns null so the caller can
+  // leave the line out entirely rather than print a sentence about a person who is absent.
+  assert.equal(auditPersonLabel(null, null), null);
+  assert.equal(auditPersonLabel(null, undefined), null);
+});
+
+test("A66: a row that names nobody says nothing about a subject", () => {
+  const html = renderAuditRows(
+    [
+      auditRow({
+        action: "organisation.members_invited",
+        detail: { count: 3, role: "member" },
+        subject_account_id: null,
+        subject_address: null,
+        subject_address_status: null,
+      }),
+    ],
+    null,
+  );
+  assert.ok(!html.includes("member:"));
+  assert.ok(html.includes("count: 3"));
+});
+
+test("A66: a null actor is an operator action and still reads Unknown, not a blank cell", () => {
+  const html = renderAuditRows(
+    [
+      auditRow({
+        actor_id: null,
+        actor_address: null,
+        actor_address_status: null,
+        action: "organisation.flow_pack_credited",
+      }),
+    ],
+    null,
+  );
+  assert.ok(html.includes("Unknown"));
+});
+
+test("A66: a resolved address is escaped -- it is server data on an HTML page", () => {
+  const html = renderAuditRows(
+    [auditRow({ actor_address: `<img src=x onerror=alert(1)>`, subject_address: HOSTILE })],
+    null,
+  );
+  assert.ok(!html.includes("<img"), "raw markup from an actor address reached the output");
+  assert.ok(!html.includes(`onclick="alert(1)"`), "a subject address broke out of the cell");
+  assert.ok(html.includes("&lt;img"));
+  assert.ok(html.includes("&quot;"));
+});
+
+test("A66: the audit room needs no member rows -- it paints when the Members read failed", () => {
+  // renderAuditRows takes two arguments now. The third used to be the Members table, and
+  // this room went blank whenever that read did.
+  assert.equal(renderAuditRows.length, 2);
+  const html = renderAuditRows([AUDIT_ROW], null);
+  assert.ok(html.includes("teacher@greenfield.test"));
 });
 
 // ---------------------------------------------------------------------------
