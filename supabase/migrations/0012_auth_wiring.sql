@@ -40,16 +40,36 @@ alter table public.account
 --
 --   close_account() (0006) is a SOFT delete: it stamps account.closed_at and
 --   leaves the row (and its auth.users backing) in place. A 30-day grace window
---   (PROTOCOL.md §8.5) precedes the HARD delete. This FK does NOT touch that
---   soft path at all — soft-delete never deletes the auth.users row, so the
---   cascade never fires during the grace window.
+--   (PROTOCOL.md §9.5 "Account close") precedes the HARD delete. This FK does
+--   NOT touch that soft path at all — soft-delete never deletes the auth.users
+--   row, so the cascade never fires during the grace window.
+--
+--   [CITATION CORRECTED BY 0135. This comment said PROTOCOL.md §8.5, which is
+--   "The residual, stated plainly" — the capture-time on-disk original, nothing
+--   to do with the account lifecycle. Every account-lifecycle comment in this
+--   schema carried the same wrong section number from 0001 onwards.]
 --
 --   The HARD delete is the right-to-erasure path. It is performed by deleting
 --   the auth.users row (the single authoritative principal record). ON DELETE
 --   CASCADE makes that one deletion propagate to public.account, which in turn
 --   cascades through the existing 2a ownership FKs (guardianship, membership,
---   licence, optin, embedding, ... all declared ON DELETE CASCADE in 0001-0004),
---   cleaning up every dependent application + crypto artifact in one shot.
+--   licence, optin, ... all declared ON DELETE CASCADE in 0001-0004).
+--
+--   [CORRECTED BY 0135, AND THIS ONE IS NOT A TYPO. This paragraph used to end
+--   "... licence, optin, embedding, ... cleaning up every dependent application
+--   + crypto artifact in one shot", and supabase/README.md repeated it twice.
+--   IT IS FALSE, AND MEASURED TO BE FALSE: delete the auth.users row and
+--   public.person and public.embedding are both still there. public.person has
+--   NO account_id and NO foreign key to public.account — the only edge is the
+--   guardianship join table, and embedding/optin/content_key_wrap hang off the
+--   PERSON, not the account. So this cascade severs an account's link to the
+--   child it guards and leaves the child, and the child's face vector, standing.
+--   Reaching them is a decision about guardianship rather than a referential
+--   rule: public.purge_closed_accounts (0135) deletes a person, through the
+--   existing delete_person, when it removes their LAST guardianship, so a
+--   co-guarded child survives one guardian leaving. What is written below about
+--   the auth.users delete being the erasure TRIGGER is correct and unchanged;
+--   what was wrong was the claim about how far it reaches.]
 --
 --   So: auth.users delete == the hard-delete trigger; the grace window lives
 --   entirely in the soft-delete (closed_at) layer above it. ON DELETE CASCADE

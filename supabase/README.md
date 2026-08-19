@@ -386,6 +386,13 @@ and schema-qualifies all identifiers (no `function_search_path_mutable`).
 - **`on delete cascade`** down ownership edges (an account's memberships,
   a person's embeddings, a Click's premises, a version's wraps), so a
   hard-delete of a principal cleans up its dependent crypto artifacts.
+  **Read that as written: down *ownership* edges.** A person is not owned by an
+  account — `public.person` has no `account_id` and no FK to `public.account`,
+  and the only edge between them is the `guardianship` join table. So deleting
+  an account cascades its guardianships away and leaves the *person*, and the
+  person's embedding, standing. Reaching a child's face data is a decision about
+  guardianship, not a referential rule, and
+  [`0135`](migrations/0135_purge_closed_accounts.sql) is where it is taken.
 
 ## Assumptions where the spec was silent
 
@@ -440,12 +447,27 @@ itself, create an `account` row.)
   an `account` for a `sub` that has no `auth.users` row (it fails on the FK).
 - **`ON DELETE CASCADE` is the right-to-erasure hard-delete path.**
   `close_account()` is a **soft** delete (stamps `closed_at`; a 30-day grace
-  precedes erasure) and never touches `auth.users`, so the cascade does not fire
-  during the grace window. The **hard** delete is performed by deleting the
-  `auth.users` row; the cascade then removes `public.account`, which in turn
-  cascades through the existing 2a ownership FKs (memberships, guardianships,
-  licences, embeddings, …), cleaning up every dependent application and crypto
-  artifact in one shot.
+  precedes erasure — PROTOCOL.md §9.5 "Account close") and never touches
+  `auth.users`, so the cascade does not fire during the grace window. The
+  **hard** delete is performed by deleting the `auth.users` row; the cascade
+  then removes `public.account`, which in turn cascades through the existing 2a
+  ownership FKs (memberships, guardianships, licences, …).
+
+  **It does NOT clean up "every dependent application and crypto artifact in one
+  shot", and it never named embeddings correctly.** That claim stood here, and
+  in [`0012`](migrations/0012_auth_wiring.sql), from 2026 until
+  [`0135`](migrations/0135_purge_closed_accounts.sql) measured it. Deleting the
+  `auth.users` row leaves `public.person` and `public.embedding` standing:
+  `person` has no `account_id` and no FK to `account`, and the embedding hangs
+  off the *person*, so the cascade severs the account's link to the child and
+  leaves the child's face vector behind, unowned and unreachable.
+
+  `public.purge_closed_accounts` is the job that closes the gap. It deletes a
+  person (through the existing `delete_person`) when it removes their **last**
+  guardianship — a co-guarded child survives one guardian leaving — crypto-shreds
+  and deletes the departing account's own published blobs, and only then deletes
+  the `auth.users` row. It ships **disarmed**: it reports what it would do and
+  deletes nothing until `public.arm_account_purge` is called deliberately.
 
 ### Config that needs the Supabase dashboard for PRODUCTION (Carl's gate)
 
