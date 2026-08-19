@@ -49,11 +49,19 @@ scripts/apply-schema-functions.sh. The pair runs in that order inside one deploy
 `pending-migrations` is no longer only a refusal -- it is the POST-CONDITION that proves the
 migration applier did its job before a single function is allowed to land.
 
+THE OTHER APPLY PATH -- A DEVELOPER'S `supabase db reset`
+    seed-paths          assert that [db.seed] sql_paths in supabase/config.toml is EXACTLY
+                        `apply-order`, same files and same order. That list is the only thing
+                        `db reset` reads; the deploy path above never touches it, so drift
+                        between the two is invisible to CI and silent locally. `--write`
+                        regenerates the list rather than refusing.
+
 USAGE
     python3 scripts/sql_functions.py extract
     python3 scripts/sql_functions.py verify --live <staging-manifest.txt>
     python3 scripts/sql_functions.py manifest-sql
     python3 scripts/sql_functions.py apply-order
+    python3 scripts/sql_functions.py seed-paths [--write]
     python3 scripts/sql_functions.py lint
     python3 scripts/sql_functions.py migration-plan --ledger <ledger.txt>
     python3 scripts/sql_functions.py pending-migrations --ledger <ledger.txt>
@@ -66,10 +74,18 @@ import json
 import os
 import re
 import sys
+import tomllib
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIGRATIONS = os.path.join(REPO, "supabase", "migrations")
 FUNCTIONS = os.path.join(REPO, "supabase", "schema", "functions")
+CONFIG_TOML = os.path.join(REPO, "supabase", "config.toml")
+
+# config.toml spells the same files relative to supabase/, because that is the directory the
+# Supabase CLI resolves [db.seed] sql_paths against. apply_order() spells them relative to the
+# repo root. The two forms differ by exactly this prefix swap and nothing else.
+APPLY_ORDER_PREFIX = "supabase/"
+SEED_PATH_PREFIX = "./"
 
 
 # --------------------------------------------------------------------------------------
@@ -612,6 +628,152 @@ def apply_order():
     for s in sqlfns:
         visit(s)
     return [files[s] for s in plpgsql] + [files[s] for s in ordered]
+
+
+# --------------------------------------------------------------------------------------
+# The [db.seed] sql_paths list in supabase/config.toml
+# --------------------------------------------------------------------------------------
+#
+# WHY THIS IS A GATE AND NOT A README LINE.
+#
+# There are TWO consumers of the canonical function files and they read DIFFERENT sources:
+#
+#   scripts/apply-schema-functions.sh   asks apply_order() -- it reads the DIRECTORY, so it
+#                                       always ships every file. This is the staging deploy,
+#                                       and it is what CI exercises.
+#   `supabase db reset`                 reads the hand-maintained sql_paths list in
+#                                       supabase/config.toml, under [db.seed]. This is what a
+#                                       developer's local stack uses.
+#
+# Add a function file and forget the list and the two disagree. Nothing complains: `db reset`
+# seeds only what is listed, exits 0, and prints a success line. The developer gets a database
+# that is quietly missing functions, and every RPC that calls one fails later, somewhere
+# unrelated. CI stays green throughout, because CI never reads the list -- which is precisely
+# why the drift ran to ten files before anybody noticed.
+#
+# So the list is not documentation. It is a second copy of a generated fact, and the only safe
+# thing to do with a second copy is assert it against the first on every change.
+#
+# ORDER IS PART OF THE ASSERTION, not a tidiness preference. `language sql` bodies are resolved
+# at creation time, so one applied before its callee fails outright on a fresh database (see
+# apply_order above). Comparing the two as SETS would pass a list that cannot be applied.
+
+
+def seed_paths_expected():
+    """apply_order(), re-spelled the way config.toml has to spell it.
+
+    apply_order() yields repo-root-relative paths; [db.seed] sql_paths is resolved by the
+    Supabase CLI against supabase/. Same files, same order, one prefix swap.
+    """
+    out = []
+    for path in apply_order():
+        if not path.startswith(APPLY_ORDER_PREFIX):
+            raise RuntimeError(
+                "apply_order() yielded {!r}, which is not under {!r} -- the two path "
+                "spellings have diverged and this transform is no longer safe".format(
+                    path, APPLY_ORDER_PREFIX))
+        out.append(SEED_PATH_PREFIX + path[len(APPLY_ORDER_PREFIX):])
+    return out
+
+
+def seed_paths_actual(text):
+    """(enabled, [paths]) out of config.toml text. Fails loud rather than defaulting.
+
+    A missing [db.seed] block does not mean "no seeding configured, carry on" -- it means
+    `supabase db reset` produces a database with NO functions in it at all, which is the
+    loudest possible version of the defect this check exists to catch.
+    """
+    cfg = tomllib.loads(text)
+    seed = cfg.get("db", {}).get("seed")
+    if seed is None:
+        raise RuntimeError("supabase/config.toml has no [db.seed] block")
+    if "sql_paths" not in seed:
+        raise RuntimeError("supabase/config.toml [db.seed] has no sql_paths")
+    return bool(seed.get("enabled", False)), list(seed["sql_paths"])
+
+
+# The array is rewritten in place rather than re-serialised from the parsed document:
+# config.toml is mostly load-bearing PROSE (every [functions.*] block carries the reason its
+# verify_jwt is what it is), and the stdlib reads TOML but does not write it. This regex owns
+# exactly the `sql_paths = [` ... `]` span and nothing else, and --write re-parses the result
+# before saving, so a bad rewrite cannot replace a visible drift with an invisible one.
+_SEED_ARRAY_RE = re.compile(r"(?ms)^(sql_paths\s*=\s*\[[^\n]*\n)(.*?)^(\]\s*$)")
+
+
+def rewrite_seed_paths(text, paths):
+    """Return config.toml text with the sql_paths array replaced by `paths`, in order."""
+    m = _SEED_ARRAY_RE.search(text)
+    if not m:
+        raise RuntimeError(
+            "could not find the `sql_paths = [ ... ]` array in supabase/config.toml -- "
+            "refusing to guess where to write it")
+    body = "".join('  "{}",\n'.format(p) for p in paths)
+    return text[:m.start(2)] + body + text[m.end(2):]
+
+
+def seed_paths_report(expected, actual, enabled):
+    """Return the complaint lines. An empty list means the two agree exactly."""
+    problems = []
+    if not enabled:
+        # scripts/sql-test-rig.sh flips this to false for one `supabase start` and restores it
+        # on exit; a crash between those two points commits the disabled state, and from then
+        # on `db reset` creates zero functions while still exiting 0.
+        problems.append(
+            "[db.seed] enabled is not true -- `supabase db reset` would create NO functions")
+    expected_set, actual_set = set(expected), set(actual)
+    missing = [p for p in expected if p not in actual_set]
+    stale = [p for p in actual if p not in expected_set]
+    for p in missing:
+        problems.append("ON DISK, NOT LISTED  {} -- `db reset` silently omits it".format(p))
+    for p in stale:
+        problems.append(
+            "LISTED, NOT ON DISK  {} -- `db reset` fails on the missing file".format(p))
+    if len(actual) != len(actual_set):
+        for p in sorted(p for p in actual_set if actual.count(p) > 1):
+            problems.append("LISTED TWICE  {}".format(p))
+    if not problems and expected != actual:
+        first = next(i for i, (a, b) in enumerate(zip(expected, actual)) if a != b)
+        problems.append(
+            "ORDER DIFFERS at entry {} -- expected {}, found {}. `language sql` bodies are "
+            "resolved at creation time, so a wrong order breaks a fresh database.".format(
+                first + 1, expected[first], actual[first]))
+    return problems
+
+
+def seed_paths_cmd(write):
+    text = open(CONFIG_TOML, encoding="utf-8").read()
+    expected = seed_paths_expected()
+    enabled, actual = seed_paths_actual(text)
+    problems = seed_paths_report(expected, actual, enabled)
+
+    print("SEED  supabase/config.toml [db.seed] sql_paths")
+    print("  {} file(s) in supabase/schema/functions/".format(len(expected)))
+    print("  {} path(s) listed in config.toml".format(len(actual)))
+
+    if not problems:
+        print("  in step -- the list is exactly `apply-order`, in order.")
+        return 0
+
+    if not write:
+        for why in problems:
+            print("    REFUSED {}".format(why))
+        print("  Fix with:  python3 scripts/sql_functions.py seed-paths --write")
+        return 1
+
+    updated = rewrite_seed_paths(text, expected)
+    # Re-parse rather than trust the regex, and re-run the same report over the result.
+    enabled_after, actual_after = seed_paths_actual(updated)
+    still = seed_paths_report(expected, actual_after, enabled_after)
+    if still:
+        raise RuntimeError(
+            "rewrite did not converge -- refusing to save. Remaining: {}".format(still))
+    with open(CONFIG_TOML, "w", encoding="utf-8") as fh:
+        fh.write(updated)
+    print("  rewrote the list: {} path(s) before, {} after.".format(len(actual),
+                                                                    len(actual_after)))
+    for why in problems:
+        print("    FIXED {}".format(why))
+    return 0
 
 
 # --------------------------------------------------------------------------------------
@@ -1354,6 +1516,11 @@ def main():
     sub.add_parser("lint-migrations",
                    help="refuse what breaks one-transaction-per-file in supabase/migrations")
 
+    sp = sub.add_parser("seed-paths",
+                        help="assert config.toml [db.seed] sql_paths IS the apply order")
+    sp.add_argument("--write", action="store_true",
+                    help="rewrite the list in place instead of refusing")
+
     a = ap.parse_args()
     if a.cmd == "extract":
         extract(a.adr)
@@ -1393,6 +1560,8 @@ def main():
         for why in problems:
             print("    REFUSED {}".format(why))
         return 1
+    if a.cmd == "seed-paths":
+        return seed_paths_cmd(a.write)
     fns = scan()
     multi = {k: v for k, v in fns.items() if len([x for x in v if x["kind"] == "create"]) > 1}
     print("functions found: {} ({} redefined more than once)".format(len(fns), len(multi)))
