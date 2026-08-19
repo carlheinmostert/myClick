@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-08-18",
+    "updatedAt": "2026-08-19",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -4141,7 +4141,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -4605,7 +4605,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "68424746",
+      "tip": "bf6afa25",
       "deviceBuild": null
     },
     {
@@ -4614,7 +4614,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "03846a4e",
+      "tip": "c1f60b6c",
       "deviceBuild": null
     }
   ],
