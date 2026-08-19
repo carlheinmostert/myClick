@@ -60,8 +60,16 @@ test("THEY ARE OFFERED NO WAY BACK, BECAUSE THERE IS NOWHERE TO GO BACK TO", asy
   assert.equal(
     page.get("join-back").hidden,
     true,
-    "somebody in no Organisation was offered 'Back to your Organisations', which " +
+    "somebody in no Organisation was offered a rung to 'Your Organisations', which " +
       "only loops them back to this screen",
+  );
+  // A65: the rung sits in a breadcrumb nav now, and hiding only the rung leaves the
+  // nav's separator sitting under the heading as a bare "/" leading nowhere. Both are
+  // set from one value in main.js; this is what catches them coming apart.
+  assert.equal(
+    page.get("join-crumb").hidden,
+    true,
+    "the rung was hidden but the crumb around it was not, leaving a bare separator",
   );
 });
 
