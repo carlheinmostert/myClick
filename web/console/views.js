@@ -2266,10 +2266,25 @@ export function renderOverviewCards(dash, memberRows = null) {
     </div>`;
 }
 
-// Quiet breadcrumb. Overview: "Org · N members · M seats". Room: "Org / Room"
-// with Org linking back. No "Back to dashboard".
+// Quiet breadcrumb, and the FIRST rung is the way out of the Organisation (A65):
+//
+//   overview   Your Organisations / Greenfield Preparatory · 12 members · 48 seats
+//   room       Your Organisations / Greenfield Preparatory / Members
+//
+// THE PICKER RUNG IS UNCONDITIONAL, and this function is deliberately not told how
+// many Organisations the reader is in. A rung that appears on somebody's second
+// Organisation and not on their first is a rung nobody learns is there, and the
+// picker lists one Organisation perfectly well. The full reasoning, and the older
+// rule it replaced, is recorded against #org-crumb in index.html.
+//
+// Both rungs are BUTTONS carrying data-act, dispatched by the listener on #org-crumb
+// in main.js: the crumb sits outside #admin-region -- a plain member gets a header
+// and a crumb and nothing else -- so it cannot ride the admin region's dispatcher.
 export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
   const name = escapeHtml(orgName ?? "");
+  const picker =
+    `<button type="button" class="crumb-link" data-act="back-picker">Your Organisations</button>` +
+    `<span class="sep">/</span>`;
   if (!room || room === "overview") {
     const meta = [];
     if (memberCount != null && memberCount !== "") meta.push(`${escapeHtml(memberCount)} members`);
@@ -2277,11 +2292,11 @@ export function renderOrgCrumb({ orgName, room, memberCount, seatCount }) {
     const metaHtml = meta.length
       ? `<span class="meta">· ${meta.join(" · ")}</span>`
       : "";
-    return `<span class="here">${name}</span>${metaHtml}`;
+    return `${picker}<span class="here">${name}</span>${metaHtml}`;
   }
   const roomLabel =
     room === "licenses" ? "Licenses" : room === "members" ? "Members" : room === "audit" ? "Audit log" : String(room);
-  return `<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
+  return `${picker}<button type="button" class="crumb-link" data-act="back-overview">${name}</button><span class="sep">/</span><span class="here">${escapeHtml(roomLabel)}</span>`;
 }
 
 // ---------------------------------------------------------------------------

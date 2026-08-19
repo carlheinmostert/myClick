@@ -55,16 +55,36 @@
          claim about the reader, and the fixed one was false for them. -->
     <section id="screen-join" hidden>
       <h1 id="join-title">You are not in an Organisation yet</h1>
+      <!-- A65. THE SAME RUNG AS #org-crumb, not a second way of saying the same
+           thing. This control and the console breadcrumb do ONE job -- get you back
+           to the Organisations you are in -- and they used to do it with different
+           chrome in different places: a quiet button reading "Back to your
+           Organisations", parked in the form's button row beside Join, against a
+           breadcrumb rung elsewhere. Same class, same words and the same position
+           under the heading, so the two screens stop disagreeing.
+
+           IT IS STILL CONDITIONAL, AND THAT IS NOT THE DISAGREEMENT COMING BACK.
+           #org-crumb's rung is unconditional because a room cannot be reached
+           except from inside an Organisation. This screen is ALSO shown to somebody
+           who is in none, and for them there is nowhere to go back to -- the rung
+           would only loop them to this screen again. main.js hides the nav and the
+           rung inside it from one value: hide only the rung and a bare "/" is left
+           sitting under the heading.
+
+           IT LEADS TO THE ARRIVAL ROUTE, NOT STRAIGHT TO THE PICKER. Declining an
+           invitation puts somebody with exactly one Organisation into it, the way
+           signing in does; main-invite-decline.test.mjs names that decision. -->
+      <nav class="crumb" id="join-crumb" aria-label="Breadcrumb" hidden>
+        <button type="button" class="crumb-link" id="join-back" hidden>Your Organisations</button>
+        <span class="sep">/</span>
+        <span class="here">Invitation</span>
+      </nav>
       <p class="lede">If somebody sent you a code, put it in here. Otherwise, ask whoever runs your Organisation to invite you.</p>
       <form id="join-form" novalidate>
         <label for="join-code">Invitation code</label>
         <input id="join-code" name="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000" />
         <div>
           <button class="btn" id="join-button" type="submit">Join</button>
-          <!-- Only for somebody who already belongs somewhere. Without it, an
-               invitation link they decline -- or one the server refuses -- leaves
-               them on a screen with no way back to the Organisations they are in. -->
-          <button class="btn quiet" id="join-back" type="button" hidden>Back to your Organisations</button>
         </div>
       </form>
       <p class="hint">
@@ -86,7 +106,28 @@
         <h1 id="org-name"></h1>
         <span class="role" id="org-role"></span>
       </div>
-      <!-- Quiet tool: org name → overview, then / room. No "Back to dashboard". -->
+      <!-- A65, 2026-08-19. THE FIRST RUNG IS THE WAY OUT, AND IT IS SHOWN ALWAYS.
+           The crumb is written by renderOrgCrumb as
+           "Your Organisations / Org" on the overview and
+           "Your Organisations / Org / Room" inside a room.
+
+           THIS REPLACES THE RULE THAT USED TO BE WRITTEN HERE -- "quiet tool: org
+           name -> overview, then / room; no Back to dashboard". That rule was
+           sound when this console was one surface with one thing on it. It is now
+           three rooms, an Organisation picker and a join screen, and going into an
+           Organisation stranded you: no room, and no plain member's screen, led
+           back to the list of Organisations you are in. The join screen higher up
+           this file had already contradicted the rule for exactly that reason --
+           it refuses to leave somebody "on a screen with no way back to the
+           Organisations they are in" -- so the console was arguing with itself.
+
+           SHOWN ALWAYS, not only for somebody who administers more than one.
+           A control that appears on the second Organisation and not the first is a
+           control nobody learns, and the picker lists one Organisation perfectly
+           well: main.js skips it on the way IN, which is a decision about not
+           making somebody choose from a list of one, not about the screen being
+           unavailable. It stays a rung rather than becoming a button because a
+           button is the "Back to dashboard" this console still does not want. -->
       <nav class="crumb" id="org-crumb" aria-label="Breadcrumb"></nav>
 
       <!-- Carries the plain-member and suspended-Organisation explanations. Both
