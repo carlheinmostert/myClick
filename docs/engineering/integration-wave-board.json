@@ -4184,8 +4184,12 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Corrects a FALSE load-bearing published claim. Store/help-contract.yaml 'a-tightened-rule-reaches-clips-already-developed' says 'Nothing is re-rendered behind your back... you still choose when to take it'. The code does the opposite: ViewfinderModel.swift:995 hands reRendersOwedOnLaunch straight to videoRenderWorker.enqueue at launch, unasked, and the clip is not playable while it runs. Review/help-contract.yaml 'video-renders-catch-up-with-a-tightened-rule' has the right outcome but the wrong trigger (says 'opening the Light Table'; it is the launch drain, before the Light Table is opened). Both facts also cite evidence that does not cover the automatic half - the only cited test, RuleEpochReconcileTests, asserts journal bits only; ReDevelopChromeSessionTests proves the UI half and is cited by neither. Wording being derived+refuted before anything is written. Branch not yet pushed.",
-          "onDeviceBuild": "Not merged"
+          "notes": "DONE - PR #1243. Corrected a FALSE load-bearing published claim: Store contract said 'Nothing is re-rendered behind your back... you still choose when to take it'; ViewfinderModel init hands reRendersOwedOnLaunch to videoRenderWorker.enqueue at launch, unasked. Review contract had the right outcome, wrong trigger (opening the Light Table only MARKS; the enqueue is launch-only). Both statements rewritten via derive(3 lenses) -> draft -> refute(3 skeptics each); both drafts refuted 3/3 across 41 clause objections, second pass survived. Evidence lists corrected - the automatic render had NO evidence behind it. 12 honest limits added. Stale 'Run once at launch' comment fixed. Projection 121 facts, 0 gaps. NO app behaviour change. SEPARATELY: the verification surfaced 5 real defects in shipped behaviour, NOT filed anywhere yet - awaiting Carl. Worst: the publish flick and save-to-Photos are not held back mid-catch-up, so the superseded looser-rule version can cross the leak boundary while the correction is still rendering.",
+          "onDeviceBuild": "Not merged",
+          "pr": 1243,
+          "prs": [
+            1243
+          ]
         }
       ]
     },
@@ -4673,7 +4677,7 @@
           "mergedAtSha": "22424660"
         }
       ],
-      "tip": "bf6afa25",
+      "tip": "c882bd6c",
       "deviceBuild": null
     },
     {
@@ -4682,7 +4686,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0a8bff2d",
+      "tip": "cdc67956",
       "deviceBuild": null
     }
   ],
