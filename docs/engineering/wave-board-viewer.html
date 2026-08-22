@@ -4407,7 +4407,7 @@
           "featureBranch": "feat/org-portal",
           "base": "staging",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-org-portal",
           "tests": [
             {
@@ -4655,8 +4655,8 @@
             "count": 57,
             "building": 0
           },
-          "notes": "PROMOTED TO STAGING 2026-08-17 as 68424746 (merge commit, PR #1210). ALL NINE CHECKS GREEN AT MERGE, nothing overridden: Build & test (iOS simulator) PASS at 11m31s of real work, SQL 60/60, console + shared 540/85, Portal E2E, Help contract, migration ordinals, migration plan logic, function redefinition diff, sql-test-rig self-tests. THERE WAS NO TEST WALL - every earlier iOS failure was infrastructure. One runner communication drop at 10:36 (three hours before GitHub's incident, a genuine one-off and the only such run in 200), then repeated HTTP 429 from codeload during GitHub's critical incident of 2026-08-17 13:40Z, whose own wording was 'archive downloads ... approximately 50% error rate' - exactly actions/checkout. MIGRATIONS 0129/0130/0131 WERE ALREADY APPLIED to staging before the merge, via tag apply-staging-2026-08-17-1, which was A36's new mechanism working on its first real use: schema plus edge functions, no app ship, TestFlight job correctly skipped. CARL'S REMAINING STEPS: (1) deploy the console with scripts/deploy-console.sh from a clean staging tip - the new console is NOT in front of anyone until this happens; (2) then A-T27, A-T28, A-T30 and A-T31 are runnable. A-T29 stays parked for A45. NOTE two items are now verified by automated UI runs rather than awaiting a device: A38 (invite sheet, three states screenshotted on the simulator via the DEBUG rig) and A40 (iris + ladder, measured in a real browser - 15 glyphs, canonical geometry, blade rotation moving between samples, density pins all met). A34's RENDERING is verified too and found a defect (top-up columns welded at zero pixels, filed separately); its ORDER flow still needs staging credentials.",
-          "onDeviceBuild": "Not merged",
+          "notes": "PROMOTED TO STAGING 2026-08-22 as c882bd6c (merge commit, PR #1242) - the combined Organisation console wave, waves two and three, from integ/org-console-waves-2-and-3 @ 068eb39f. ALL TEN CHECKS GREEN AT MERGE, nothing overridden: Build & test (iOS simulator) PASS 7m20s with 4367 tests executed / 2 skipped / 0 failures (count read from the log, not the tick), SQL tests 2m32s, sql-test-rig self-tests 1m47s, Portal E2E, Console tests, Help contract, Function redefinition diff, Migration ordinals, Migration plan logic, Seed sql_paths. HELP GATE FIRED GENUINELY for the first time (wave one passed it vacuously because web/console/** was never in the inventory) - satisfied by myclick-help PR #99, a generated 278-line projection delta adding the organisation-console contract (15 facts, 4 load-bearing) plus one fact each on app-shell, clicks-membership-premises, recognition-context and stream-publish-receive. Impact check exit 0 with NO exemption. SCHEMA: a plan-only schema-check-2026-08-22-1 tag was pushed FIRST against the live staging ledger and named exactly the contiguous four (0134-0137); then apply-staging-2026-08-22-1 applied them for real, stamped each, applied 238 canonical function files in one transaction (live=238 canonical=238) and deployed edge functions. TestFlight correctly skipped. CONSOLE DEPLOYED from the clean staging tip: build 2638 -> 2695, sha c882bd6c, myclick.camera aliased on the myclick-web project, passkey canary application/json. NO TESTFLIGHT BUILD - ios/ genuinely changed (eleven files carrying A10 and 0134), so the iOS work SITS ON STAGING UNSHIPPED and needs a separate decision. STILL WAITING ON CARL: service_role key (the saved one is an anon key, so the portal suite cannot sign in), one streaming seat on 'A19 Portal E2E', a Resend webhook endpoint with RESEND_WEBHOOK_SECRET, and board tests A-T32..A-T51 still Pending. 0135 purge_closed_accounts SHIPS DISARMED - it reports and deletes nothing until arm_account_purge is called deliberately.",
+          "onDeviceBuild": null,
           "branches": [
             {
               "branch": "feat/org-portal",
@@ -4862,13 +4862,15 @@
             }
           ],
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_org-console-tranche-a.md",
-          "pr": 1210,
+          "pr": 1242,
           "prs": [
             1103,
             1186,
-            1210
+            1210,
+            1242
           ],
-          "mergedAtSha": "22424660"
+          "mergedAtSha": "22424660",
+          "build": "2695"
         }
       ],
       "tip": "c882bd6c",
@@ -4880,7 +4882,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cdc67956",
+      "tip": "3aa2eafc",
       "deviceBuild": null
     }
   ],
