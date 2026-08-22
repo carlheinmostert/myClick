@@ -508,22 +508,9 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         return stats
     }
 
-    /// A87 — HOW HARD THE CORROBORATION FLOOR IS BITING ON THIS TIMELINE. Both numbers are derived by asking
-    /// `shouldObscure` itself, so the count and the render cannot disagree about which observations the floor
-    /// demoted.
-    ///
-    /// IT IS NOT DIAGNOSTIC, WHATEVER THIS HEADER USED TO SAY. A89's `EncryptedPocketStore.reconcileRuleEpoch`
-    /// SELECTS re-developments off exactly these two fields and nothing else: either one above zero means the
-    /// rule reaches this clip and it is re-rendered; both zero means the clip is re-stamped with the current
-    /// epoch WITHOUT re-rendering. Change what these count and you change which finished renders are left
-    /// carrying an older rule's pixels — so treat any edit here as a change to the leak boundary, not to a
-    /// meter.
-    ///
-    /// AND READ ITS SCOPE AS A LIMIT, NOT A DETAIL, because the selector inherits it. This walks KEPT,
-    /// NON-EDITORIAL tracks and OBSERVED frames only. It never walks an obscure track, it never walks a gap
-    /// frame, and it never calls `obscuringBox` — so whatever the render decides on those, including the A67
-    /// trailing hold that `VideoTrack.maxHeldMisses` also governs, is outside what these numbers can see.
-    /// "Both zero" is a statement about observations on kept tracks; it is not a statement about every pixel.
+    /// A87 — HOW HARD THE CORROBORATION FLOOR IS BITING ON THIS TIMELINE. Diagnostic only: nothing renders
+    /// off these numbers, and both are derived by asking `shouldObscure` itself, so the count and the
+    /// render cannot disagree about which observations the floor demoted.
     struct ClearanceStats: Equatable, Sendable {
         /// Observations on kept, non-editorial tracks that render OBSCURED purely because they carry no
         /// evidence of their own (`VideoTrack.carriesOwnEvidence`) and no bridge spans them — the frames
