@@ -90,13 +90,24 @@ implemented:
       tests:
       - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
   - id: a-tightened-rule-reaches-clips-already-developed
-    statement: When the rule that decides which faces stay clear is tightened, the clips you have already
-      developed are not left behind on the old one. The next time the app opens it reads each finished clip's
-      own frame-by-frame record and asks whether the new rule would actually change it. A clip it would change
-      is marked as owing a fresh develop — the same ask you could have made yourself, and you still choose when
-      to take it. A clip the new rule provably would not change is left exactly as it is and recorded as already
-      current, so it is not re-examined on every launch for the rest of its life. Nothing is re-rendered behind
-      your back and nothing you already have is taken away.
+    statement: >-
+      When an app update moves the rule that decides how much proof a face needs, and how far that proof
+      stretches, before it is shown clear in a clip, the clips already finished on your Light
+      Table are not left behind on the old one. A finished clip carries its own frame-by-frame record of
+      what the camera saw and a note of which rule its picture already matches, and where both are there
+      myClick can ask — without unsealing the clip — whether today's rule reaches its pixels anywhere.
+      Where it does not, the clip is left exactly as it is and its note is brought up to date, so it is
+      not weighed again on every open for as long as that rule stands. Where it does, the clip is
+      written down as owing a fresh develop, and myClick takes that develop itself, in the background,
+      the next time you open the app. It does not wait to be asked, and it does not wait for you to open
+      the Light Table — a clip still showing a face today's rule would cover is the whole reason any of
+      this exists. One kind of clip is deliberately left out: one whose last develop failed, because re-
+      running what has already failed only fails again, and the way back is the Retry on the clip
+      itself. Your own choices ride along — who is shown and who is blurred is replayed from the clip's
+      own record rather than worked out again, so anyone you chose to show or blur stays as you chose.
+      The sealed original is never touched, and a clip counts as brought up to date only once the new
+      version has actually landed, so force-quitting part-way loses nothing: the clip is still owed a
+      develop, and the next launch takes it up again.
     load_bearing: true
     roles:
     - photographer
@@ -104,11 +115,48 @@ implemented:
     - capture-review
     evidence:
       code:
+      - ios/MyClick/Camera/VideoVerdictRuleEpoch.swift
       - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
       - ios/MyClick/Store/Pocket/PocketJournal.swift
+      - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
+      - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+      - ios/MyClickTests/Video/VideoClearCorroborationFloorTests.swift
   honest_limits:
+  - >-
+    A clip whose last develop failed is left alone when the rule moves. myClick will not re-run on its
+    own something that has already failed; the way back is the Retry on the clip. Choosing to keep the
+    version you have puts the notice down but does not settle it — the clip's note is still out of date,
+    so the next time you open the app it is written down as owing a develop again.
+  - >-
+    A finished clip whose own frame-by-frame record cannot be read is left untouched and looked at again
+    the next time the app opens, rather than being guessed about either way. Nothing on screen says so,
+    and Render again is not offered on such a clip either, so there is no way to bring it up to date by
+    hand.
+  - >-
+    A clip finished before clips began carrying a note of which rule they match counts as unknown rather
+    than current, so it is examined exactly as an out-of-date one would be. That is deliberate, because
+    the safe reading of not knowing is to look.
+  - >-
+    Only the clip's own record is re-read; who myClick decided each person was is not worked out again.
+    So a change to how it decides who someone is does not reach clips already finished — only a change
+    to how it treats the faces it already found.
+  - >-
+    The check is whether today's rule reaches a clip, not whether the picture would come out different.
+    So a clip can be developed again for nothing. And when the rule is loosened rather than tightened, a
+    clip can be recorded as up to date while keeping blur today's rule would not apply.
+  - >-
+    What a face is covered with is chosen fresh each time. If the obscure style has been changed since a
+    clip was developed, a catch-up repaints that clip in the current style.
+  - >-
+    This changes the copy on this phone. Copies already sent out — saved to Apple Photos, or published
+    into a Click — are not reached and keep the picture they left with. A clip already saved to Photos
+    is not saved again either, so the corrected version stays on the Light Table.
   - Encrypted working items persist until their lifecycle completes or the user discards them.
   - A finished clip whose frame-by-frame record cannot be read is left untouched when the rule tightens, and
     looked at again the next time the app opens, rather than being guessed about either way.
