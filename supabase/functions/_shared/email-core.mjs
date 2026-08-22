@@ -90,6 +90,83 @@ export const RESERVED_RECIPIENT_DOMAINS = Object.freeze([
   "example.org",
 ]);
 
+// ---------------------------------------------------------------------------
+// THE TEST-RIG REFUSAL
+// ---------------------------------------------------------------------------
+// A SECOND REFUSAL, ON THE SAME PRINCIPLE AND IN THE SAME PLACE. The reserved-name
+// guard above protects the sending domain from bounces. This one protects PEOPLE from
+// the rig: an Organisation flagged is_test_rig may only mail Resend's sandbox.
+//
+// WHAT IT IS FOR, PRECISELY. The rig already picks sandbox addresses for the two
+// recipients it invents -- the invitee and the billing address -- and the comment on
+// the latter says why: "nothing mails it yet" is the assumption that put the invitee
+// address on the bounce list. It was right, and it did not go far enough. The rig also
+// mails recipients it does NOT invent: licence-allocate-return climbs the ladder on the
+// admin self by design, so every run mails whatever real address that account carries.
+// On 2026-08-22 that sent a live "has stopped funding your Streaming licence" notice to
+// a real inbox. Nothing bounced, so no existing guard had anything to say about it.
+//
+// WHY THE FLAG AND NOT AN ADDRESS ALLOWLIST. The rig's members are ordinary accounts
+// with ordinary addresses; there is nothing about one to recognise. is_test_rig is the
+// only thing that knows this Organisation is not real, so it is the only honest
+// predicate. It is read off the claim RPC, which already joins public.organisation.
+//
+// INERT IN PRODUCTION, BY CONSTRUCTION. A real Organisation has is_test_rig false and a
+// personal account notice carries no organisation at all, so both read as "not a rig"
+// and the guard returns without looking at the address. It can only ever fire on a row
+// somebody deliberately flagged.
+//
+// IT FAILS LOUD, exactly like its sibling: a throw, turned into a TERMINAL send result,
+// landing in email_last_error where a person reads it. A rig mailing a real person is
+// not a bad minute to retry -- it is a fixture that needs fixing.
+// ---------------------------------------------------------------------------
+
+// Resend's own sandbox domain. delivered@, bounced@ and complained@ on it are addresses
+// Resend documents as safe to send to; a plus-tag makes each send unique without
+// leaving the sandbox. Sub-domains are NOT accepted -- resend.dev.example.com is not
+// Resend's, and a suffix check that let it through would be the whole hole again.
+export const SANDBOX_RECIPIENT_DOMAIN = "resend.dev";
+
+/** -> true when the address is inside Resend's sandbox domain. */
+export function isSandboxRecipient(address) {
+  const value = String(address ?? "").trim().toLowerCase();
+  const at = value.lastIndexOf("@");
+  if (at < 0) return false;
+  // Same trailing-root-dot normalisation as reservedRecipientLabel, for the same reason.
+  const domain = value.slice(at + 1).replace(/\.+$/, "");
+  return domain === SANDBOX_RECIPIENT_DOMAIN;
+}
+
+// Its own class, for the same reason UnsendableRecipientError has one: email.ts must be
+// able to tell a rig refusal from a genuine defect, and both from a bad address.
+export class RigRecipientError extends Error {
+  constructor(recipient, organisationName) {
+    super(
+      `email: refusing to send to ${recipient} - ${organisationName ?? "this Organisation"} ` +
+        `is flagged is_test_rig, and a test Organisation may only mail Resend's ` +
+        `${SANDBOX_RECIPIENT_DOMAIN} sandbox. A real address here means the rig is ` +
+        `about to mail a real person; give the fixture a sandbox address instead`,
+    );
+    this.name = "RigRecipientError";
+    this.recipient = recipient;
+    this.organisationName = organisationName ?? null;
+  }
+}
+
+/**
+ * Throws RigRecipientError when a test-rig Organisation is about to mail outside the
+ * sandbox. A delivery with no rig flag, or the flag false, returns without inspecting
+ * the address at all.
+ */
+export function assertRigRecipientIsSandboxed(delivery) {
+  if (delivery?.organisation_is_test_rig !== true) return delivery;
+  if (isSandboxRecipient(delivery.recipient_email)) return delivery;
+  throw new RigRecipientError(
+    String(delivery.recipient_email ?? "").trim(),
+    delivery.organisation_name,
+  );
+}
+
 // Its own class so email.ts can tell THIS refusal apart from the other things a build
 // can throw (a missing organisation name, an unparseable occurred_at). Those are
 // defects to surface as defects; this one is a known-terminal address, and the two
@@ -543,6 +620,9 @@ export function buildOrganisationInvitationResendRequest(delivery, apiKey, baseO
   // address in a reserved name can only hard-bounce, and the bounce is charged to the
   // domain that will carry real invitations.
   assertSendableRecipient(delivery.recipient_email);
+  // And see THE TEST-RIG REFUSAL: a flagged Organisation may only mail the sandbox.
+  // Inert on every real Organisation, so this costs a boolean read in production.
+  assertRigRecipientIsSandboxed(delivery);
   // held_product is the seat ACTUALLY reserved for this invitation (A28), read off
   // the licence row by claim_organisation_invitation_emails. Undefined on a delivery
   // shape that predates A28 is read as "no licence", which is the honest reading:
@@ -710,6 +790,10 @@ export function buildResendRequest(delivery, apiKey, opts = {}) {
   // See THE RESERVED-NAME REFUSAL above. Same guard as the invitation builder, because
   // the protection is of the SENDING DOMAIN and both lanes sign with it.
   assertSendableRecipient(delivery.recipient_email);
+  // See THE TEST-RIG REFUSAL. THIS is the lane that carried the live notice to a real
+  // inbox on 2026-08-22 -- the sponsorship-withdrawal mail the rig sends to the admin
+  // self every time licence-allocate-return runs.
+  assertRigRecipientIsSandboxed(delivery);
   return {
     url: resolveResendEndpoint(opts.getEnv),
     init: {

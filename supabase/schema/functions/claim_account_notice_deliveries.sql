@@ -50,6 +50,12 @@ returns table (
     channel              text,
     organisation_id      uuid,
     organisation_name    text,
+    -- Carried so the sender can refuse to mail a real person on a rig's behalf. It is
+    -- read, not decided, here: the refusal itself lives in email-core.mjs beside the
+    -- reserved-name one, because that is the single function every send passes through.
+    -- NOT NULL-able by construction below: a missing organisation reads as false, which
+    -- is the safe reading -- a personal notice with no organisation is not a rig send.
+    organisation_is_test_rig boolean,
     recipient_email      text,
     occurred_at          timestamptz,
     undeliverable_reason text
@@ -95,6 +101,9 @@ begin
            u.channel,
            u.organisation_id,
            o.name,
+           -- coalesce, not the bare column: o is LEFT joined, so a notice with no
+           -- organisation yields NULL, and NULL is not "this is a rig". False is.
+           coalesce(o.is_test_rig, false),
            -- auth.users.email is `character varying` and this function declares
            -- `recipient_email text`; plpgsql type-checks RETURN QUERY strictly, so
            -- without the cast every call raises "structure of query does not match

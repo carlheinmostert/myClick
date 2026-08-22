@@ -13,6 +13,7 @@ import {
   buildResendRequest,
   classifyEmailFailure,
   readResendMessageId,
+  RigRecipientError,
   UnsendableRecipientError,
 } from "./email-core.mjs";
 
@@ -38,6 +39,10 @@ export {
   RESERVED_RECIPIENT_TLDS,
   reservedRecipientLabel,
   resolveResendEndpoint,
+  RigRecipientError,
+  isSandboxRecipient,
+  SANDBOX_RECIPIENT_DOMAIN,
+  assertRigRecipientIsSandboxed,
   UnsendableRecipientError,
 } from "./email-core.mjs";
 
@@ -49,6 +54,9 @@ export interface AccountNoticeDelivery {
   channel: string;
   organisation_id: string | null;
   organisation_name: string | null;
+  // True only on an Organisation somebody deliberately flagged is_test_rig. The
+  // builder refuses to mail anything outside Resend's sandbox when it is set.
+  organisation_is_test_rig?: boolean;
   recipient_email: string | null;
   occurred_at: string;
   // Set by claim_account_notice_deliveries when the row must NOT be sent:
@@ -61,6 +69,9 @@ export interface OrganisationInvitationDelivery {
   invitation_id: string;
   organisation_id: string | null;
   organisation_name: string | null;
+  // True only on an Organisation somebody deliberately flagged is_test_rig. The
+  // builder refuses to mail anything outside Resend's sandbox when it is set.
+  organisation_is_test_rig?: boolean;
   recipient_email: string | null;
   occurred_at: string;
   undeliverable_reason: string | null;
@@ -112,7 +123,14 @@ function denoGetEnv(name: string): string | undefined {
 // It catches THIS class only. Every other build failure -- a missing organisation name,
 // an unparseable occurred_at -- still throws, because those are defects and must stay
 // loud rather than being reshaped into a tidy delivery outcome.
+//
+// THE RIG REFUSAL IS TERMINAL ON THE SAME REASONING. A test Organisation pointed at a
+// real address will still be pointed at it in an hour; retrying only mails that person
+// five times instead of once. Same status 0 -- the send never reached Resend.
 function unsendableRecipientResult(error: unknown): EmailSendResult | null {
+  if (error instanceof RigRecipientError) {
+    return { ok: false, status: 0, retry: false, reason: error.message };
+  }
   if (!(error instanceof UnsendableRecipientError)) return null;
   return { ok: false, status: 0, retry: false, reason: error.message };
 }
