@@ -4233,6 +4233,21 @@
             1248
           ],
           "mergedAtSha": "60f5c10f"
+        },
+        {
+          "label": "N",
+          "featureBranch": "docs/camera-comment-repairs",
+          "base": "integ/post-2217-wave",
+          "mergeTarget": "integ/post-2217-wave",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-camera-comments",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -4751,7 +4766,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5c4b3831",
+      "tip": "7fad3d54",
       "deviceBuild": null
     }
   ],
