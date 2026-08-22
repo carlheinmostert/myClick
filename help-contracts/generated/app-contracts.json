@@ -1932,6 +1932,19 @@
             "help"
           ],
           "statement": "Review annotations are loaded separately and are not embedded in the public Help pack."
+        },
+        {
+          "hash": "850f8c525aab1b368809f23666699b529188cef3cb0a0df7df8196e3e09aa558",
+          "id": "shell-wears-the-web-brand",
+          "load_bearing": false,
+          "roles": [
+            "member",
+            "new"
+          ],
+          "screens": [
+            "help"
+          ],
+          "statement": "The Help site is drawn in the same colours and lettering as the rest of the myClick website, so moving from the front page into Help does not read as arriving at a different product. It follows whichever of light or dark your device is set to, and switches with it. The hand-drawn teaching pictures keep their own pale drawing board in both settings, because a diagram is easier to read on paper than on glass."
         }
       ],
       "failures": [],
@@ -1943,7 +1956,8 @@
         "icons": []
       },
       "honest_limits": [
-        "Help prose remains human-authored and review-first."
+        "Help prose remains human-authored and review-first.",
+        "The teaching pictures still carry the colours they were drawn in, so their marker strokes do not match the accent the rest of the page uses. Redrawing them is a change to the drawing style itself rather than to the page around them."
       ],
       "id": "web-help-shell",
       "mental_model": "The shell reads atoms, hubs and articles from a built pack; Review Mode remains private metadata.",

@@ -22,7 +22,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Source+Sans+3:wght@400;600&family=Source+Serif+4:wght@600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="help-theme.css" />
+  <link rel="stylesheet" href="help-theme.css?v=df8ba94a" />
+  <script src="build-id.js"></script>
 </head>
 <body>
   <div class="help-shell">
@@ -31,30 +32,29 @@
       <p class="help-lede">
         Product how-to for parents and schools — what a Click is, how photographing and receiving work, and how to run things without inventing a second wiki.
       </p>
-      <nav class="help-nav" aria-label="Help shortcuts">
-        <a href="#hubs">Hubs</a>
-        <a href="#articles">Reading paths</a>
-        <a href="hub.html">Browse by hub</a>
-      </nav>
+      <div class="help-segment" role="tablist" aria-label="Browse mode">
+        <button type="button" role="tab" id="tab-hubs" data-mode="hubs" aria-pressed="true" aria-controls="hub-grid">
+          Hubs
+        </button>
+        <button type="button" role="tab" id="tab-paths" data-mode="paths" aria-pressed="false" aria-controls="article-list">
+          Reading paths
+        </button>
+      </div>
     </header>
 
-    <section id="hubs" aria-labelledby="hubs-heading">
-      <h2 id="hubs-heading" class="visually-hidden" style="position:absolute;left:-9999px">Hubs</h2>
-      <ul class="hub-grid" id="hub-grid"></ul>
-    </section>
-
-    <section id="articles" style="margin-top: var(--help-space-7); max-width: var(--help-max)">
-      <h2 style="font-family: var(--help-font-display); font-size: var(--help-size-h2)">Reading paths</h2>
-      <ul class="atom-list" id="article-list"></ul>
+    <section id="hubs" class="help-browse" aria-labelledby="panel-label">
+      <p class="help-panel-label" id="panel-label">Browse by hub</p>
+      <ul class="hub-grid" id="hub-grid" role="tabpanel" aria-labelledby="tab-hubs"></ul>
+      <ul class="hub-grid path-grid" id="article-list" role="tabpanel" aria-labelledby="tab-paths" hidden></ul>
     </section>
 
     <footer class="help-footer">
       <p>Content pack loaded from <code id="pack-label">…</code>. Private corpus until ready; Assistant allowlisted to this pack only.</p>
     </footer>
   </div>
-  <script src="app.js"></script>
-  <script src="review-core.js"></script>
-  <script src="review.js"></script>
+  <script src="app.js?v=cf5c20f0"></script>
+  <script src="review-core.js?v=651d08c1"></script>
+  <script src="review.js?v=ffc49caa"></script>
   <script>
     HelpApp.mountIndex();
   </script>

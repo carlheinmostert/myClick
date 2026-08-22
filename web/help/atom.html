@@ -22,23 +22,42 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Source+Sans+3:wght@400;600&family=Source+Serif+4:wght@600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="help-theme.css" />
+  <link rel="stylesheet" href="help-theme.css?v=df8ba94a" />
+  <script src="build-id.js"></script>
 </head>
 <body>
-  <div class="help-shell">
-    <nav class="help-nav" aria-label="Breadcrumb">
-      <a href="index.html">Help</a>
-    </nav>
-    <main class="help-main" id="main">
-      <p>Loading…</p>
-    </main>
+  <div class="help-shell" id="help-shell">
+    <div class="help-topbar">
+      <nav class="help-nav" aria-label="Breadcrumb">
+        <a href="index.html">Help</a>
+      </nav>
+      <div class="help-top-actions">
+        <button type="button" class="help-outline-toggle" id="outline-toggle" hidden aria-expanded="false">
+          In this hub
+        </button>
+      </div>
+    </div>
+    <div class="help-body" id="help-body">
+      <aside class="help-outline-rail" id="outline-rail" hidden aria-label="Outline"></aside>
+      <main class="help-main" id="main">
+        <p>Loading…</p>
+      </main>
+    </div>
     <footer class="help-footer">
       <p>Tap diagram hotspots to open related topics. Diagrams teach relationships; screenshots (rare) teach controls.</p>
     </footer>
   </div>
-  <script src="app.js"></script>
-  <script src="review-core.js"></script>
-  <script src="review.js"></script>
+  <div class="help-drawer-backdrop" id="outline-drawer-backdrop" hidden></div>
+  <aside class="help-outline-drawer" id="outline-drawer" aria-hidden="true" aria-label="Outline">
+    <div class="help-drawer-head">
+      <strong id="outline-drawer-title">In this hub</strong>
+      <button type="button" class="help-drawer-close" id="outline-drawer-close">Close</button>
+    </div>
+    <div id="outline-drawer-body"></div>
+  </aside>
+  <script src="app.js?v=cf5c20f0"></script>
+  <script src="review-core.js?v=651d08c1"></script>
+  <script src="review.js?v=ffc49caa"></script>
   <script>
     HelpApp.mountAtom();
   </script>

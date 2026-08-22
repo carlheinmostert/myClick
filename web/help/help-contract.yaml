@@ -38,8 +38,27 @@ implemented:
       - web/help/review.js
       - web/help/review-core.js
       tests: []
+  - id: shell-wears-the-web-brand
+    statement: The Help site is drawn in the same colours and lettering as the rest of the myClick
+      website, so moving from the front page into Help does not read as arriving at a different
+      product. It follows whichever of light or dark your device is set to, and switches with it.
+      The hand-drawn teaching pictures keep their own pale drawing board in both settings, because
+      a diagram is easier to read on paper than on glass.
+    load_bearing: false
+    roles:
+    - new
+    - member
+    screens:
+    - help
+    evidence:
+      code:
+      - web/help/help-theme.css
+      tests: []
   honest_limits:
   - Help prose remains human-authored and review-first.
+  - The teaching pictures still carry the colours they were drawn in, so their marker strokes do
+    not match the accent the rest of the page uses. Redrawing them is a change to the drawing
+    style itself rather than to the page around them.
   failures: []
 planned:
   status: none

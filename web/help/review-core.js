@@ -81,6 +81,151 @@
     return null;
   }
 
+  function collectBlockTextNodes(block) {
+    const textNodes = [];
+    if (!block) return textNodes;
+    const doc = block.ownerDocument || document;
+    const NodeFilterRef = (doc.defaultView && doc.defaultView.NodeFilter) || NodeFilter;
+    const walker = doc.createTreeWalker(block, NodeFilterRef.SHOW_TEXT, {
+      acceptNode: function (node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilterRef.FILTER_REJECT;
+        if (parent.closest(
+          "mark.review-quote-highlight,.review-block-comment,.review-comment-preview,.review-composer-source"
+        )) {
+          return NodeFilterRef.FILTER_REJECT;
+        }
+        return NodeFilterRef.FILTER_ACCEPT;
+      },
+    });
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.textContent) textNodes.push(node);
+    }
+    return textNodes;
+  }
+
+  function locateQuoteOffsets(block, quote, prefix, suffix) {
+    const textNodes = collectBlockTextNodes(block);
+    if (!textNodes.length) return null;
+    const raw = textNodes.map(function (entry) { return entry.textContent || ""; }).join("");
+    const needle = normalize(quote || "");
+    if (!needle) return null;
+
+    let start = raw.indexOf(String(quote || ""));
+    let length = String(quote || "").length;
+    if (start < 0) {
+      const normalizedChars = [];
+      const rawIndexForNormalized = [];
+      let pendingSpace = false;
+      let started = false;
+      for (let i = 0; i < raw.length; i += 1) {
+        const ch = raw.charAt(i);
+        if (/\s/.test(ch)) {
+          if (started) pendingSpace = true;
+          continue;
+        }
+        if (pendingSpace) {
+          normalizedChars.push(" ");
+          rawIndexForNormalized.push(i);
+          pendingSpace = false;
+        }
+        normalizedChars.push(ch);
+        rawIndexForNormalized.push(i);
+        started = true;
+      }
+      const normalized = normalizedChars.join("");
+      let hit = normalized.indexOf(needle);
+      const hits = [];
+      while (hit >= 0) {
+        hits.push(hit);
+        hit = normalized.indexOf(needle, hit + 1);
+      }
+      if (!hits.length) return null;
+      const normPrefix = normalize(prefix || "");
+      const normSuffix = normalize(suffix || "");
+      const matched = hits.filter(function (offset) {
+        const before = normalized.slice(0, offset).replace(/\s+$/, "");
+        const after = normalized.slice(offset + needle.length).replace(/^\s+/, "");
+        return (!normPrefix || before.endsWith(normPrefix)) &&
+          (!normSuffix || after.startsWith(normSuffix));
+      });
+      if (matched.length !== 1) return null;
+      start = rawIndexForNormalized[matched[0]];
+      const endRaw = rawIndexForNormalized[matched[0] + needle.length - 1];
+      length = endRaw - start + 1;
+    }
+
+    if (start < 0 || length < 1) return null;
+    let seen = 0;
+    let startNode = null;
+    let startOffset = 0;
+    let endNode = null;
+    let endOffset = 0;
+    for (let i = 0; i < textNodes.length; i += 1) {
+      const entry = textNodes[i];
+      const entryLength = (entry.textContent || "").length;
+      if (!startNode && start < seen + entryLength) {
+        startNode = entry;
+        startOffset = start - seen;
+      }
+      if (startNode && start + length <= seen + entryLength) {
+        endNode = entry;
+        endOffset = start + length - seen;
+        break;
+      }
+      seen += entryLength;
+    }
+    if (!startNode || !endNode) return null;
+    return { startNode, startOffset, endNode, endOffset };
+  }
+
+  function cleanEmptyGlossaryWrappers(block) {
+    if (!block) return;
+    Array.from(block.querySelectorAll(".glossary-term")).forEach(function (node) {
+      if (!(node.textContent || "").trim()) node.remove();
+    });
+    block.normalize();
+  }
+
+  function replaceQuoteInBlock(block, quote, replacement, prefix, suffix) {
+    const located = locateQuoteOffsets(block, quote, prefix, suffix);
+    if (!located) {
+      throw new Error("selected quote was not found in this block (hash may have drifted)");
+    }
+    const next = String(replacement == null ? "" : replacement);
+    if (!next) throw new Error("replacement text is required");
+    if (normalize(quote) === normalize(next)) {
+      throw new Error("replacement is identical to the selected text");
+    }
+
+    const doc = block.ownerDocument || document;
+    const range = doc.createRange();
+    range.setStart(located.startNode, located.startOffset);
+    range.setEnd(located.endNode, located.endOffset);
+
+    // Prefer editing inside an intact glossary term when the whole selection lives there.
+    const startEl = located.startNode.parentElement;
+    const endEl = located.endNode.parentElement;
+    const glossary = startEl && startEl.closest(".glossary-term");
+    if (
+      glossary &&
+      glossary === (endEl && endEl.closest(".glossary-term")) &&
+      glossary.contains(located.startNode) &&
+      glossary.contains(located.endNode)
+    ) {
+      range.deleteContents();
+      range.insertNode(doc.createTextNode(next));
+      cleanEmptyGlossaryWrappers(block);
+      return block;
+    }
+
+    range.deleteContents();
+    range.insertNode(doc.createTextNode(next));
+    cleanEmptyGlossaryWrappers(block);
+    return block;
+  }
+
   function tokens(value) {
     return String(value || "").match(/\s+|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
   }
@@ -246,10 +391,11 @@
     };
   }
 
+  // Lands on the normal atom reading view with Review Mode intent.
+  // Comparison overlay is opt-in via an explicit Show changes control.
   function comparisonUrl(href, issueNumber, focus) {
     const url = new URL(href, "https://help.local/");
     url.searchParams.set("review", "1");
-    url.searchParams.set("compare", "1");
     url.searchParams.set("issue", String(issueNumber));
     if (focus) url.searchParams.set("focus", focus);
     return url.pathname.replace(/^\//, "") + url.search + url.hash;
@@ -311,6 +457,21 @@
         targetAtom.hubs.length > 0;
       if (!atoms.has(atomId) && !isNewContent) return;
       if (isNewContent) {
+        const baseline = baselines[atomId];
+        const packAtom = atoms.get(atomId);
+        // Carl marked this After version reviewed — do not keep Needs review
+        // solely from the parent Ready / new-content thread.
+        if (
+          baseline &&
+          baseline.contentHash &&
+          (
+            (packAtom && packAtom.contentHash === baseline.contentHash) ||
+            (targetAtom && targetAtom.contentHash === baseline.contentHash) ||
+            !packAtom
+          )
+        ) {
+          return;
+        }
         actionsById.set("thread:" + thread.number + ":awaiting-carl", {
           id: "thread:" + thread.number + ":awaiting-carl",
           kind: "new-content",
@@ -372,10 +533,12 @@
       });
     });
 
+    const articles = new Map((pack.articles || []).map((article) => [article.id, article]));
     const result = {
       total: actionsById.size,
       actions: Array.from(actionsById.values()),
       hubs: {},
+      articles: {},
       atoms: {},
       blocks: {},
       orphans: {},
@@ -393,6 +556,7 @@
         newBucket.actions.push(action);
         newBucket.title = atom.title;
         newBucket.hubs = (atom.hubs || []).slice();
+        newBucket.articles = (atom.articles || []).slice();
       } else if (action.blockId) {
         if (!result.blocks[action.atomId]) result.blocks[action.atomId] = {};
         const blockBucket = actionBucket(result.blocks[action.atomId], action.blockId);
@@ -412,8 +576,261 @@
         hubBucket.count += 1;
         hubBucket.actions.push(action);
       });
+      const articleMemberships = new Set(atom.articles || []);
+      articles.forEach((article) => {
+        if ((article.atomIds || []).includes(action.atomId)) {
+          articleMemberships.add(article.id);
+        }
+      });
+      articleMemberships.forEach((articleId) => {
+        const articleBucket = actionBucket(result.articles, articleId);
+        articleBucket.count += 1;
+        articleBucket.actions.push(action);
+      });
     });
     return result;
+  }
+
+  const LIFECYCLE_STATUSES = {
+    approved: "approved",
+    requireReview: "require-review",
+    inReview: "in-review",
+  };
+
+  const LIFECYCLE_TURNS = {
+    yourTurn: "your-turn",
+    waitingForAgent: "waiting-for-agent",
+  };
+
+  function threadAtomId(thread) {
+    return (
+      (thread && thread.atomId) ||
+      (thread && thread.annotation && thread.annotation.atomId) ||
+      (thread && thread.targetAtom && thread.targetAtom.id) ||
+      null
+    );
+  }
+
+  function threadType(thread) {
+    return (
+      (thread && thread.annotation && thread.annotation.type) ||
+      (thread && thread.type) ||
+      ""
+    );
+  }
+
+  function threadIsOpen(thread) {
+    return Boolean(thread && (!thread.state || thread.state === "open"));
+  }
+
+  function isFixThread(thread) {
+    const type = threadType(thread);
+    return type === "fix-this" || type === "";
+  }
+
+  function isDiscussThread(thread) {
+    return threadType(thread) === "discuss-this";
+  }
+
+  function migrateAtomLifecycleRecord(record) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+    const contentHash = record.contentHash || null;
+    if (
+      record.status === LIFECYCLE_STATUSES.approved ||
+      record.status === LIFECYCLE_STATUSES.requireReview ||
+      record.status === LIFECYCLE_STATUSES.inReview
+    ) {
+      return {
+        status: record.status,
+        turn:
+          record.status === LIFECYCLE_STATUSES.inReview
+            ? (
+              record.turn === LIFECYCLE_TURNS.waitingForAgent
+                ? LIFECYCLE_TURNS.waitingForAgent
+                : LIFECYCLE_TURNS.yourTurn
+            )
+            : null,
+        contentHash,
+        packVersion: record.packVersion || null,
+        blocks: Array.isArray(record.blocks) ? record.blocks : null,
+        approvedAt: record.approvedAt || record.reviewedAt || null,
+        reviewer: record.reviewer || null,
+        legacy: false,
+      };
+    }
+    // v1 baseline stamp → provisional Approved (resolve may demote).
+    if (contentHash) {
+      return {
+        status: LIFECYCLE_STATUSES.approved,
+        turn: null,
+        contentHash,
+        packVersion: record.packVersion || null,
+        blocks: Array.isArray(record.blocks) ? record.blocks : null,
+        approvedAt: record.reviewedAt || null,
+        reviewer: record.reviewer || null,
+        legacy: true,
+      };
+    }
+    return null;
+  }
+
+  function atomThreadsFor(dashboard, atomId) {
+    const threads = (dashboard && (dashboard.threads || dashboard.comments)) || [];
+    return threads.filter(function (thread) {
+      return threadAtomId(thread) === atomId;
+    });
+  }
+
+  function openFixOrReadyBlocksApprove(threads) {
+    return (threads || []).some(function (thread) {
+      if (!threadIsOpen(thread)) return false;
+      if (isDiscussThread(thread)) return false;
+      if (threadType(thread) === "replace-this") return false;
+      // Open Fix this (any turn) blocks Approve. Ready is usually Fix this awaiting Carl.
+      return isFixThread(thread);
+    });
+  }
+
+  function hasAwaitingCarl(threads) {
+    return (threads || []).some(function (thread) {
+      return threadIsOpen(thread) && (thread.awaitingCarl === true || thread.ready === true);
+    });
+  }
+
+  function hasAwaitingAgent(threads) {
+    return (threads || []).some(function (thread) {
+      if (!threadIsOpen(thread)) return false;
+      if (thread.awaitingCarl === true || thread.ready === true) return false;
+      return thread.awaitingAgent === true;
+    });
+  }
+
+  function hasOpenSessionThread(threads) {
+    return (threads || []).some(function (thread) {
+      if (!threadIsOpen(thread)) return false;
+      const type = threadType(thread);
+      return type === "fix-this" || type === "discuss-this" || type === "";
+    });
+  }
+
+  /**
+   * Resolve durable + inferred atom lifecycle for display and chrome.
+   * options: { isNewContent, buildStatus }
+   */
+  function resolveAtomLifecycle(atomId, pack, dashboard, options) {
+    const opts = options || {};
+    const atoms = (pack && pack.atoms) || [];
+    const atom = atoms.find(function (item) { return item.id === atomId; }) || null;
+    const baselines = (dashboard && dashboard.baselines) || {};
+    let record = migrateAtomLifecycleRecord(baselines[atomId]);
+    const threads = atomThreadsFor(dashboard, atomId);
+    const buildWaiting =
+      opts.buildStatus === "queued" || opts.buildStatus === "building";
+    const ready = hasAwaitingCarl(threads);
+    const waitingAgent = hasAwaitingAgent(threads) || buildWaiting;
+    const sessionOpen = hasOpenSessionThread(threads);
+    const inPack = Boolean(atom);
+
+    // Sensible migration: open Fix/Discuss or legacy reviewed+waiting ⇒ In review.
+    if (record && record.legacy) {
+      if (sessionOpen || waitingAgent || ready) {
+        record = {
+          status: LIFECYCLE_STATUSES.inReview,
+          turn: ready
+            ? LIFECYCLE_TURNS.yourTurn
+            : (waitingAgent ? LIFECYCLE_TURNS.waitingForAgent : LIFECYCLE_TURNS.yourTurn),
+          contentHash: record.contentHash,
+          packVersion: record.packVersion,
+          blocks: record.blocks,
+          approvedAt: record.approvedAt,
+          reviewer: record.reviewer,
+          legacy: true,
+        };
+      } else if (atom && record.contentHash && atom.contentHash !== record.contentHash) {
+        record = {
+          status: LIFECYCLE_STATUSES.requireReview,
+          turn: null,
+          contentHash: record.contentHash,
+          packVersion: record.packVersion,
+          blocks: record.blocks,
+          approvedAt: record.approvedAt,
+          reviewer: record.reviewer,
+          legacy: true,
+        };
+      }
+    } else if (!record && sessionOpen) {
+      record = {
+        status: LIFECYCLE_STATUSES.inReview,
+        turn: ready
+          ? LIFECYCLE_TURNS.yourTurn
+          : (waitingAgent ? LIFECYCLE_TURNS.waitingForAgent : LIFECYCLE_TURNS.yourTurn),
+        contentHash: null,
+        packVersion: null,
+        blocks: null,
+        approvedAt: null,
+        reviewer: null,
+        legacy: true,
+      };
+    }
+
+    let status;
+    let turn = null;
+
+    if (record && record.status === LIFECYCLE_STATUSES.inReview) {
+      status = LIFECYCLE_STATUSES.inReview;
+      turn = record.turn || LIFECYCLE_TURNS.yourTurn;
+      if (buildWaiting) turn = LIFECYCLE_TURNS.waitingForAgent;
+      else if (turn === LIFECYCLE_TURNS.waitingForAgent && ready) {
+        turn = LIFECYCLE_TURNS.yourTurn;
+      }
+    } else if (record && record.status === LIFECYCLE_STATUSES.approved) {
+      if (atom && record.contentHash && atom.contentHash !== record.contentHash) {
+        status = LIFECYCLE_STATUSES.requireReview;
+      } else {
+        status = LIFECYCLE_STATUSES.approved;
+      }
+    } else if (record && record.status === LIFECYCLE_STATUSES.requireReview) {
+      status = LIFECYCLE_STATUSES.requireReview;
+    } else if (opts.isNewContent || (!inPack && !record)) {
+      status = LIFECYCLE_STATUSES.requireReview;
+    } else if (inPack) {
+      // Live pack atoms without a lifecycle record start Approved.
+      status = LIFECYCLE_STATUSES.approved;
+    } else {
+      status = LIFECYCLE_STATUSES.requireReview;
+    }
+
+    let phase;
+    if (status === LIFECYCLE_STATUSES.approved) phase = "approved";
+    else if (status === LIFECYCLE_STATUSES.requireReview) phase = "require-review";
+    else if (turn === LIFECYCLE_TURNS.waitingForAgent) phase = "waiting-agent";
+    else phase = "your-turn";
+
+    const approveBlocked = openFixOrReadyBlocksApprove(threads);
+    return {
+      atomId,
+      status,
+      turn,
+      phase,
+      contentHash: record && record.contentHash ? record.contentHash : null,
+      canStartReview:
+        status === LIFECYCLE_STATUSES.approved ||
+        status === LIFECYCLE_STATUSES.requireReview,
+      canApprove:
+        status === LIFECYCLE_STATUSES.inReview && !approveBlocked,
+      approveBlocked,
+      approveBlockReason: approveBlocked
+        ? "Resolve or delete open Fix this / Ready threads before Approve. Discuss may remain."
+        : null,
+    };
+  }
+
+  function lifecyclePhaseLabel(phase) {
+    if (phase === "approved") return "Approved";
+    if (phase === "require-review") return "Require review";
+    if (phase === "waiting-agent") return "Waiting for agent";
+    if (phase === "your-turn") return "Your turn";
+    return "Require review";
   }
 
   return {
@@ -423,6 +840,8 @@
     captureQuote,
     captureSelection,
     resolveAnchor,
+    locateQuoteOffsets,
+    replaceQuoteInBlock,
     diffWords,
     changedBlocks,
     alignAtomBlocks,
@@ -432,5 +851,12 @@
     badgeValue,
     privateReviewActive,
     actionableHierarchy,
+    LIFECYCLE_STATUSES,
+    LIFECYCLE_TURNS,
+    migrateAtomLifecycleRecord,
+    resolveAtomLifecycle,
+    lifecyclePhaseLabel,
+    openFixOrReadyBlocksApprove,
+    threadAtomId,
   };
 });
