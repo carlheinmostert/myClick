@@ -147,17 +147,37 @@ final class ClickNameCache: ObservableObject {
     // MARK: - Name resolution (lifted from ClicksListModel.resolveNames — unchanged semantics)
 
     /// Resolve every Click's display name on-device: the fixed family string for a family Click,
-    /// else decrypt the ciphertext, else — for a legacy Click that needs backfill (migration 0024)
-    /// — seal the MEMBER-ONLY legacy plaintext under the held group key, persist it via
-    /// `update_click`, and use that name, else keep the last resolved name (so a transient miss
-    /// doesn't blank a name already shown). Builds `resolvedNames`. Never sends or holds a server
-    /// plaintext name for a non-member; a Click whose name can't resolve simply has no entry
-    /// (fail-closed). The pending-Click path is handled by `displayName(forClick:)`'s fallback.
+    /// else the SERVER-VISIBLE name when the Click has one (migration 0134), else decrypt the
+    /// ciphertext, else — for a legacy Click that needs backfill (migration 0024) — seal the
+    /// MEMBER-ONLY legacy plaintext under the held group key, persist it via `update_click`, and use
+    /// that name, else keep the last resolved name (so a transient miss doesn't blank a name already
+    /// shown). Builds `resolvedNames`. Never sends or holds a server plaintext name for a non-member;
+    /// a Click whose name can't resolve simply has no entry (fail-closed). The pending-Click path is
+    /// handled by `displayName(forClick:)`'s fallback.
+    ///
+    /// THE SERVER-VISIBLE NAME COMES FIRST BECAUSE THAT IS THE RULE, not because it is cheaper.
+    /// ADR-0063 §3.6 settles the two-names question with PRECEDENCE rather than synchronisation:
+    /// where a readable name exists it IS the Click's name, on every surface; where none exists the
+    /// sealed name is. The ADR names this branch as landing WITH the migration, because until it does,
+    /// a Click renamed from a console would go on showing its old sealed name on a phone — the exact
+    /// drift the precedence rule exists to prevent.
     private func resolveNames() async {
         var resolved = resolvedNames   // keep already-resolved names as the fallback for a transient miss
         for row in rows {
             if row.category == .family {
                 resolved[row.clickID] = Self.familyClickDisplayName
+                continue
+            }
+            // `nameServerVisibleIsSet` is the server's own answer to "does this Click have a readable
+            // name", kept separate from the string so nil and "" stay distinguishable end to end. A
+            // set-but-blank value can only arrive from a hand-edited row (both RPCs refuse blank), and
+            // an empty name would render as nothing, so it falls through to the sealed name rather
+            // than blanking the Click — fail-closed, not fail-silent.
+            if row.nameServerVisibleIsSet,
+               let published = row.nameServerVisible?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !published.isEmpty {
+                resolved[row.clickID] = published
+                clearPendingClickName(row.clickID)
                 continue
             }
             if let name = await decryptName(row) {

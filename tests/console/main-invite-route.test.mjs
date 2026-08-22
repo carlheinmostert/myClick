@@ -37,7 +37,7 @@ const client = makeClient({
         return OK([DASH]);
       case "list_organisation_member_rows":
         return OK([MEMBER]);
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return OK([]);
       case "accept_organisation_invitation":
         accepted.push(args.p_invitation_token);
@@ -79,6 +79,11 @@ test("they are given a way out that does not need the invitation", async () => {
     (page.get("join-back").listeners.get("click") ?? []).length > 0,
     "the way back is a control that does nothing",
   );
+  // A65: it is a breadcrumb rung now, the same one the console carries, so the nav
+  // that frames it has to be shown with it. Showing the rung alone would be a rung
+  // with no crumb around it; showing the nav alone leaves a bare "/" under the
+  // heading. They are set from one value in main.js and are checked as one here.
+  assert.equal(page.get("join-crumb").hidden, false, "the rung was shown without its crumb");
 });
 
 test("and the code actually redeems from here", async () => {

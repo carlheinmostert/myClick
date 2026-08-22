@@ -29,7 +29,7 @@ const client = makeClient({
         return OK([DASH]);
       case "list_organisation_member_rows":
         return OK([MEMBER]);
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return OK([]);
       default:
         return BOOM(`unstubbed rpc ${name}`);

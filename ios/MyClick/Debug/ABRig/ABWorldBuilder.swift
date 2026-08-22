@@ -297,7 +297,11 @@ enum ABWorldBuildStatus {
 /// Builds the shared-Click + enrolled-P + granted-capture world ON DEVICE, idempotently and
 /// convergently, role-scoped by `-ABRole`. It runs the REAL RPCs / crypto (that is WHY the world
 /// builds on device — `enrol_person` and the group-key distribution need this account's identity key,
-/// which on the sim is the runtime-gated software fallback). DEBUG + simulator only.
+/// which on the sim is the runtime-gated software fallback). DEBUG-only — the `#if DEBUG` wrap is the
+/// whole gate; there is no simulator condition on the rig itself (removed 2026-07-27, `9184de82`).
+/// The runtime `DeviceEnvironment.isSimulator` check named just above is a DIFFERENT and still-live
+/// gate — `IdentityKeyStore`'s software-key fallback — not a gate on this type. See `ABTestEntry` for
+/// what actually contains the rig, and ADR-0053 §4-§5.
 @MainActor
 struct ABWorldBuilder {
     private static let log = Logger(subsystem: "camera.myclick", category: "ABWorldBuilder")

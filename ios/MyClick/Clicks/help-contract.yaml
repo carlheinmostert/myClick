@@ -196,8 +196,39 @@ implemented:
       code:
       - ios/MyClick/Clicks/OrganisationInviteView.swift
       tests: []
+  - id: stop-sending-out-already-streamed-photos
+    statement: >-
+      A guardian can stop the app handing out the photos of their own dependent that a Click has already
+      streamed, from that dependent's page inside the Click. It is a separate act from the streaming switch
+      above it, and reads as one: the switch governs the next photo, this one reaches the copies already
+      sent. It takes effect immediately and waits on no administrator and no photographer. Nothing is
+      deleted — the photos stay where they are and expire on their own retention clock — but nobody in that
+      Click can open them again, and that part cannot be undone. It also turns streaming off for that
+      dependent, so nothing new goes out either, and it leaves recognition untouched, so the photographer
+      still sees the dependent clearly in their own photos. It cannot reach a copy somebody has already
+      opened or saved onto their own phone.
+    load_bearing: true
+    roles:
+    - guardian
+    screens:
+    - click-detail
+    evidence:
+      code:
+      - ios/MyClick/Clicks/ClickRecognisedPeopleSection.swift
+      - ios/MyClick/Clicks/ClickRecognisedPeopleModel.swift
+      - ios/MyClick/Backend/ApiClient.swift
+      - supabase/schema/functions/withdraw_distribution.sql
+      - supabase/schema/functions/_stream_blob_deliverable_to.sql
+      tests:
+      - ios/MyClickTests/Clicks/ClickRecognisedPeopleModelTests.swift
   honest_limits:
   - Member removal and opt-out are forward-only for copies already exported.
+  - Stopping the already-streamed photos of a dependent denies them; it never destroys them. They keep their
+    stored bytes until their own retention clock expires. Denial rather than deletion is deliberate — a shred
+    could not be undone, and one parent's tap would take out a photo other families' children are also in.
+  - No screen can tell a guardian whether a dependent's already-streamed photos were stopped in an earlier
+    session. The app confirms a stop while you are looking at it and says nothing either way afterwards,
+    because nothing reads the revocation back. Running the stop again is harmless.
   - An invitation carried across a sign-out is held for that one sign-out and for about an hour. That is
     deliberately short — it is a journey in progress, not storage. A second sign-out carries nothing, and if
     it lapses nothing is lost, because the invitation is still in the invitee's inbox and the link still works.

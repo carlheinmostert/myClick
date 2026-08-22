@@ -1058,12 +1058,22 @@ struct BackendRosterProvider {
     static let neutralChipName = "Your Click"
 
     /// Resolve the chip name for one applicable Click: the family-Click fixed local string, else the
-    /// decrypted name (E2EE at rest under the group key, migration 0023), else the neutral fallback.
-    /// Fail-closed on the name — a Click whose name won't decrypt shows the neutral label, never a
-    /// server placeholder.
+    /// SERVER-VISIBLE name when the Click has one (migration 0134), else the decrypted name (E2EE at
+    /// rest under the group key, migration 0023), else the neutral fallback. Fail-closed on the name —
+    /// a Click whose name won't resolve shows the neutral label, never a server placeholder.
+    ///
+    /// The readable name comes first because ADR-0063 §3.6 makes it the Click's name wherever it
+    /// exists, on every surface, and the viewfinder chip is one of them. Note this does NOT weaken the
+    /// fail-closed posture: the neutral label is still what a Click shows when neither name resolves,
+    /// and `click.name` (which may still hold a pre-0023 plaintext) is never read here.
     private func chipName(for click: MyClickRow, rowByClick: [UUID: MyClickRow]) async -> String {
         if click.category == .family { return ClicksListModel.familyClickDisplayName }
         let row = rowByClick[click.clickID] ?? click
+        if row.nameServerVisibleIsSet,
+           let published = row.nameServerVisible?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !published.isEmpty {
+            return published
+        }
         let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
         if let name = try? await clickNames.openClickName(bytes, forClick: click.clickID),
            let trimmed = Optional(name.trimmingCharacters(in: .whitespacesAndNewlines)), !trimmed.isEmpty {

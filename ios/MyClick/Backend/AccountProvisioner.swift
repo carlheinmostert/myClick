@@ -36,11 +36,15 @@ extension ApiClient: AccountProvisioningApi {}
 /// implements `createClick`, so the conformance adds nothing to its behaviour.
 protocol ClickProvisioningApi {
     /// `purposes` is the Click's IMMUTABLE purpose set (migration 0078 / slice 812) — written once at
-    /// creation, never mutable afterwards. Spelled out in the requirement because Swift protocols
-    /// cannot carry default argument values; `ApiClient`'s concrete method defaults it to empty.
+    /// creation, never mutable afterwards. `nameServerVisible` optionally publishes the Click's name in
+    /// READABLE form (migration 0134, ADR-0063 Decision 1); `nil` — what the family auto-create and
+    /// every current caller pass — means the Click has no server-visible name, and the sealed name is
+    /// still REQUIRED either way. Both are spelled out in the requirement because Swift protocols
+    /// cannot carry default argument values; `ApiClient`'s concrete method defaults them.
     @discardableResult
     func createClick(
-        nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose]
+        nameCiphertextBase64: String, category: ClickCategory, purposes: [ClickPurpose],
+        nameServerVisible: String?
     ) async throws -> UUID
     /// Set the creator's OWN member name in a Click as base64 ciphertext (sealed under the Click
     /// group key, migration 0027). Called right after group-key v1 is distributed to self, so the
@@ -657,9 +661,13 @@ actor AccountProvisioner {
         //    group_key_version 1, and writes the IMMUTABLE purpose set (migration 0078) in the SAME
         //    transaction; it stores only ciphertext for the name. Purposes are opaque, server-blind
         //    enum tokens — the server never sees a readable purpose name.
+        // nameServerVisible: nil — a Click created on the phone gets NO server-visible name unless
+        // somebody publishes one deliberately (migration 0134, ADR-0063 Decision 1). That is the
+        // default the whole decision rests on: it is scoped to Clicks whose admin chose to publish,
+        // not to every Click in the product, and this is the path every family and peer Click takes.
         let clickID = try await clickApi.createClick(
             nameCiphertextBase64: nameCiphertext.base64EncodedString(), category: category,
-            purposes: purposes)
+            purposes: purposes, nameServerVisible: nil)
 
         // 3. Distribute that SAME group key (v1) to the sole initial member — self — wrapped under
         //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted). The key

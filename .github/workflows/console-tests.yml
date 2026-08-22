@@ -65,12 +65,36 @@ name: Console tests
 #      tests/console/page-stub.mjs are shared modules with no tests in them, named so
 #      the glob will not execute them.
 #
-# ONE HONEST CAVEAT, because the check is broader than its name.
-# tests/console/no-external-requests.test.mjs walks ALL of web/ (skipping help, api,
-# .help-review-server and .vercel), not just web/console/. So a future PR that adds a
-# CDN font or script under web/join/ or web/index.html will turn a check called
-# "Console tests" red. That is the gate working, but it will occasionally fire on a PR
-# that never touched the console.
+# ONE HONEST CAVEAT, because the check is broader than its name. THREE tests in this
+# suite walk ALL of web/, not just web/console/, and they use different skip sets on
+# purpose:
+#
+#   no-external-requests.test.mjs      skips help, api, .vercel. It asks what a BROWSER
+#                                     would fetch, so serverless code and the vendored
+#                                     help snapshot are legitimately out of scope. This
+#                                     set used to carry .help-review-server too; see
+#                                     the note in the file for why that skip was a hole
+#                                     rather than an exemption.
+#   help-contract-not-in-web.test.mjs skips only .vercel -- a contract under web/help/
+#                                     or web/api/ is served just as publicly, so
+#                                     neither is excused the way the font and the
+#                                     serverless code are above.
+#   server-code-not-web-served.test.mjs skips only .vercel, and walks into api/
+#                                     deliberately. It asks what the deploy PUBLISHES,
+#                                     and api/ is precisely the directory whose
+#                                     contents must be checked rather than assumed.
+#
+# So a future PR that adds a CDN font under web/join/, drops a help-contract.yaml
+# anywhere under web/, or drops a server-side module anywhere under web/ outside api/,
+# will turn a check called "Console tests" red. That is the gate working, but it will
+# occasionally fire on a PR that never touched the console.
+#
+# help-contract-not-in-web was added after exactly that PR shipped: a branch cut before
+# the web contracts were moved out of the deploy root, merged after, silently
+# reinstating the leak at web/console/help-contract.yaml with no conflict for git to
+# show. It is here rather than in help-contracts.yml because placement is not a
+# contract-validity question -- `validate` passes wherever the file sits -- and because
+# this suite runs on every PR, including PRs into an integration wave branch.
 #
 # ADVISORY UNTIL SOMEBODY PROMOTES IT. Because it always runs and always reports under
 # one name, it can be made a required check later without re-introducing the

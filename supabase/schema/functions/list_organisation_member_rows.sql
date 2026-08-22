@@ -97,6 +97,22 @@
 -- traded a vanished row for a blank one, which is the same failure wearing different
 -- clothes. See the arm's own comment, and the header of the sweep.
 --
+-- ===========================================================================
+-- delivery_status IS THE THIRD CLOSED VOCABULARY, and A48 is why there is one.
+-- ===========================================================================
+-- not_sent / in_flight / accepted / delivered / not_delivered / unknown, on invitation
+-- rows only, NULL on a member row. It exists because this function had NO BRANCH ON
+-- email_state at all: a failed invitation fell through to 'awaiting_email_verification'
+-- and rendered identically to a healthy one, so an administrator who mistyped an address
+-- saw "Invited" forever while the reason sat unread in email_last_error, reachable by no
+-- RPC and named nowhere in the console. A-T34 proved the reserved-domain guard refuses an
+-- undeliverable address before a request is shaped; this is the other half -- what becomes
+-- of the rows that get PAST that guard and fail afterwards.
+--
+-- The full derivation, the reason 'accepted' and 'delivered' are two words rather than
+-- one, and the reason the bounce is tested before email_state, are all on the CASE
+-- itself, where a reader changing it will actually be standing.
+--
 -- A REDEEMED ADDRESSED INVITATION IS NOT RETURNED AT ALL. used_count > 0 means the
 -- person is now a member, and they are already on this list as a member row. Showing
 -- both would be one human rendered twice. It is also swept at accept time — accept
@@ -200,6 +216,8 @@ returns table (
     address_status        text,
     role                  public.organisation_role,
     member_status         text,
+    delivery_status       text,
+    delivery_detail       text,
     joined_at             timestamptz,
     removed_at            timestamptz,
     invited_at            timestamptz,
@@ -302,6 +320,14 @@ as $$
                -- 'active', because a status word inferred from an assumption is how a
                -- closed vocabulary starts lying.
                case when m.state = 'removed' then 'removed' else 'active' end as member_status,
+               -- A48. NULL on a member row, and that is the column not applying rather
+               -- than a state going unnamed. An invitation email is a thing that happens
+               -- to an INVITATION; this person is already here, and whatever became of
+               -- the mail that brought them stopped mattering the moment they arrived.
+               -- Same shape as the six Flow columns, which are null for anyone holding no
+               -- photographer seat. The console asks for it only on an invitation row.
+               null::text                                        as delivery_status,
+               null::text                                        as delivery_detail,
                m.joined_at,
                m.removed_at,
                null::timestamptz                                 as invited_at,
@@ -401,6 +427,73 @@ as $$
                                                  then 'awaiting_seat'
                    else 'awaiting_email_verification'
                end                                               as member_status,
+               -- A48 — WHAT BECAME OF THE EMAIL, which this function had no branch on at
+               -- all until now. Every arm of the status CASE above lands a live addressed
+               -- invitation on 'awaiting_email_verification' whether the mail was
+               -- delivered, refused before it was shaped, abandoned after five failed
+               -- attempts, or bounced off the recipient's server an hour later. All four
+               -- rendered identically, so an administrator who mistyped an address read
+               -- "Invited" forever and the reason -- sitting in email_last_error the whole
+               -- time -- was reachable by no RPC and named nowhere in the console.
+               --
+               -- A CLOSED VOCABULARY, like member_status and address_status above it, and
+               -- derived rather than stored for the same reason: every word below is a
+               -- reading of columns that already exist.
+               --
+               --   not_sent    nothing has been emailed. email_state is 'awaiting_seat'
+               --               (A28, held for want of a licence seat) or NULL (a cohort
+               --               link, or a pre-A20 row that never joined the mail rail)
+               --   in_flight   queued or mid-attempt: 'pending' or 'sending'
+               --   accepted    Resend took it and nothing has come back either way. NOT
+               --               "delivered" -- see below
+               --   delivered   the receiving mail server accepted it, per the
+               --               email.delivered webhook. The only word here that is
+               --               EVIDENCE of anything reaching anybody
+               --   not_delivered  the fault. Either the send never got out
+               --               (email_state = 'failed') or it went and bounced
+               --   unknown     email_state holds a word this CASE has never heard of.
+               --               Unreachable today, and here because the alternative to a
+               --               word is a blank cell, which is the silent fallback this
+               --               whole closed-vocabulary habit exists to prevent
+               --
+               -- 'accepted' AND 'delivered' ARE TWO WORDS ON PURPOSE, and collapsing them
+               -- would quietly destroy the thing A58 needs. email_sent_at records that
+               -- Resend's API returned 200; it is not proof that a mail server anywhere
+               -- took the message. A58's billing rule is fail-closed on delivery -- billing
+               -- may not start unless a warning was PROVABLY delivered -- and only the
+               -- delivered webhook can carry that. The console renders both as a healthy
+               -- "Invited", so the split costs the administrator nothing and leaves the
+               -- evidence standing.
+               --
+               -- THE BOUNCE IS TESTED BEFORE email_state, because a bounced row IS 'sent'
+               -- and always will be: the send happened, and record_organisation_
+               -- invitation_delivery_event deliberately leaves email_state alone. Ordering
+               -- these the other way round would let every bounce render as "accepted",
+               -- which is the exact bug this arm is here to fix, wearing a newer coat.
+               case
+                   when i.email_bounced_at is not null            then 'not_delivered'
+                   when i.email_state = 'failed'                  then 'not_delivered'
+                   when i.email_state is null
+                        or i.email_state = 'awaiting_seat'        then 'not_sent'
+                   when i.email_state in ('pending', 'sending')   then 'in_flight'
+                   when i.email_state = 'sent'
+                        and i.email_delivered_at is not null      then 'delivered'
+                   when i.email_state = 'sent'                    then 'accepted'
+                   else 'unknown'
+               end                                               as delivery_status,
+               -- THE REASON, IN THE SENDER'S OR THE RECEIVER'S OWN WORDS. A fault word
+               -- with no reason is only half the complaint: "not delivered" tells an
+               -- administrator to act and not what to fix. The bounce detail is the
+               -- receiving server's verdict as Resend worded it; email_last_error is our
+               -- own note of a send that never got out. A row carrying neither returns
+               -- NULL, and the console supplies the sentence -- a reason we do not have is
+               -- not a reason to invent.
+               case
+                   when i.email_bounced_at is not null
+                        then i.email_bounce_detail
+                   when i.email_state = 'failed'
+                        then i.email_last_error
+               end                                               as delivery_detail,
                null::timestamptz                                 as joined_at,
                null::timestamptz                                 as removed_at,
                i.created_at                                      as invited_at,
@@ -454,7 +547,8 @@ as $$
         select * from invitations
     )
     select r.row_kind, r.account_id, r.invitation_id, r.address, r.address_provenance,
-           r.address_recorded_at, r.address_status, r.role, r.member_status, r.joined_at,
+           r.address_recorded_at, r.address_status, r.role, r.member_status,
+           r.delivery_status, r.delivery_detail, r.joined_at,
            r.removed_at, r.invited_at, r.invitation_expiry, r.has_identity_key,
            r.licence_id, r.licence_product, r.extra_licence_count, r.flow_bundled_gb,
            r.flow_consumed_gb, r.flow_pack_drawn_gb, r.flow_state, r.flow_exhausted_at,
@@ -482,7 +576,7 @@ as $$
 $$;
 
 comment on function public.list_organisation_member_rows(uuid) is
-    'The Organisation console''s Members table in ONE read: active members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_photographer_seat, awaiting_streaming_seat, awaiting_seat, awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, A28 added the three awaiting-a-seat words for an invitation minted promising a licence that could not be seated - nothing has been emailed to those people, so they sort FIRST, and the word names the product because giving them one is the administrator''s next act - and A29 made ''removed'' vestigial: removal deletes the membership row, so a removed person leaves this table rather than sitting on it behind a Reinstate button, and the word survives only because the enum does. A redeemed invitation is not returned, because that person is now a member row. address_status is a closed vocabulary as well (on_record / none_recorded / account_closed for members, addressed for invitations), and A30 adds ''address_forgotten'': the retention sweep nulls addressee_email thirty days after an invitation was revoked or expired, and this arm selects invitation rows on the address being present - so the word and the widened predicate that keeps a swept row on the table are ONE change, because nulling the column alone would have made the row VANISH silently and widening alone would have rendered a blank cell. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries.';
+    'The Organisation console''s Members table in ONE read: active members and addressed invitations as one ordered list, each carrying the seat it holds as a COLUMN rather than a separate row, and, for a photographer, their OWN Flow position (ADR-0055 §2.3 as amended 2026-08-09, corrected 2026-08-12) — THE ALLOWANCE THEIR PERIOD RECORDED, their draw on the Organisation''s shared prepaid pack past it by disjoint prefix share, and their own warning / grace / paused state. That allowance is usually 200 GB and is not always: a photographer licence funds 200 GB per calendar month IN TOTAL however many accounts hold it, so a second holder of a seat already spent this month whose signup trial has also lapsed is organisation-attributed with a bundle of ZERO, which is why the zero denominator on the state percentage is a reachable state and not a defensive flourish. member_status is a CLOSED server-side vocabulary (awaiting_photographer_seat, awaiting_streaming_seat, awaiting_seat, awaiting_email_verification, invitation_expired, invitation_cancelled, active, removed) derived from existing columns; A20 renamed the live-invitation word from invited so the standing names the email journey, A28 added the three awaiting-a-seat words for an invitation minted promising a licence that could not be seated - nothing has been emailed to those people, so they sort FIRST, and the word names the product because giving them one is the administrator''s next act - and A29 made ''removed'' vestigial: removal deletes the membership row, so a removed person leaves this table rather than sitting on it behind a Reinstate button, and the word survives only because the enum does. A redeemed invitation is not returned, because that person is now a member row. address_status is a closed vocabulary as well (on_record / none_recorded / account_closed for members, addressed for invitations), and A30 adds ''address_forgotten'': the retention sweep nulls addressee_email thirty days after an invitation was revoked or expired, and this arm selects invitation rows on the address being present - so the word and the widened predicate that keeps a swept row on the table are ONE change, because nulling the column alone would have made the row VANISH silently and widening alone would have rendered a blank cell. A48 adds a THIRD closed vocabulary, delivery_status (not_sent / in_flight / accepted / delivered / not_delivered / unknown, and NULL on a member row because the column does not apply there), with delivery_detail carrying the reason beside it: this function had no branch on email_state at all, so a failed invitation fell through to ''awaiting_email_verification'' and rendered exactly like a healthy one while the reason sat in email_last_error, reachable by no RPC. ''accepted'' and ''delivered'' are deliberately two words - the first means Resend''s API took the request and the second means a mail server did, and only the second is evidence A58''s fail-closed billing rule can stand on. Admin-gated inside the query; non-admins get an empty result, not an error. A NEW function rather than a widening of list_organisation_members, which would have needed a drop-and-create and the ACL loss that carries - a cost A48 did pay here, because two columns on a RETURNS TABLE cannot be added any other way; migration 0136 drops and this file re-grants, with a test asserting the result from pg_proc.';
 
 revoke execute on function public.list_organisation_member_rows(uuid) from public, anon;
 grant  execute on function public.list_organisation_member_rows(uuid)  to authenticated;

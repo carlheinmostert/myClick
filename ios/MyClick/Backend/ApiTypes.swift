@@ -327,11 +327,26 @@ struct CreateClickParams: Encodable, Sendable {
     /// argument mean the same thing. Defaulted here so the synthesized memberwise init keeps its
     /// existing two-argument call shape.
     var purposes: [ClickPurpose] = []
+    /// The Click's name IN READABLE FORM (migration 0134, ADR-0063 Decision 1) — the founder's
+    /// 2026-08-18 decision that a Click's name may be readable by the server. `nil` (the default, and
+    /// what every existing caller sends) means this Click has NO server-visible name, which is the
+    /// state of every Click in existence; the RPC defaults the argument to null, so omitting it and
+    /// passing nil mean the same thing. A BLANK string is refused by the RPC rather than stored or
+    /// trimmed — "" and nil are different facts about a Click and the write is where they stop being
+    /// confusable, so send nil, never "".
+    ///
+    /// This does NOT replace `nameCiphertextBase64`, which stays REQUIRED: `create_click` still
+    /// refuses to mint a Click without a sealed name (ADR-0063 §3.6 — "it should keep refusing"), so
+    /// every phone-created Click is sealed whether or not it also publishes a readable name. Where a
+    /// readable name exists it is the Click's name by precedence; where none exists the sealed name
+    /// is.
+    var nameServerVisible: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
         case purposes = "p_purposes"
+        case nameServerVisible = "p_name_server_visible"
     }
 }
 
@@ -710,6 +725,28 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
     /// non-member (peek_invite / exposure use a derived id-stub, never c.name). This is the path that
     /// keeps a legacy Click from being nameless forever for its members.
     let namePlaintextForBackfill: String?
+    /// The Click's name IN READABLE FORM (migration 0134, ADR-0063 Decision 1), VERBATIM — the server
+    /// returns this column without coalescing and so does this type. `nil` means this Click has NO
+    /// server-visible name, which is every Click that existed before the migration and every Click
+    /// whose admin has not published one; `""` would mean the name IS the empty string. Those are
+    /// different facts — read `nameServerVisibleIsSet` rather than testing this for emptiness.
+    ///
+    /// PRECEDENCE (ADR-0063 §3.6): where this is set it IS the Click's name, on every surface, ahead
+    /// of decrypting `nameCiphertextBase64`. `ClickNameCache.resolveNames` implements exactly that.
+    ///
+    /// It is NEVER resolved from `namePlaintextForBackfill`. That column is 0024's member-only
+    /// re-seal handle and carries `click.name`, which for a pre-0023 Click still holds a real name
+    /// typed under the promise that the server could not read it (ADR-0063 §3.5). A Click with no
+    /// readable name has `nil` here even when that legacy plaintext is sitting right beside it.
+    ///
+    /// DECODE-OPTIONAL with a `nil` default: the column is ABSENT from `list_my_clicks()` until 0134
+    /// lands, and the currently-deployed app must keep decoding the pre-migration shape.
+    let nameServerVisible: String?
+    /// Derived server-side: `name_server_visible is not null`. The explicit form of the nil-vs-empty
+    /// distinction above, so no surface has to infer intent from an absent string. DECODE-OPTIONAL
+    /// with a `false` default — absent pre-0134, which reads as "no server-visible name", the correct
+    /// answer for every Click that predates the migration.
+    let nameServerVisibleIsSet: Bool
     let category: ClickCategory
     let canCapture: Bool
     let isAdmin: Bool
@@ -749,6 +786,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
          nameCiphertextBase64: String?,
          nameNeedsBackfill: Bool,
          namePlaintextForBackfill: String? = nil,
+         nameServerVisible: String? = nil,
+         nameServerVisibleIsSet: Bool = false,
          category: ClickCategory,
          canCapture: Bool,
          isAdmin: Bool,
@@ -762,6 +801,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
         self.nameCiphertextBase64 = nameCiphertextBase64
         self.nameNeedsBackfill = nameNeedsBackfill
         self.namePlaintextForBackfill = namePlaintextForBackfill
+        self.nameServerVisible = nameServerVisible
+        self.nameServerVisibleIsSet = nameServerVisibleIsSet
         self.category = category
         self.canCapture = canCapture
         self.isAdmin = isAdmin
@@ -778,6 +819,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
         case nameCiphertextBase64 = "name_ciphertext"
         case nameNeedsBackfill = "name_needs_backfill"
         case namePlaintextForBackfill = "name_plaintext_for_backfill"
+        case nameServerVisible = "name_server_visible"
+        case nameServerVisibleIsSet = "name_server_visible_is_set"
         case category
         case canCapture = "can_capture"
         case isAdmin = "is_admin"
@@ -799,6 +842,12 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
         self.nameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .nameCiphertextBase64)
         self.nameNeedsBackfill = try c.decode(Bool.self, forKey: .nameNeedsBackfill)
         self.namePlaintextForBackfill = try c.decodeIfPresent(String.self, forKey: .namePlaintextForBackfill)
+        // (0134) decode-OPTIONAL, and the empty string is NOT normalised to nil here: a column that
+        // is absent (pre-migration) and a column that is SQL NULL both read nil — "this Click has no
+        // server-visible name" — while `""` survives as `""`, which is a Click named the empty
+        // string. Collapsing them in the client would undo exactly what the server read preserves.
+        self.nameServerVisible = try c.decodeIfPresent(String.self, forKey: .nameServerVisible)
+        self.nameServerVisibleIsSet = try c.decodeIfPresent(Bool.self, forKey: .nameServerVisibleIsSet) ?? false
         self.category = try c.decode(ClickCategory.self, forKey: .category)
         self.canCapture = try c.decode(Bool.self, forKey: .canCapture)
         self.isAdmin = try c.decode(Bool.self, forKey: .isAdmin)
@@ -819,6 +868,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
         try c.encodeIfPresent(nameCiphertextBase64, forKey: .nameCiphertextBase64)
         try c.encode(nameNeedsBackfill, forKey: .nameNeedsBackfill)
         try c.encodeIfPresent(namePlaintextForBackfill, forKey: .namePlaintextForBackfill)
+        try c.encodeIfPresent(nameServerVisible, forKey: .nameServerVisible)
+        try c.encode(nameServerVisibleIsSet, forKey: .nameServerVisibleIsSet)
         try c.encode(category, forKey: .category)
         try c.encode(canCapture, forKey: .canCapture)
         try c.encode(isAdmin, forKey: .isAdmin)
@@ -1445,17 +1496,40 @@ struct UpdateClickParams: Encodable, Sendable {
     var nameCiphertextBase64: String?
     /// New category. `nil` leaves it unchanged.
     var category: ClickCategory?
+    /// New SERVER-VISIBLE name (migration 0134, ADR-0063 Decision 1). `nil` leaves the published name
+    /// unchanged — it does NOT clear it; clearing is `clearNameServerVisible`, because "" and nil are
+    /// different facts about a Click and a sentinel would collapse them. A BLANK string is refused by
+    /// the RPC rather than stored or trimmed, so send nil, never "".
+    ///
+    /// There is deliberately no "supply both names together" rule: ADR-0063 §3.6 resolves the sealed
+    /// and readable names by PRECEDENCE — where a readable name exists it IS the Click's name — which
+    /// a console (holding no group key, able to write only the readable half) can obey and a
+    /// synchronisation rule could not. So a rename that sends only the ciphertext is legal and leaves
+    /// the published name standing.
+    var nameServerVisible: String?
+    /// Explicitly drop the Click's server-visible name, putting it back to "no server-visible name".
+    /// `nil` (the default) omits the argument and the RPC's own `false` applies. Forward-only in the
+    /// same sense as key revocation: the server stops holding the name; it does not un-see it.
+    var clearNameServerVisible: Bool?
 
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case nameCiphertextBase64 = "p_name_ciphertext"
         case category = "p_category"
+        case nameServerVisible = "p_name_server_visible"
+        case clearNameServerVisible = "p_clear_name_server_visible"
     }
 
-    init(clickID: UUID, nameCiphertextBase64: String? = nil, category: ClickCategory? = nil) {
+    init(clickID: UUID,
+         nameCiphertextBase64: String? = nil,
+         category: ClickCategory? = nil,
+         nameServerVisible: String? = nil,
+         clearNameServerVisible: Bool? = nil) {
         self.clickID = clickID
         self.nameCiphertextBase64 = nameCiphertextBase64
         self.category = category
+        self.nameServerVisible = nameServerVisible
+        self.clearNameServerVisible = clearNameServerVisible
     }
 }
 
@@ -1598,6 +1672,32 @@ struct SetDistributionParams: Encodable, Sendable {
         case personID = "p_person_id"
         case clickID = "p_click_id"
         case distribute = "p_distribute"
+    }
+}
+
+/// `withdraw_distribution(p_person_id, p_click_id)` (migration 0045) — a GUARDIAN stops onward delivery of
+/// the photos of one dependent that this Click has ALREADY published. `is_guardian`-gated server-side.
+///
+/// This is NOT `set_distribution(false)` under another name, and the two must never be collapsed.
+/// `set_distribution` is forward-only BY DESIGN — it writes the consent flag and deliberately leaves the
+/// revoked marker alone, so copies already streamed keep flowing. `withdraw_distribution` advances the
+/// Click's distribution epoch and stamps `distribution_revocation.revoked_epoch` at the new value, which
+/// makes delivery-gate clause 5 (`_stream_blob_deliverable_to`) refuse every already-published blob this
+/// dependent is a subject of. Immediate, and pending on nobody.
+///
+/// The blobs are DENIED, never destroyed: they keep their `state='live'` row and their storage object and
+/// age out on their own retention clock. Crypto-shredding here would be irreversible, would foreclose the
+/// photographer correction loop, and would take out a photo other families' children are also in on one
+/// parent's tap.
+///
+/// The RPC returns the new epoch; the app discards it (nothing on the client is keyed by it).
+struct WithdrawDistributionParams: Encodable, Sendable {
+    var personID: UUID
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
     }
 }
 

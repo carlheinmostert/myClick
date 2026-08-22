@@ -55,16 +55,36 @@
          claim about the reader, and the fixed one was false for them. -->
     <section id="screen-join" hidden>
       <h1 id="join-title">You are not in an Organisation yet</h1>
+      <!-- A65. THE SAME RUNG AS #org-crumb, not a second way of saying the same
+           thing. This control and the console breadcrumb do ONE job -- get you back
+           to the Organisations you are in -- and they used to do it with different
+           chrome in different places: a quiet button reading "Back to your
+           Organisations", parked in the form's button row beside Join, against a
+           breadcrumb rung elsewhere. Same class, same words and the same position
+           under the heading, so the two screens stop disagreeing.
+
+           IT IS STILL CONDITIONAL, AND THAT IS NOT THE DISAGREEMENT COMING BACK.
+           #org-crumb's rung is unconditional because a room cannot be reached
+           except from inside an Organisation. This screen is ALSO shown to somebody
+           who is in none, and for them there is nowhere to go back to -- the rung
+           would only loop them to this screen again. main.js hides the nav and the
+           rung inside it from one value: hide only the rung and a bare "/" is left
+           sitting under the heading.
+
+           IT LEADS TO THE ARRIVAL ROUTE, NOT STRAIGHT TO THE PICKER. Declining an
+           invitation puts somebody with exactly one Organisation into it, the way
+           signing in does; main-invite-decline.test.mjs names that decision. -->
+      <nav class="crumb" id="join-crumb" aria-label="Breadcrumb" hidden>
+        <button type="button" class="crumb-link" id="join-back" hidden>Your Organisations</button>
+        <span class="sep">/</span>
+        <span class="here">Invitation</span>
+      </nav>
       <p class="lede">If somebody sent you a code, put it in here. Otherwise, ask whoever runs your Organisation to invite you.</p>
       <form id="join-form" novalidate>
         <label for="join-code">Invitation code</label>
         <input id="join-code" name="join-code" type="text" autocomplete="off" spellcheck="false" placeholder="00000000-0000-0000-0000-000000000000" />
         <div>
           <button class="btn" id="join-button" type="submit">Join</button>
-          <!-- Only for somebody who already belongs somewhere. Without it, an
-               invitation link they decline -- or one the server refuses -- leaves
-               them on a screen with no way back to the Organisations they are in. -->
-          <button class="btn quiet" id="join-back" type="button" hidden>Back to your Organisations</button>
         </div>
       </form>
       <p class="hint">
@@ -86,7 +106,28 @@
         <h1 id="org-name"></h1>
         <span class="role" id="org-role"></span>
       </div>
-      <!-- Quiet tool: org name → overview, then / room. No "Back to dashboard". -->
+      <!-- A65, 2026-08-19. THE FIRST RUNG IS THE WAY OUT, AND IT IS SHOWN ALWAYS.
+           The crumb is written by renderOrgCrumb as
+           "Your Organisations / Org" on the overview and
+           "Your Organisations / Org / Room" inside a room.
+
+           THIS REPLACES THE RULE THAT USED TO BE WRITTEN HERE -- "quiet tool: org
+           name -> overview, then / room; no Back to dashboard". That rule was
+           sound when this console was one surface with one thing on it. It is now
+           three rooms, an Organisation picker and a join screen, and going into an
+           Organisation stranded you: no room, and no plain member's screen, led
+           back to the list of Organisations you are in. The join screen higher up
+           this file had already contradicted the rule for exactly that reason --
+           it refuses to leave somebody "on a screen with no way back to the
+           Organisations they are in" -- so the console was arguing with itself.
+
+           SHOWN ALWAYS, not only for somebody who administers more than one.
+           A control that appears on the second Organisation and not the first is a
+           control nobody learns, and the picker lists one Organisation perfectly
+           well: main.js skips it on the way IN, which is a decision about not
+           making somebody choose from a list of one, not about the screen being
+           unavailable. It stays a rung rather than becoming a button because a
+           button is the "Back to dashboard" this console still does not want. -->
       <nav class="crumb" id="org-crumb" aria-label="Breadcrumb"></nav>
 
       <!-- Carries the plain-member and suspended-Organisation explanations. Both
@@ -141,6 +182,19 @@
           deletion that does not happen, which is the thing ADR-0057 §8 tells this console
           never to do. A period is owed (A42); until it exists the line says what is true
           rather than a number nobody has decided.
+
+          A66 REWORDED THE MIDDLE SENTENCE BECAUSE THE CHANGE MADE IT FALSE. It read "A
+          removal names the person by the address you had on record", which was true while
+          removal was the only event that could name anybody — every other row printed a
+          uuid. The room resolves both the actor and the subject on every event now, so the
+          old sentence understated what is on screen, and a retention note that understates
+          what is displayed is the same defect as one that overstates what is deleted.
+
+          WHAT IS RETAINED DID NOT CHANGE, and the line still has to say so. Only ONE row
+          type STORES an address (A29 / ADR-0059 — remove_organisation_member, so a removal
+          can still name who it was about once the membership row is deleted). Every other
+          row resolves its people live from the Members record, holds nothing of its own,
+          and stops naming them the moment that record goes.
         -->
         <div id="audit-room" hidden>
           <div class="room-head">
@@ -148,8 +202,10 @@
           </div>
           <p class="room-note">
             Kept for as long as the Organisation exists, so joins, removals and seat
-            changes can always be traced. A removal names the person by the address you
-            had on record. We never use anything here to contact anybody.
+            changes can always be traced. People are named by the address you had on
+            record; a removal is the one entry that keeps that address, because the
+            member's record is deleted with them. We never use anything here to contact
+            anybody.
           </p>
           <div id="audit-notice"></div>
           <div id="audit-region">

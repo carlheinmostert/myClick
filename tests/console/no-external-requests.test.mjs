@@ -32,8 +32,17 @@ const ROOT = fileURLToPath(new URL("../../web/", import.meta.url));
 // help/ is a vendored snapshot synced from the myclick-help repo -- governed
 // there, edits here vanish silently, and it legitimately loads a font.
 // api/ is Vercel serverless code that runs on a server, not in a browser.
-// .help-review-server is a local-only review tool, never deployed.
-const SKIP = new Set(["help", "api", ".help-review-server", ".vercel"]);
+//
+// This set used to carry ".help-review-server" with the note "a local-only review
+// tool, never deployed". That was false: web/ IS the Vercel deploy root
+// (scripts/deploy-console.sh runs `cd web && vercel --prod`), so the directory was
+// uploaded like any other, and https://myclick.camera/.help-review-server/review_store.js
+// answered 200 with 32216 bytes of server-side CommonJS. The skip entry was not the
+// cause -- this test only looks for external resource loads -- but it recorded a
+// belief about deployment that nothing checked and that was wrong. The module now
+// lives at web/api/_review_store.js, inside the api/ skip, and
+// tests/console/server-code-not-web-served.test.mjs is what actually holds it there.
+const SKIP = new Set(["help", "api", ".vercel"]);
 
 const ALLOWED_PREFIXES = [
   "https://myclick.camera",

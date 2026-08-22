@@ -12,11 +12,15 @@
 //                                         already have
 //
 // main-invite-route.test.mjs covers the second person only, and asserts
-// join-back.hidden === false. That leaves `el("join-back").hidden = rows.length === 0`
-// half-measured: hard-coding it to `false` passed the entire suite. With that
-// mutation, somebody in no Organisation is offered "Back to your Organisations" --
-// a button whose only effect is to re-run the route that just put them here, looping
-// them straight back to the join screen with no way out and no explanation.
+// join-back.hidden === false. That leaves the visibility half-measured: hard-coding
+// it to `false` passed the entire suite. With that mutation, somebody in no
+// Organisation is offered a rung to "Your Organisations" -- a control whose only
+// effect is to re-run the route that just put them here, looping them straight back
+// to the join screen with no way out and no explanation.
+//
+// A65: the way back is a breadcrumb rung now rather than a quiet button, the same
+// rung the console carries, and it is set together with the nav that frames it. Both
+// are checked below; the wording moved, the reason it is conditional did not.
 //
 // main.js can be imported once per process, so a differently routed page is its own
 // file. That is the stated rule in page-stub.mjs, not a preference.
@@ -60,8 +64,16 @@ test("THEY ARE OFFERED NO WAY BACK, BECAUSE THERE IS NOWHERE TO GO BACK TO", asy
   assert.equal(
     page.get("join-back").hidden,
     true,
-    "somebody in no Organisation was offered 'Back to your Organisations', which " +
+    "somebody in no Organisation was offered a rung to 'Your Organisations', which " +
       "only loops them back to this screen",
+  );
+  // A65: the rung sits in a breadcrumb nav now, and hiding only the rung leaves the
+  // nav's separator sitting under the heading as a bare "/" leading nowhere. Both are
+  // set from one value in main.js; this is what catches them coming apart.
+  assert.equal(
+    page.get("join-crumb").hidden,
+    true,
+    "the rung was hidden but the crumb around it was not, leaving a bare separator",
   );
 });
 

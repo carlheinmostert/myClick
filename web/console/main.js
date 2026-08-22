@@ -136,6 +136,10 @@ let current = {
   // function's RETURNS TABLE is a drop-and-recreate and 0018 is the scar that
   // says what a recreate does to an ACL.
   billing: null,
+  // A58. The proof-of-concept deadline: whether this Organisation is being billed at
+  // all, and the date that changes. Its own read for the same reason billing is --
+  // widening a granted RETURNS TABLE is a drop-and-recreate, and 0018 is the scar.
+  terms: null,
   orders: null,
   topups: null,
   rows: null,
@@ -148,6 +152,17 @@ let current = {
 };
 // A23: which admin room is showing. Overview is the three cards.
 let adminRoom = "overview";
+
+// EVERY ORGANISATION THIS VIEWER IS IN, and the only thing the breadcrumb's picker
+// rung paints from (A65). It is about the VIEWER rather than about the Organisation
+// on screen, which is why it is here and not in `current` -- `current` is thrown away
+// and rebuilt every time an Organisation is opened, and the way back out must not be.
+//
+// Written in exactly two places: the route that reads it at sign-in, and the
+// REGION.HEADER reload, which re-reads the same function after a write. Anything that
+// re-reads list_my_organisations and does not land it here leaves the rung painting a
+// list one write out of date.
+let myOrganisations = null;
 
 
 // The invitation id carried in ?invite=, if there is one. Held in module state
@@ -239,6 +254,7 @@ function paintLicenses() {
   el("licenses-region").innerHTML = renderLicences({
     dash: current.dashboard,
     billing: current.billing,
+    terms: current.terms,
     orders: current.orders,
     topups: current.topups,
     pending: current.pending,
@@ -262,12 +278,10 @@ function paintMembers() {
   rain.mount(el("member-rows"));
 }
 
+// A66: the Members read is no longer an input. The server resolves the actor and the
+// subject of every row, so this room paints correctly even when the Members read failed.
 function paintAudit() {
-  el("audit-rows").innerHTML = renderAuditRows(
-    current.auditRows ?? [],
-    viewer.id,
-    current.rows,
-  );
+  el("audit-rows").innerHTML = renderAuditRows(current.auditRows ?? [], viewer.id);
 }
 
 function showAdminRoom(room) {
@@ -292,6 +306,11 @@ async function reload(regions) {
     try {
       const rows = await api.listMyOrganisations();
       fresh.organisations = rows;
+      // The breadcrumb's picker rung paints from this list and never asks the server
+      // itself, so the one place that DOES re-read has to hand the result over. A
+      // member removed from another Organisation between sign-in and now disappears
+      // from the rung here, not on the next sign-in.
+      myOrganisations = rows;
       const row = rows.find((r) => r.organisation_id === organisationId);
       if (row) {
         current.row = row;
@@ -337,12 +356,14 @@ async function reload(regions) {
     // is a fault; zeros are a legitimate state; a page that could not tell them apart
     // would report a broken read as a school that owns nothing.
     try {
-      const [billing, orders, topups] = await Promise.all([
+      const [billing, terms, orders, topups] = await Promise.all([
         api.getOrganisationBilling(organisationId),
+        api.getOrganisationBillingTerms(organisationId),
         api.listOrganisationSeatOrders(organisationId),
         api.listOrganisationFlowTopups(organisationId),
       ]);
       current.billing = fresh.billing = billing;
+      current.terms = fresh.terms = terms;
       current.orders = fresh.orders = orders;
       current.topups = fresh.topups = topups;
       // A re-read moves the standing figures, so whatever quote is on screen is now
@@ -352,6 +373,10 @@ async function reload(regions) {
       await quoteNow();
     } catch (e) {
       current.billing = null;
+      // NULLED WITH THE REST, deliberately. A page that kept a stale "you are not being
+      // charged yet" over a read that has just failed would be reassuring somebody about
+      // money on evidence it no longer has.
+      current.terms = null;
       current.orders = null;
       current.topups = null;
       noticeInto(
@@ -389,7 +414,7 @@ async function reload(regions) {
 
   if (regions.includes(REGION.AUDIT)) {
     try {
-      current.auditRows = fresh.auditRows = await api.listOrganisationAuditLog(organisationId);
+      current.auditRows = fresh.auditRows = await api.listOrganisationAuditRows(organisationId);
       clearNotice("audit-notice");
       paintAudit();
     } catch (e) {
@@ -550,6 +575,27 @@ async function openOrganisation(row) {
   await reload([REGION.DASHBOARD, REGION.MEMBERS]);
 }
 
+// THE ORGANISATION PICKER, painted from rows already in hand.
+//
+// Two callers, and the second one is why this is a function rather than the tail of
+// the route: sign-in reaches it when somebody is in more than one Organisation, and
+// the breadcrumb's picker rung reaches it at any time afterwards -- INCLUDING when
+// they are in exactly one. Nothing in here is conditional on the count, so a list of
+// one paints and behaves like a list of nine.
+//
+// The per-row listeners are bound after the paint rather than delegated, because this
+// list is written once and not repainted under itself the way the tables are.
+function paintPicker(rows) {
+  el("orglist").innerHTML = renderOrganisationList(rows);
+  for (const button of el("orglist").querySelectorAll("button[data-organisation-id]")) {
+    button.addEventListener("click", () => {
+      const row = rows.find((r) => r.organisation_id === button.dataset.organisationId);
+      if (row) openOrganisation(row);
+    });
+  }
+  show("screen-picker");
+}
+
 async function afterSignIn() {
   let rows;
   try {
@@ -562,6 +608,11 @@ async function afterSignIn() {
     show("screen-signin");
     return;
   }
+  // The breadcrumb's picker rung paints from this and never reads for itself, so the
+  // list is landed here the moment it is known -- before the routing below, because
+  // one of those branches opens an Organisation and the way back out of it has to
+  // already exist by then.
+  myOrganisations = rows;
 
   // The redemption screen. This is the one place an invitation code can be used, so
   // it is its own screen rather than a notice bolted onto sign-in.
@@ -581,26 +632,28 @@ async function afterSignIn() {
       rows.length === 0
         ? "You are not in an Organisation yet"
         : "You have been invited to another Organisation";
-    // A way back, for the person who has one to go back to.
-    el("join-back").hidden = rows.length === 0;
+    // A way back, for the person who has one to go back to (A65). The nav and the
+    // rung inside it are ONE statement and are set from one value: hide only the rung
+    // and a bare "/" is left under the heading; hide only the nav and the control is
+    // still in the page for anything that goes looking for it.
+    const somewhereToGoBack = rows.length > 0;
+    el("join-crumb").hidden = !somewhereToGoBack;
+    el("join-back").hidden = !somewhereToGoBack;
     show("screen-join");
     return;
   }
 
-  // One Organisation is the common case, so the picker is skipped entirely.
+  // One Organisation is the common case, so the picker is not shown on the way IN.
+  // A65: it is still REACHABLE afterwards, from the breadcrumb's first rung, and it
+  // lists one Organisation perfectly well -- skipping it here is a decision about not
+  // making somebody choose from a list of one, not a claim that the screen is only
+  // for people in several.
   if (rows.length === 1) {
     await openOrganisation(rows[0]);
     return;
   }
 
-  el("orglist").innerHTML = renderOrganisationList(rows);
-  for (const button of el("orglist").querySelectorAll("button[data-organisation-id]")) {
-    button.addEventListener("click", () => {
-      const row = rows.find((r) => r.organisation_id === button.dataset.organisationId);
-      if (row) openOrganisation(row);
-    });
-  }
-  show("screen-picker");
+  paintPicker(rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -874,12 +927,42 @@ function goOverview() {
   paintOverview();
 }
 
-// Breadcrumb lives outside #admin-region (plain members still see org meta), so
-// its overview link cannot ride the admin-region click dispatcher.
+// OUT OF THE ORGANISATION ALTOGETHER (A65) -- the breadcrumb's first rung.
+//
+// LOCAL, AND NO RPC, for the same reason room navigation is local: `myOrganisations`
+// is the list the route read to put this person here, and REGION.HEADER re-reads it
+// after every write that can change it, so it is the same list the header is already
+// trusting. Asking the server again on the press would hang a failure mode on the one
+// control in the console whose entire job is to get somebody unstuck -- and it would
+// hang it worst on exactly the reader who needs it, the one whose Organisation's
+// reads are already failing.
+function goPicker() {
+  // NOT REACHABLE, AND SAID OUT LOUD RATHER THAN ABSORBED. screen-org is only ever
+  // opened from a non-empty list, so an empty one here means the route and the state
+  // have come apart. Painting "Your Organisations" over nothing would strand them on
+  // an empty list with no way back in -- the exact fault this rung exists to remove --
+  // so nothing is navigated and the fault is named where they are already looking.
+  if (!Array.isArray(myOrganisations) || myOrganisations.length === 0) {
+    noticeInto(
+      "org-state",
+      "We have lost track of which Organisations you are in.",
+      "You are inside an Organisation, so that list cannot be empty, and it is. Nothing has " +
+        "changed and nothing is at risk. Sign out and back in to read it again.",
+    );
+    return;
+  }
+  paintPicker(myOrganisations);
+}
+
+// Breadcrumb lives outside #admin-region (plain members still see org meta), so its
+// rungs cannot ride the admin-region click dispatcher. Two acts, both enumerated:
+// the crumb renders these and nothing else, so an unknown one is a bug in
+// renderOrgCrumb rather than a case to be swallowed here.
 el("org-crumb").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-act='back-overview']");
+  const button = event.target.closest("button[data-act]");
   if (!button) return;
-  goOverview();
+  if (button.dataset.act === "back-overview") goOverview();
+  if (button.dataset.act === "back-picker") goPicker();
 });
 
 // A28. The picker is repainted every time the modal opens, not once at load: the
@@ -1449,8 +1532,16 @@ function dropInviteFromUrl() {
 }
 
 // Leave the invitation unredeemed and go back to what they already have. Only ever
-// reachable when they have something to go back to -- the control is hidden
-// otherwise.
+// reachable when they have something to go back to -- the rung and the nav around it
+// are both hidden otherwise.
+//
+// A65: this wears the SAME breadcrumb rung as #org-crumb's first one, and it
+// deliberately does NOT share its destination. The rung inside the console shows the
+// list, because that reader is leaving an Organisation they already chose. This one
+// re-runs the ARRIVAL route, which puts somebody with exactly one Organisation
+// straight into it rather than making them pick from a list of one -- the same
+// decision signing in makes, and the one main-invite-decline.test.mjs is named after.
+// It also has to re-read: they may have redeemed something in another tab.
 el("join-back").addEventListener("click", async () => {
   pendingInvite = null;
   dropInviteFromUrl();

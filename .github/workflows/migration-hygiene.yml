@@ -1,12 +1,22 @@
 name: Migration hygiene
 
-# Filename inspection only -- NO Docker, NO database, NO network. That is the point:
+# Files-on-disk inspection only -- NO Docker, NO database, NO network. That is the point:
 # supabase-sql-tests.yml is the full SQL gate (from-zero replay + supabase/tests on
-# ubuntu-latest, on every PR with in-job change detection); this check complements it with
-# instant filename-only hygiene that needs no stack, so it can land now and catch
+# ubuntu-latest, on every PR with in-job change detection); this workflow complements it with
+# instant hygiene that needs no stack, so it can land now and catch
 # the one failure that has already bitten twice: two migrations sharing an ordinal, which
 # kills `supabase db reset` on the schema_migrations primary key and makes a from-zero
 # replay impossible. 0083 was cleared by hand in f0e48b7f; 0065 is still open (#757/#826).
+#
+# THREE JOBS, and the third is not about migrations at all:
+#   ordinals    filename hygiene, plus one-transaction-per-file content lint
+#   plan        the pure functions that decide what the unattended applier applies
+#   seed-paths  supabase/config.toml [db.seed] sql_paths IS `apply-order` -- the list a
+#               developer's `supabase db reset` reads, which no other check has ever read
+#
+# "Filename inspection only" is how this header used to open, and it stopped being true when
+# lint-migrations started reading file bodies. Corrected rather than left to rot, because a
+# header that overstates what a gate covers is how the seed-paths gap survived this long.
 #
 # Runs on ubuntu-latest, NOT the self-hosted Mac mini -- this is a few seconds of pure
 # Python and must not queue behind iOS builds or burn 10x-billed macOS minutes.
@@ -27,6 +37,7 @@ on:
       - "scripts/sql_functions.py"
       - "scripts/apply-migrations.sh"
       - "tests/test_migration_plan.py"
+      - "tests/test_seed_paths.py"
       - ".github/workflows/migration-hygiene.yml"
   push:
     branches: [main, staging, integ/light-table-wave-july]
@@ -36,6 +47,7 @@ on:
       - "scripts/sql_functions.py"
       - "scripts/apply-migrations.sh"
       - "tests/test_migration_plan.py"
+      - "tests/test_seed_paths.py"
       - ".github/workflows/migration-hygiene.yml"
 
 concurrency:
@@ -102,5 +114,55 @@ jobs:
           n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p')"
           if [ -z "$n" ] || [ "$n" -lt 10 ]; then
             echo "::error::expected at least 10 tests, the run reported '${n:-none}'." >&2
+            exit 1
+          fi
+
+  # THE OTHER APPLY PATH. Everything above guards what the staging deploy does. This guards what
+  # a DEVELOPER's `supabase db reset` does, and the two read different sources: the deploy asks
+  # scripts/apply-schema-functions.sh, which asks apply-order, which reads the DIRECTORY; the
+  # reset reads the hand-maintained [db.seed] sql_paths list in supabase/config.toml. Drift
+  # between them is invisible from here -- nothing in CI has ever read that list -- and silent
+  # there: `db reset` seeds what is listed, exits 0, prints success, and hands over a database
+  # missing whatever was forgotten. It had reached 217 listed against 227 on disk.
+  #
+  # WHY THIS JOB AND NOT A STEP IN `ordinals`, WHICH IS ALREADY PYTHON ON UBUNTU. Because that
+  # job reports as "Migration ordinals", and a config.toml drift surfacing under that name is
+  # the misreporting this repo's workflows refuse everywhere else. Seconds of stdlib Python is
+  # not worth hiding a failure behind the wrong heading.
+  #
+  # WHY NOT THE CONSOLE SUITE, WHICH RUNS UNFILTERED ON EVERY PR. Two reasons. The `paths:`
+  # filter above is not a hole here: both sides of this comparison live under supabase/**, so
+  # no change can create the drift without triggering this workflow. And the truth being
+  # asserted is produced by apply_order() in Python -- a JavaScript re-implementation of that
+  # topological sort would be a second copy of a generated fact, which is the exact bug class
+  # this check exists to close.
+  seed-paths:
+    name: Seed sql_paths (supabase/config.toml)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # 3.12 for determinism, as above. tomllib arrived in 3.11, so the floor is real:
+          # the check parses config.toml rather than pattern-matching it.
+          python-version: "3.12"
+
+      - name: Assert config.toml lists exactly the canonical files, in apply order
+        run: python scripts/sql_functions.py seed-paths
+
+      - name: Refuse a suite that ran nothing
+        # Same guard as the plan job, same reason. The gate above is only worth what its own
+        # tests are worth, and "Ran 0 tests" exits 0.
+        run: |
+          set -euo pipefail
+          out="$(python -m unittest tests.test_seed_paths -v 2>&1)"
+          echo "$out"
+          n="$(printf '%s\n' "$out" | sed -n 's/^Ran \([0-9]*\) test.*/\1/p')"
+          if [ -z "$n" ] || [ "$n" -lt 15 ]; then
+            echo "::error::expected at least 15 tests, the run reported '${n:-none}'." >&2
             exit 1
           fi

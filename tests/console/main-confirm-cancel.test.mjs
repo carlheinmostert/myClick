@@ -61,7 +61,7 @@ const client = makeClient({
         return OK([MEMBER, PHOTOGRAPHER, HELD_INVITATION, INVITATION]);
       // The read that fails all the way through this file. Its notice is the one a
       // cancelled confirmation must not erase.
-      case "list_organisation_audit_log":
+      case "list_organisation_audit_rows":
         return BOOM("Failed to fetch");
       case "set_organisation_role":
         return roleFails ? BOOM("permission denied for function") : OK(null);
@@ -671,5 +671,95 @@ test("the dark floor stops to ask first, because a release ends something they h
   assert.match(
     page.get("confirm-dialog").innerHTML,
     /Take teacher@greenfield\.test&#39;s seat back\?/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// A46 - THE SAME FLOOR ON AN INVITATION ROW, THROUGH THE REAL main.js.
+//
+// The ternary in runLicenceChange reads data-act, and "not the invitation act" is the
+// MEMBER act -- so a floor on an invitation row that carried the wrong wiring, or none
+// where it needed some, would fall silently into set_organisation_member_licence with
+// no account. That is a routing question no renderer test can answer, which is why
+// these two cases drive the real dispatch.
+//
+// AND THE LIE THE LIT CASE PREVENTS IS ITS OWN. setInvitationLicence classes
+// `to === null` as losing something, so a wired press at rung 0 would ask "Give back
+// the seat held for newparent@greenfield.test?" over an invitation holding no seat.
+// ---------------------------------------------------------------------------
+
+// The invitation floor as the renderer paints it. LIT: nothing for main.js to act on.
+// DARK: the row's ordinary INVITATION wiring, because from a held rung this is a real
+// release and it has to reach the invitation write rather than the member one.
+function invitationFloorToggle(invitationId, { lit }) {
+  const dataset = lit
+    ? { licence: `licence-${invitationId}`, product: "own" }
+    : {
+        act: "invitation-licence",
+        invitation: invitationId,
+        licence: `licence-${invitationId}`,
+        product: "own",
+      };
+  const control = trackDisabled({ dataset });
+  control.closest = (selector) => (selector.includes("data-licence") ? control : null);
+  return control;
+}
+
+test("PRESSING A LIT INVITATION FLOOR REACHES THE SERVER WITH NOTHING", async () => {
+  // inv-1 is INVITATION, which holds no seat, so this row's floor is the lit one.
+  page.confirmAnswer = "confirm";
+  const control = invitationFloorToggle("inv-1", { lit: true });
+  const before = issued.length;
+  const dialogBefore = page.get("confirm-dialog").innerHTML;
+  await press(control);
+  await flush();
+
+  assert.deepEqual(issued.slice(before), [], "a press at the bottom rung reached the server");
+  assert.equal(
+    page.get("confirm-dialog").innerHTML,
+    dialogBefore,
+    "the lit invitation floor opened a confirmation - almost certainly \"Give back the " +
+      "seat held for them?\" over an invitation holding no seat",
+  );
+  // The guard returns BEFORE runLicenceChange, which is what `writes === 0` proves:
+  // that function disables its control on the way in and re-enables it in a finally.
+  assert.equal(control.writes, 0, "runLicenceChange ran on a toggle wired to nothing");
+});
+
+test("AND A DARK ONE RELEASES THE HELD SEAT THROUGH THE INVITATION WRITE", async () => {
+  // inv-held holds a photographer seat, so its floor is dark and wired. "own" is not on
+  // the LADDER, so licenceLadderTarget's `rung < 1` guard answers null from either rung
+  // above -- the release, free, and it must arrive at the INVITATION RPC.
+  page.confirmAnswer = "confirm";
+  const control = invitationFloorToggle("inv-held", { lit: false });
+  const before = args.length;
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the invitation floor toggle");
+  const write = args.slice(before).find((c) => c.name.startsWith("set_organisation"));
+  assert.equal(write?.name, "set_organisation_invitation_licence");
+  assert.deepEqual(write.rpcArgs, {
+    p_organisation_id: "org-1",
+    p_invitation_id: "inv-held",
+    p_product: null,
+  });
+});
+
+test("the dark invitation floor asks first, in the words that row needs", async () => {
+  // A reduction stops, here as everywhere. The sentence is the invitation one -- nothing
+  // is taken away from somebody who has not arrived -- rather than the member copy,
+  // which would promise things this row cannot deliver.
+  page.confirmAnswer = "";
+  const control = invitationFloorToggle("inv-held", { lit: false });
+  const before = issued.length;
+  await press(control);
+  await flush();
+
+  assertDriven(control, "the invitation floor toggle");
+  assert.deepEqual(issued.slice(before), [], "a refused release still reached the server");
+  assert.match(
+    page.get("confirm-dialog").innerHTML,
+    /Give back the seat held for newteacher@greenfield\.test\?/,
   );
 });
