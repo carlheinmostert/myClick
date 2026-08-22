@@ -323,7 +323,7 @@
       "build": "current",
       "facts": [
         {
-          "hash": "2e235a596bbbeb72d4466aa268610aa56c78732e40349af72b69d36ce337ff10",
+          "hash": "cb06f83610baf41bd3c067ea4044fb56f2732841c4ced5d5ec9112ba4570a3d7",
           "id": "a-tightened-rule-reaches-clips-already-developed",
           "load_bearing": true,
           "roles": [
@@ -332,7 +332,7 @@
           "screens": [
             "capture-review"
           ],
-          "statement": "When the rule that decides which faces stay clear is tightened, the clips you have already developed are not left behind on the old one. The next time the app opens it reads each finished clip's own frame-by-frame record and asks whether the new rule would actually change it. A clip it would change is marked as owing a fresh develop — the same ask you could have made yourself, and you still choose when to take it. A clip the new rule provably would not change is left exactly as it is and recorded as already current, so it is not re-examined on every launch for the rest of its life. Nothing is re-rendered behind your back and nothing you already have is taken away."
+          "statement": "When an app update moves the rule that decides how much proof a face needs, and how far that proof stretches, before it is shown clear in a clip, the clips already finished on your Light Table are not left behind on the old one. A finished clip carries its own frame-by-frame record of what the camera saw and a note of which rule its picture already matches, and where both are there myClick can ask — without unsealing the clip — whether today's rule reaches its pixels anywhere. Where it does not, the clip is left exactly as it is and its note is brought up to date, so it is not weighed again on every open for as long as that rule stands. Where it does, the clip is written down as owing a fresh develop, and myClick takes that develop itself, in the background, the next time you open the app. It does not wait to be asked, and it does not wait for you to open the Light Table — a clip still showing a face today's rule would cover is the whole reason any of this exists. One kind of clip is deliberately left out: one whose last develop failed, because re- running what has already failed only fails again, and the way back is the Retry on the clip itself. Your own choices ride along — who is shown and who is blurred is replayed from the clip's own record rather than worked out again, so anyone you chose to show or blur stays as you chose. The sealed original is never touched, and a clip counts as brought up to date only once the new version has actually landed, so force-quitting part-way loses nothing: the clip is still owed a develop, and the next launch takes it up again."
         },
         {
           "hash": "9d1f7d50e56232b0647dd4b32ffee9a4d7eadb3bd52da4aaddb3ae85da5923a2",
@@ -408,6 +408,13 @@
         "icons": []
       },
       "honest_limits": [
+        "A clip whose last develop failed is left alone when the rule moves. myClick will not re-run on its own something that has already failed; the way back is the Retry on the clip. Choosing to keep the version you have puts the notice down but does not settle it — the clip's note is still out of date, so the next time you open the app it is written down as owing a develop again.",
+        "A finished clip whose own frame-by-frame record cannot be read is left untouched and looked at again the next time the app opens, rather than being guessed about either way. Nothing on screen says so, and Render again is not offered on such a clip either, so there is no way to bring it up to date by hand.",
+        "A clip finished before clips began carrying a note of which rule they match counts as unknown rather than current, so it is examined exactly as an out-of-date one would be. That is deliberate, because the safe reading of not knowing is to look.",
+        "Only the clip's own record is re-read; who myClick decided each person was is not worked out again. So a change to how it decides who someone is does not reach clips already finished — only a change to how it treats the faces it already found.",
+        "The check is whether today's rule reaches a clip, not whether the picture would come out different. So a clip can be developed again for nothing. And when the rule is loosened rather than tightened, a clip can be recorded as up to date while keeping blur today's rule would not apply.",
+        "What a face is covered with is chosen fresh each time. If the obscure style has been changed since a clip was developed, a catch-up repaints that clip in the current style.",
+        "This changes the copy on this phone. Copies already sent out — saved to Apple Photos, or published into a Click — are not reached and keep the picture they left with. A clip already saved to Photos is not saved again either, so the corrected version stays on the Light Table.",
         "Encrypted working items persist until their lifecycle completes or the user discards them.",
         "A finished clip whose frame-by-frame record cannot be read is left untouched when the rule tightens, and looked at again the next time the app opens, rather than being guessed about either way.",
         "A clip finished before clips began recording which rule they were made under counts as unknown rather than as current, so it is examined exactly as a stale one would be. That is deliberate, because the safe reading of not knowing is to look."
@@ -739,7 +746,7 @@
           "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it. The marker also does not blink out on the frames where the camera's detector briefly lost the face - wherever the picture holds a blur, a marker describes it, so a blurred person is always there to tap."
         },
         {
-          "hash": "f3e2ee5a3f142e786fc4f1afff841820e41ffe9af3c663556ec1fd16d6fb93a3",
+          "hash": "756a5b89f1d116990da2f379d5727dfd82aeb7020bf827c3f3c0c66f951b5a20",
           "id": "video-renders-catch-up-with-a-tightened-rule",
           "load_bearing": true,
           "roles": [
@@ -749,7 +756,7 @@
             "capture-review",
             "import-review"
           ],
-          "statement": "When an app update tightens the rule that decides which faces in a clip are shown clear, clips you already developed are brought up to date rather than left as they were. Opening the Light Table re-develops only the clips the new rule would actually change; the rest are left alone because their pictures would come out identical. A clip being brought up to date shows its developing treatment while it works."
+          "statement": "When an app update moves the rule that decides which faces in a clip are shown clear, clips already finished on your Light Table are brought up to date rather than left as they were — and myClick starts that itself, without being asked. It begins in the background the next time you open the app, whether or not you go to the Light Table, so clips may already be developing by the time you get there. Only clips today's rule touches somewhere are developed again; about the rest you see nothing at all. A clip can also be developed again and come out looking the same — myClick can tell that the rule reaches the clip, not that the picture will differ. A clip being brought up to date wears the same developing treatment as a fresh one: the grey working picture, the progress ring, the stage it is at, and a pause control. Once the work starts, that grey working picture covers the version you have — what is on the tile is the picture being made, not the one you had. You can still open the clip and page to it while it runs, but you cannot play or scrub it, because what would play is the version being replaced. Pausing stops it until you start it again; leaving the app parks it, and it picks up where it left off when you come back. Nothing on the Light Table says why a clip is developing, or that an update caused it. If it fails, the clip says so, keeps the version you have, and offers to try again — but once the same failure has come back twice it stops offering, and the only thing left is to keep the version you have."
         }
       ],
       "failures": [
@@ -768,6 +775,11 @@
         "icons": []
       },
       "honest_limits": [
+        "This changes the copy on this phone. Copies already sent out — saved to Apple Photos, or published into a Click — are not reached and keep the picture they left with. A clip already saved to Photos is not saved again either, so the corrected version stays on the Light Table.",
+        "Nothing says a clip is being brought up to date, or why. There is no notice and no list.",
+        "Developing a clip again takes minutes, and myClick finishes one clip at a time. Where several clips are owed, they are worked through one after another, and the ones still waiting say Waiting.",
+        "While a clip is being brought up to date you cannot play or scrub it on the film strip or in the loupe, and holding a Live Photo does not preview it. Render again is refused with a message until it finishes.",
+        "You can still send out the version you already have while a catch-up is running. The film strip's publish flick and the save to My Photos are not held back, and what leaves is the older picture, with nothing said.",
         "Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame and ignored by the clip, so it was withdrawn rather than left looking like it worked.",
         "Showing someone in a clip is editorial only. They become visible in this phone's copy and in a copy developed to Photos, and stay blurred in anything published, because a reveal on video asserts no identity.",
         "Tapping a face does not always open a menu, and face markers being switched off is not the only reason. A face you have erased offers no menu on either surface. In the loupe, neither does someone the app first saw partway through a clip — that tap only highlights them, and on a detected face the highlight looks no different, so it reads as a dead tap. An older clip, one whose face markers cannot be matched to the people the photo knows, can behave the same way there, or open nothing at all. The film strip is the more forgiving of the two on clips — it opens the menu and says plainly when there is nothing left to change.",

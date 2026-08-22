@@ -638,7 +638,14 @@ final class EncryptedPocketStore: @unchecked Sendable {
         var unevaluable: [UUID] = []
     }
 
-    /// A89 — RE-ENQUEUE ONLY THE CLIPS A RULE CHANGE WOULD ACTUALLY CHANGE. Run once at launch.
+    /// A89 — RE-ENQUEUE ONLY THE CLIPS A RULE CHANGE WOULD ACTUALLY CHANGE.
+    ///
+    /// NOT once at launch, whatever this line used to say. The only caller is
+    /// `LightTableSession.loadFramesFromStore`, whose own header says in capitals that it runs on every
+    /// open and deliberately so, and `RuleEpochReconcileTests.test_reconcile_isIdempotent` pins that.
+    /// What IS launch-only is the drain that acts on the marks — `ViewfinderModel`'s init task hands
+    /// `reRendersOwedOnLaunch` to the render worker once per launch. Marking and rendering have
+    /// different triggers; conflating them is what put a false claim in the Help contract.
     ///
     /// The defect: a verdict rule ships, and every clip already developed keeps its old pixels forever, because
     /// nothing re-examines a finished render. The naive repair — re-develop everything — costs four to five

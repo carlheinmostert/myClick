@@ -413,10 +413,23 @@ implemented:
       - ios/MyClickTests/Video/VideoMarkerMovieTruthTests.swift
       - ios/MyClickTests/Video/VideoTrackTimelineHoldTests.swift
   - id: video-renders-catch-up-with-a-tightened-rule
-    statement: When an app update tightens the rule that decides which faces in a clip are shown clear, clips you
-      already developed are brought up to date rather than left as they were. Opening the Light Table re-develops
-      only the clips the new rule would actually change; the rest are left alone because their pictures would come
-      out identical. A clip being brought up to date shows its developing treatment while it works.
+    statement: >-
+      When an app update moves the rule that decides which faces in a clip are shown clear, clips
+      already finished on your Light Table are brought up to date rather than left as they were — and
+      myClick starts that itself, without being asked. It begins in the background the next time you
+      open the app, whether or not you go to the Light Table, so clips may already be developing by the
+      time you get there. Only clips today's rule touches somewhere are developed again; about the rest
+      you see nothing at all. A clip can also be developed again and come out looking the same — myClick
+      can tell that the rule reaches the clip, not that the picture will differ. A clip being brought up
+      to date wears the same developing treatment as a fresh one: the grey working picture, the progress
+      ring, the stage it is at, and a pause control. Once the work starts, that grey working picture
+      covers the version you have — what is on the tile is the picture being made, not the one you had.
+      You can still open the clip and page to it while it runs, but you cannot play or scrub it, because
+      what would play is the version being replaced. Pausing stops it until you start it again; leaving
+      the app parks it, and it picks up where it left off when you come back. Nothing on the Light Table
+      says why a clip is developing, or that an update caused it. If it fails, the clip says so, keeps
+      the version you have, and offers to try again — but once the same failure has come back twice it
+      stops offering, and the only thing left is to keep the version you have.
     load_bearing: true
     roles:
     - photographer
@@ -427,12 +440,37 @@ implemented:
       code:
       - ios/MyClick/Camera/VideoVerdictRuleEpoch.swift
       - ios/MyClick/Store/Pocket/EncryptedPocketStore.swift
-      - ios/MyClick/Store/Pocket/PocketJournal.swift
-      - ios/MyClick/Review/LightTable/LightTableSession.swift
       - ios/MyClick/Camera/VideoTrackTimeline.swift
+      - ios/MyClick/Review/LightTable/LightTableSession.swift
+      - ios/MyClick/Viewfinder/ViewfinderModel.swift
+      - ios/MyClick/Review/LightTable/LightTableView.swift
+      - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
+      - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
+      - ios/MyClickTests/LightTable/ReDevelopChromeSessionTests.swift
+      - ios/MyClickTests/LightTable/RenderProgressChromeTests.swift
+      - ios/MyClickTests/Video/VideoRenderWorkerTests.swift
+      - ios/MyClickTests/Video/VideoClearCorroborationFloorTests.swift
   honest_limits:
+  - >-
+    This changes the copy on this phone. Copies already sent out — saved to Apple Photos, or published
+    into a Click — are not reached and keep the picture they left with. A clip already saved to Photos
+    is not saved again either, so the corrected version stays on the Light Table.
+  - >-
+    Nothing says a clip is being brought up to date, or why. There is no notice and no list.
+  - >-
+    Developing a clip again takes minutes, and myClick finishes one clip at a time. Where several clips
+    are owed, they are worked through one after another, and the ones still waiting say Waiting.
+  - >-
+    While a clip is being brought up to date you cannot play or scrub it on the film strip or in the
+    loupe, and holding a Live Photo does not preview it. Render again is refused with a message until it
+    finishes.
+  - >-
+    You can still send out the version you already have while a catch-up is running. The film strip's
+    publish flick and the save to My Photos are not held back, and what leaves is the older picture,
+    with nothing said.
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame
     and ignored by the clip, so it was withdrawn rather than left looking like it worked.
