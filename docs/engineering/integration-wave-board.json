@@ -4478,8 +4478,8 @@
             {
               "id": "A-T48",
               "text": "Check the Flow top-up history. Every top-up appears ONCE, with its balance filled in - not twice with one of the pair showing an empty balance. [A41]",
-              "status": "Pending",
-              "notes": "BLOCKED ON A FIXTURE - there are ZERO Flow top-ups on every organisation on staging (A19 Portal E2E, Greenfield Preparatory and myClick Organisation all have none), so there is no top-up history to check for the double-row-with-empty-balance defect."
+              "status": "Pass",
+              "notes": "Fixture built (tests/portal/seed-console-fixture.mjs) plus one 50 GB Flow top-up placed through place_organisation_seat_order. The top-up history renders TOP-UP | SIZE | PAID | RUNWAY RAN TO with EXACTLY ONE row for the one top-up - 2026-08-22 / 50 GB / R28.75 / 2027-08-22 - every cell populated, no empty cell anywhere, no duplicate pair. The balance line reads '50 GB left in the shared pack of 50 GB, runway ends 2027-08-22'. Verified 2026-08-22 on build 2695."
             },
             {
               "id": "A-T49",
@@ -4722,7 +4722,7 @@
           "build": "Console web build 2695 (c882bd6c). NO TestFlight build - iOS changes sit on staging unshipped."
         }
       ],
-      "tip": "b8ab38c3",
+      "tip": "d4c30a5f",
       "deviceBuild": null
     },
     {
@@ -4731,7 +4731,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f63cbee1",
+      "tip": "3f102006",
       "deviceBuild": null
     }
   ],
