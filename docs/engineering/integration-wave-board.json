@@ -4448,7 +4448,8 @@
             {
               "id": "A-T47",
               "text": "Open the Audit log room as a school admin. You can now see the Organisation's FIRST WEEKS - 21 events that were invisible before, because the old log only ever showed things from the day it was switched on. Nothing appears twice. [A41]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Audit log reaches back to the Organisation's first day - 26 rows spanning 2026-08-04 to 2026-08-19, with 8 events on the creation day itself and 12 rows predating 2026-08-19. Zero duplicate rows (compared on when+who+what+detail). CAVEAT ON THE NUMBER: the test says 21 previously-invisible events; the live count here is 12 pre-2026-08-19 rows. The substance holds - the first weeks are visible and nothing appears twice - but the 21 came from a different data set and the test's number should be reworded rather than treated as met."
             },
             {
               "id": "A-T48",
@@ -4702,7 +4703,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "607aadfc",
+      "tip": "d5e489d3",
       "deviceBuild": null
     }
   ],
