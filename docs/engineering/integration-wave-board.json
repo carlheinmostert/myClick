@@ -4139,19 +4139,20 @@
           "featureBranch": "feat/help-brand-alignment",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-help-brand-alignment",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Help site brand alignment. 3 commits: (1) the 40-day-stale sync from myclick-help main - carries a warm-paper -> app-monochrome redesign that was sitting unvendored; (2) retokenisation to brand blue #2F6BFF, vendored from myclick-help#97; (3) the owed web-help-shell contract fact + rebuilt projection (122 facts). PR #1230 into integ/post-2217-wave. Paired help PR myclick-help#97. CI: 4 checks GREEN. 'Help contract' fails ONLY at 'Upload safe projection' - GitHub Actions ARTIFACT STORAGE QUOTA EXHAUSTED on the account; impact + activation-check both passed. Same quota error fails myclick-help#97's 'pack' job after 106/106 tests passed. NOT a code failure and a re-run will not fix it. NOT deployed - myclick-web needs its own deploy after merge.",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ/post-2217-wave (4b2804a1) as PR #1230. Three commits: the 40-day-stale sync, the brand retokenisation to #2F6BFF, the owed web-help-shell contract fact; plus a fourth vendoring the merged help suite. Verified on integ: --help-page #ffffff, --help-accent #2f6bff, and the rule-epoch passage present in the shipped pack. NOT DEPLOYED - myclick-web still needs its Vercel deploy.",
+          "onDeviceBuild": null,
           "pr": 1230,
           "prs": [
             1230
-          ]
+          ],
+          "mergedAtSha": "4b2804a1"
         },
         {
           "label": "J",
@@ -4688,7 +4689,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "18772ef9",
+      "tip": "b40c5dc4",
       "deviceBuild": null
     }
   ],
