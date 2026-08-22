@@ -4655,7 +4655,7 @@
               "id": "A-T45",
               "text": "Look at a row for somebody invited but not yet arrived. The third mark is not there at all - it is a statement about somebody who has actually joined. [A45]",
               "status": "Fail",
-              "notes": "THE TEST IS STALE, NOT THE CODE. It asserts the third mark is ABSENT on an invitation row. On build 2695 the invited row (assent.sprites.4h@icloud.com, status Invited) DOES carry the mark, reading 'No seat held'. That is this wave's deliberate change - the PR body states the licence floor now reaches invitation rows with its own words, 'No seat held' being a statement about what the Organisation holds rather than a guess about somebody who has not arrived. A-T45 needs rewording to match A45 plus this wave; do not fix the code against it."
+              "notes": "CONFIRMED STALE ON A REAL INVITED ROW, not just inferred. With the fixture in place, delivered+a19-pending@resend.dev shows status Invited and DOES carry the third mark, aria-pressed true, reading 'No seat held'. A-T45 asserts the mark is absent on an invitation row. This wave deliberately changed that - its PR body states the licence floor now reaches invitation rows with its own words, 'No seat held' being a statement about what the Organisation holds rather than a guess about somebody who has not arrived. REWORD THE TEST; DO NOT FIX THE CODE AGAINST IT."
             },
             {
               "id": "A-T46",
@@ -4925,7 +4925,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3f102006",
+      "tip": "2e7326e7",
       "deviceBuild": null
     }
   ],
