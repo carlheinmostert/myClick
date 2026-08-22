@@ -4379,7 +4379,8 @@
             {
               "id": "A-T35",
               "text": "Check the Resend dashboard after a portal E2E run. No bounces from myclick.camera captioned A19 Portal E2E - the rig now sends to Resend's sandbox address instead. [A52]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Resend history read directly. Every A19 Portal E2E send on 2026-08-15 and 2026-08-17 went to @example.test and BOUNCED (11 of them). Every send from 2026-08-18 onward, including all three runs today (07:18, 07:27, 07:51), went to Resend's sandbox delivered+a19-invitee-...@resend.dev and shows delivered. Zero bounces today. CAVEAT: the sandbox protection covers INVITATIONS only - the sponsorship-withdrawal path sent a real email to the real inbox oxen_gravel0m@icloud.com at 07:52 today when licence-allocate-return ran."
             },
             {
               "id": "A-T36",
@@ -4693,7 +4694,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "42b74095",
+      "tip": "d35fa0f1",
       "deviceBuild": null
     }
   ],
