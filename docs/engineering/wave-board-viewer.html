@@ -4393,15 +4393,20 @@
           "featureBranch": "fix/import-review-screen-claims",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-import-screens",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "MERGED to integ (cdd835d4) as PR #1244. Five video/Live-Photo facts claimed the import-review screen; no imported clip can exist, so the behaviour cannot occur there. Both Mode B pickers are config.filter = .images; ModeBImporter has no AVAsset/movie/LivePhoto handling and never calls putRenderingVideo - the only writer of originalVideoBlob, whose sole production caller is ViewfinderModel (camera). photo-bar-reads-in-full KEEPS its claim deliberately (it is about the bar under any centred photo, true of an imported still). Screens only, no statement text changed. Found by answering the import question against the code instead of asking Carl.",
+          "onDeviceBuild": null,
+          "pr": 1244,
+          "prs": [
+            1244
+          ],
+          "mergedAtSha": "cdd835d4"
         }
       ]
     },
@@ -4920,7 +4925,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2888d319",
+      "tip": "f63cbee1",
       "deviceBuild": null
     }
   ],
