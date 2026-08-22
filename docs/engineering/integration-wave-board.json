@@ -4485,7 +4485,7 @@
               "id": "A-T49",
               "text": "Remove a member and read the confirmation wording carefully. It must NOT promise the address is gone everywhere - it is kept in the audit record deliberately, for child-safety traceability, and the words now say so. [A41]",
               "status": "Pending",
-              "notes": "Not run. Reading the removal confirmation wording needs the dialog opened on a real member row, and the only multi-member org is Carl's real one; scripted clicks do not open this console's dialogs (only real clicks do), so it needs a deliberate pass with real input on a rig org."
+              "notes": "Unblocked but not run. delivered+a19-member-b@resend.dev is now a removable member that is not Carl's real org, so the confirmation wording can finally be read without touching myClick Organisation. Needs a real click to open the dialog."
             },
             {
               "id": "A-T50",
@@ -4731,7 +4731,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e9d8a934",
+      "tip": "59c74397",
       "deviceBuild": null
     }
   ],
