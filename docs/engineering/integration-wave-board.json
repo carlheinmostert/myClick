@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "cdd835d4",
+      "tip": "7fe6ea94",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4219,19 +4219,20 @@
           "featureBranch": "fix/rule-epoch-leak-boundary",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-leak-boundary",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "THE LEAK BOUNDARY + the keep-this-version loop. PR #1248, help PR myclick-help#100. Old gate was current?.isRendering (first render only), so a clip mid rule-catch-up (.undecided) could publish/save the SUPERSEDED looser-rule render - and a successful flick crypto-shreds the original, so the correction could never be made. Now refused at store (saveOneToPhotos + sealableReviewedCopy throw renderCatchUpInFlight), model (flickPublish + retryPresentedFailure) and view (currentBlocksPublish). Keyed on reRenderOwed NOT the epoch stamp - epoch-keyed would lock out every legacy clip forever. UP/cut axis untouched. Keep-this-version fixed in the same commit (durable ruleEpochWaived) because the gate alone turns its loop into an oscillating lockout. DEFERRED with honest limits: the selector reads only kept tracks (stranger trailing-hold invisible) - widening reds 2 shipped tests. Of the 5 suspected defects, 2 did NOT survive scrutiny. Tests: 4369 executed / 4369 passed; proved non-vacuous by reverting the guards (9 new tests red, 0 pre-existing).",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ as PR #1248, help PR myclick-help#100 merged. THE LEAK BOUNDARY closed at store+model+view; keyed on reRenderOwed NOT the epoch stamp (epoch-keyed would lock out every legacy clip forever - there is a test pinning that). Keep-this-version waiver in the same commit because the gate alone turns its loop into an oscillating lockout. UP/cut axis untouched. Of the 5 suspected defects only 3 were real: un-marking did NOT reproduce, silent-trigger was refuted 2/2. Selector hole DEFERRED with honest limits in both contracts and the Help (widening reds 2 shipped tests). Tests 4369/4369; proved non-vacuous by reverting the guards (9 new red, 0 pre-existing). NOT device-tested: the flick gesture and cold-launch drain are device-only truth. NOTE: ios-ci only triggers on PRs into staging/main, so NO iOS test check ran in CI on this PR - the suite runs at promotion.",
+          "onDeviceBuild": null,
           "pr": 1248,
           "prs": [
             1248
-          ]
+          ],
+          "mergedAtSha": "60f5c10f"
         }
       ]
     },
@@ -4750,7 +4751,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "83c96887",
+      "tip": "5c4b3831",
       "deviceBuild": null
     }
   ],
