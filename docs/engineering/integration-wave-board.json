@@ -4184,7 +4184,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
+          "notes": "Corrects a FALSE load-bearing published claim. Store/help-contract.yaml 'a-tightened-rule-reaches-clips-already-developed' says 'Nothing is re-rendered behind your back... you still choose when to take it'. The code does the opposite: ViewfinderModel.swift:995 hands reRendersOwedOnLaunch straight to videoRenderWorker.enqueue at launch, unasked, and the clip is not playable while it runs. Review/help-contract.yaml 'video-renders-catch-up-with-a-tightened-rule' has the right outcome but the wrong trigger (says 'opening the Light Table'; it is the launch drain, before the Light Table is opened). Both facts also cite evidence that does not cover the automatic half - the only cited test, RuleEpochReconcileTests, asserts journal bits only; ReDevelopChromeSessionTests proves the UI half and is cited by neither. Wording being derived+refuted before anything is written. Branch not yet pushed.",
           "onDeviceBuild": "Not merged"
         }
       ]
@@ -4682,7 +4682,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0a30cc54",
+      "tip": "a5c07314",
       "deviceBuild": null
     }
   ],
