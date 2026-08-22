@@ -110,12 +110,18 @@ jobs:
             CODE_SIGN_ENTITLEMENTS="$PWD/CI/Tests.entitlements"
 
       - name: Upload result bundle
-        if: ${{ always() && steps.detect.outputs.ios_changed == 'true' }}
+        # Only when something actually went wrong. A passing run's bundle is ~45MB nobody
+        # opens, and 32 of them had eaten 1.43GB of the account's Actions storage - enough
+        # to hit the quota and start failing unrelated jobs at their upload step.
+        # continue-on-error because an upload problem must never decide a test verdict.
+        if: ${{ failure() && steps.detect.outputs.ios_changed == 'true' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: TestResults
           path: ios/TestResults.xcresult
           if-no-files-found: ignore
+          retention-days: 7
 
       - name: No iOS changes — gate satisfied
         if: steps.detect.outputs.ios_changed == 'false'

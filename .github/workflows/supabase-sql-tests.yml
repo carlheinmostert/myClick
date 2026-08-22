@@ -725,12 +725,15 @@ jobs:
           fi
 
       - name: Upload test logs
-        if: ${{ always() && steps.detect.outputs.sql_changed == 'true' }}
+        # Failure-only, same reasoning as the iOS result bundle.
+        if: ${{ failure() && steps.detect.outputs.sql_changed == 'true' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: sql-test-logs
           path: /tmp/sql-test-logs
           if-no-files-found: ignore
+          retention-days: 7
 
       - name: No backend SQL changes — gate not applicable
         if: steps.detect.outputs.sql_changed == 'false'
