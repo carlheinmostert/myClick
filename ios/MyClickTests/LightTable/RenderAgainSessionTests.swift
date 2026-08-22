@@ -286,6 +286,33 @@ final class RenderAgainSessionTests: XCTestCase {
         XCTAssertFalse(reopened.terminalRenderFailures.contains(id))
     }
 
+    /// A9x — "KEEP THIS VERSION" SETTLES THE RULE ASK, NOT JUST THE NOTICE.
+    ///
+    /// The defect: dismissing cleared the failure — the ONLY clause making the reconciler skip the clip — while
+    /// leaving the rule stamp stale. The next open re-marked the clip as owing the develop the photographer had
+    /// just declined, and the next launch re-ran it, forever, at a Pass-2 re-encode each time. Pinned HERE as
+    /// well as at the store so the session and store halves cannot drift: the session must call the waiver, not
+    /// the plain failure-clear that reads almost identically at the call site.
+    func test_dismissReRenderFailure_waivesTheRuleAsk_soTheNextOpenDoesNotReOfferIt() throws {
+        let (session, store) = try loadedSession()
+        let id = try renderedClip(in: store, timeline: handoffTimeline())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+        try session.load()          // the open reconciles: this clip's pixels change under today's rule
+        XCTAssertTrue(try XCTUnwrap(store.loadAll().first { $0.id == id }).reRenderOwed,
+                      "precondition: the catch-up is owed, which is what the photographer is declining")
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+        session.markRenderFailed(id: id, reason: "boom", terminal: true)
+
+        session.dismissReRenderFailure(id: id)
+
+        XCTAssertNil(session.renderFailures[id], "the notice is down")
+        XCTAssertTrue(try store.reconcileRuleEpoch().enqueued.isEmpty,
+                      "a declined ask must not be re-offered on the next open — that was the forever-loop")
+        XCTAssertFalse(try XCTUnwrap(store.loadAll().first { $0.id == id }).reRenderOwed,
+                       "and the clip is not left marked as owing the develop they declined")
+    }
+
     /// The dismissal is the RE-render shape's alone: a `.rendering` frame's failure has no version to keep,
     /// and putting its notice down would leave the frame with no state at all (A13's ways out stay Retry or
     /// the swipe-up cut).

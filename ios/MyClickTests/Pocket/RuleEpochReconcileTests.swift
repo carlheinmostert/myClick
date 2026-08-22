@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import CryptoKit
 import RecognitionKit
 @testable import MyClick
 
@@ -12,6 +13,12 @@ import RecognitionKit
 final class RuleEpochReconcileTests: XCTestCase {
     private var dir: URL!
 
+    /// A FIXED store key for the test instance (XCTest builds a fresh instance per test method, and `dir` is
+    /// fresh with it), so the suite can open the same sealed sidecars the store writes. `ruleEpochWaived` has
+    /// no store accessor — deliberately, it is not a thing the app reads back — and inventing one just to
+    /// observe it would be test machinery in production. The sidecar IS the record; this reads it.
+    private let storeKey = SymmetricKey(size: .bits256)
+
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("rule-epoch-\(UUID().uuidString)")
@@ -19,7 +26,15 @@ final class RuleEpochReconcileTests: XCTestCase {
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
     private func makeStore() throws -> EncryptedPocketStore {
-        try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider(key: storeKey))
+    }
+
+    /// The store's own sidecar journal, opened under the same key.
+    private func journal() -> PocketJournal { PocketJournal(directory: dir, storeKey: storeKey) }
+
+    /// One item's persisted record, straight off disk.
+    private func record(_ id: UUID) throws -> PocketRecord {
+        try XCTUnwrap(try journal().loadOne(id), "the sidecar must still be there")
     }
 
     private func solid(_ side: Int, _ gray: UInt8) -> CGImage {
@@ -218,4 +233,201 @@ final class RuleEpochReconcileTests: XCTestCase {
         XCTAssertEqual(untouched.floorDemotedObservations, 0)
         XCTAssertEqual(untouched.bridgeHeldObservations, 0)
     }
+
+    // MARK: - A9x: THE LEAK BOUNDARY — a clip owing a rule catch-up cannot be sent out
+
+    /// A clip in the one state the boundary is for, reached the only way the app ever reaches it: the
+    /// reconciler proved today's rule changes this clip's pixels and journaled the ask. Until that
+    /// re-development lands, the render on disk is the OLD, looser-rule one — whole, and wrong.
+    @discardableResult
+    private func clipOwingACatchUp(_ store: EncryptedPocketStore) throws -> UUID {
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+        XCTAssertEqual(try store.reconcileRuleEpoch().enqueued, [id], "precondition: the catch-up is owed")
+        XCTAssertEqual(try record(id).reRenderOwed, true)
+        return id
+    }
+
+    /// APPLE PHOTOS IS ONE OF THE TWO ONE-WAY DOORS: a save can sync to iCloud and cannot be taken back. The
+    /// gesture gate stops the flick, but the store refuses independently so no future UI route can go around it.
+    func test_saveOneToPhotos_refusesAClipOwingARuleCatchUp() async throws {
+        let store = try makeStore()
+        let id = try clipOwingACatchUp(store)
+        let videoSaver = LeakGateVideoSaver()
+        let photoSaver = LeakGatePhotoSaver()
+
+        do {
+            try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver)
+            XCTFail("the superseded render must not reach Apple Photos while its replacement is owed")
+        } catch let error as StoreError {
+            XCTAssertEqual(error, .renderCatchUpInFlight(id), "and it must say WHY, not fail vaguely")
+        }
+
+        XCTAssertTrue(videoSaver.savedBytes.isEmpty, "nothing was handed to the saver on the way to the throw")
+        XCTAssertTrue(photoSaver.saved.isEmpty)
+        XCTAssertFalse(try record(id).savedToPhotos, "and the item is not marked as saved")
+    }
+
+    /// THE OTHER ONE-WAY DOOR: a Stream publish has reached other people's devices. `sealableReviewedCopy` is
+    /// the seam every Click publish decrypts through, so the refusal belongs there rather than in the caller.
+    func test_sealableReviewedCopy_refusesAClipOwingARuleCatchUp() throws {
+        let store = try makeStore()
+        let id = try clipOwingACatchUp(store)
+
+        XCTAssertThrowsError(try store.sealableReviewedCopy(for: id)) { error in
+            XCTAssertEqual(error as? StoreError, .renderCatchUpInFlight(id))
+        }
+    }
+
+    /// AND THE GATE LIFTS THE MOMENT THE REPLACEMENT LANDS — it is a hold, not a quarantine. The bytes that go
+    /// out afterwards are the NEW render's, which is the whole point of holding them back.
+    func test_saveOneToPhotos_succeedsWithTheNewRender_onceTheCatchUpLands() async throws {
+        let store = try makeStore()
+        let id = try clipOwingACatchUp(store)
+        let freshRender = Data([9, 9, 9, 9])
+        try store.setVideoRender(id: id, renderMovie: freshRender, posterRender: solid(16, 90), faces: [],
+                                 videoTracks: timelineTheRuleCannotTouch())
+        let videoSaver = LeakGateVideoSaver()
+
+        try await store.saveOneToPhotos(id, using: LeakGatePhotoSaver(), videoSaver: videoSaver)
+
+        XCTAssertEqual(videoSaver.savedBytes, [freshRender],
+                       "the catch-up render is what goes to My Photos — never the superseded one")
+    }
+
+    /// The Stream half of the same lift.
+    func test_sealableReviewedCopy_succeedsWithTheNewRender_onceTheCatchUpLands() throws {
+        let store = try makeStore()
+        let id = try clipOwingACatchUp(store)
+        let freshRender = Data([9, 9, 9, 9])
+        try store.setVideoRender(id: id, renderMovie: freshRender, posterRender: solid(16, 90), faces: [],
+                                 videoTracks: timelineTheRuleCannotTouch())
+
+        guard case .video(let movie, _, _) = try store.sealableReviewedCopy(for: id) else {
+            return XCTFail("a developed video seals as a video copy")
+        }
+        XCTAssertEqual(movie, freshRender)
+    }
+
+    /// THE GATE IS KEYED ON THE ASK, NOT ON THE STAMP. A legacy clip carries no stamp at all and can never
+    /// carry one (no sealed timeline to judge it by), so an epoch-keyed gate would lock it out of both
+    /// outbound paths forever — a silent, permanent quarantine of the photographer's own photos.
+    func test_theLeakBoundary_doesNotHoldAStaleStampedClipThatOwesNothing() async throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleCannotTouch())
+        try store.forceRuleEpochForTesting(id: id, epoch: nil)      // the legacy shape: unknown, not current
+        let videoSaver = LeakGateVideoSaver()
+
+        try await store.saveOneToPhotos(id, using: LeakGatePhotoSaver(), videoSaver: videoSaver)
+        XCTAssertEqual(videoSaver.savedBytes, [Data([4, 5, 6])])
+        XCTAssertNoThrow(try store.sealableReviewedCopy(for: id))
+    }
+
+    // MARK: - A9x: "Keep this version" — the waiver settles ONE rule, not the clip
+
+    /// THE LOOP THIS ENDS. Dismissing a failed catch-up used to clear only the failure — the one clause making
+    /// the reconciler skip the clip — leaving the rule stamp stale. The next open re-marked it owed and the
+    /// next launch re-ran the very develop the photographer had just declined, forever, at minutes a clip.
+    func test_reconcile_leavesAWaivedClipAlone() throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+
+        store.waiveRuleEpoch(id: id)
+
+        XCTAssertEqual(try record(id).ruleEpochWaived, VideoVerdictRuleEpoch.current)
+        XCTAssertNil(try record(id).renderFailure, "the notice goes down with the ask")
+
+        let result = try store.reconcileRuleEpoch()
+
+        XCTAssertTrue(result.enqueued.isEmpty, "the offer was made and declined — it must not be re-offered")
+        XCTAssertNil(try record(id).reRenderOwed)
+        XCTAssertEqual(try store.renderRuleEpoch(for: id), "older-rule",
+                       "declining is NOT the same as being current — these pixels were not made under this rule")
+    }
+
+    /// A WAIVER SETTLES ONE RULE, NOT THE CLIP. A later tightening mints a different epoch, and the clip that
+    /// declined the previous one is asked again. Driven here by parking an older value in the record, because
+    /// `VideoVerdictRuleEpoch.current` is derived from the shipped dials and cannot be moved from a test.
+    func test_reconcile_reOffersAWaivedClipUnderANewerRule() throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+        store.waiveRuleEpoch(id: id)
+        XCTAssertTrue(try store.reconcileRuleEpoch().enqueued.isEmpty, "precondition: settled under this rule")
+
+        var stale = try record(id)
+        stale.ruleEpochWaived = "the-rule-they-declined"            // i.e. today's rule is a LATER one
+        try journal().upsert(stale)
+
+        XCTAssertEqual(try store.reconcileRuleEpoch().enqueued, [id],
+                       "a new rule is a new ask — the old refusal does not answer it")
+        XCTAssertEqual(try record(id).reRenderOwed, true)
+    }
+
+    /// A render that actually LANDS spends the waiver with it: these pixels are made under the current rule
+    /// now, so the record of a declined offer has nothing left to suppress. Left behind, it would silently
+    /// suppress the NEXT rule's ask on a clip that had answered this one.
+    func test_setVideoRender_spendsTheWaiver() throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+        store.waiveRuleEpoch(id: id)
+        XCTAssertEqual(try record(id).ruleEpochWaived, VideoVerdictRuleEpoch.current, "precondition: waived")
+
+        try store.setVideoRender(id: id, renderMovie: Data([7, 7]), posterRender: solid(16, 90), faces: [],
+                                 videoTracks: timelineTheRuleCannotTouch())
+
+        XCTAssertNil(try record(id).ruleEpochWaived)
+        XCTAssertEqual(try store.renderRuleEpoch(for: id), VideoVerdictRuleEpoch.current)
+    }
+
+    /// THE PRECONDITION GUARD. `dismissReRenderFailure` gates only on "video, not first-rendering", so without
+    /// this a stray call would write a durable waiver where today it writes nothing at all — silently
+    /// suppressing a catch-up nobody was ever shown.
+    func test_waiveRuleEpoch_writesNothingWithoutARecordedFailure() throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())
+        try store.forceRuleEpochForTesting(id: id, epoch: "older-rule")
+
+        store.waiveRuleEpoch(id: id)
+
+        XCTAssertNil(try record(id).ruleEpochWaived, "no notice was answered, so nothing is settled")
+        XCTAssertEqual(try store.reconcileRuleEpoch().enqueued, [id], "and the ask still stands")
+    }
+
+    /// THE CORRECTION CASE. Dismissal is reachable for all four re-development shapes, and only a RULE
+    /// obligation can be waived: a clip already stamped current owes no rule catch-up, so declining its
+    /// correction re-render must not mint a waiver that would suppress the NEXT rule's ask.
+    func test_waiveRuleEpoch_doesNotWaiveACurrentStampedClip() throws {
+        let store = try makeStore()
+        let id = try putDevelopedVideo(store, timeline: timelineTheRuleTouches())   // stamped CURRENT by the render
+        XCTAssertEqual(try store.renderRuleEpoch(for: id), VideoVerdictRuleEpoch.current)
+        _ = try store.recordRenderFailure(id: id, reason: "boom", signature: "sig")
+
+        store.waiveRuleEpoch(id: id)
+
+        XCTAssertNil(try record(id).ruleEpochWaived,
+                     "no rule ask was ever made on this clip — declining a correction must not answer one")
+        XCTAssertNil(try record(id).renderFailure, "the notice still goes down, exactly as before")
+    }
+}
+
+// MARK: - Test doubles
+
+/// Its own copies rather than sharing another suite's file-private spies, for the same reason
+/// `RenderAgainSessionTests` keeps its own obscurer.
+private final class LeakGateVideoSaver: VideoSaving {
+    private(set) var savedBytes: [Data] = []
+    func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
+        savedBytes.append(try Data(contentsOf: url))
+    }
+}
+
+private final class LeakGatePhotoSaver: PhotoSaving {
+    private(set) var saved: [CGImage] = []
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { saved.append(image) }
 }
