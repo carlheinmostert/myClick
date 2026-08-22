@@ -4239,15 +4239,20 @@
           "featureBranch": "docs/camera-comment-repairs",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-camera-comments",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "MERGED to integ (7fe6ea94) as PR #1249. Comment-only repairs to 3 shipped comments that were false and are why the leak-boundary defect looked safe: ClearanceStats claimed 'Diagnostic only: nothing renders off these numbers' (those 2 numbers select re-developments); VideoVerdictRuleEpoch named only 1 of maxHeldMisses' 2 jobs; renderRuleEpoch claimed stamped pixels were byte-identical (blind to covered faces AND to any loosening). SPLIT from #1248 deliberately: mode-a-capture owns these files so the gate demands a contract update, and the only escape - help-impact: none - RETURNS EARLY and skips the load-bearing help-pr check for the WHOLE diff. Using it in #1248 would have silently waived the Help PR requirement on the load-bearing Review/Store changes. GATE BUG worth raising with Carl: an exemption for one contract disarms the check for every other contract in the same diff.",
+          "onDeviceBuild": null,
+          "pr": 1249,
+          "prs": [
+            1249
+          ],
+          "mergedAtSha": "7fe6ea94"
         }
       ]
     },
@@ -4766,7 +4771,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7fad3d54",
+      "tip": "d43d70d7",
       "deviceBuild": null
     }
   ],
