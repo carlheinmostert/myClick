@@ -4373,19 +4373,20 @@
           "featureBranch": "fix/rule-epoch-contract-truth",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-rule-epoch-contract",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "DONE - PR #1243. Corrected a FALSE load-bearing published claim: Store contract said 'Nothing is re-rendered behind your back... you still choose when to take it'; ViewfinderModel init hands reRendersOwedOnLaunch to videoRenderWorker.enqueue at launch, unasked. Review contract had the right outcome, wrong trigger (opening the Light Table only MARKS; the enqueue is launch-only). Both statements rewritten via derive(3 lenses) -> draft -> refute(3 skeptics each); both drafts refuted 3/3 across 41 clause objections, second pass survived. Evidence lists corrected - the automatic render had NO evidence behind it. 12 honest limits added. Stale 'Run once at launch' comment fixed. Projection 121 facts, 0 gaps. NO app behaviour change. SEPARATELY: the verification surfaced 5 real defects in shipped behaviour, NOT filed anywhere yet - awaiting Carl. Worst: the publish flick and save-to-Photos are not held back mid-catch-up, so the superseded looser-rule version can cross the leak boundary while the correction is still rendering.",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ (2d598b92) as PR #1243. Verified on integ: 'Nothing is re-rendered behind your back' is GONE, replaced by 'it does not wait to be asked'. Both drafts were refuted 3/3 across 41 clause objections before the surviving wording landed. NOTE: 5 real defects surfaced during verification and are NOT filed - awaiting Carl. Worst: publish flick and save-to-Photos are not held back mid-catch-up, so the superseded looser-rule version can cross the leak boundary.",
+          "onDeviceBuild": null,
           "pr": 1243,
           "prs": [
             1243
-          ]
+          ],
+          "mergedAtSha": "2d598b92"
         }
       ]
     },
@@ -4884,7 +4885,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ff00c634",
+      "tip": "09903e41",
       "deviceBuild": null
     }
   ],
