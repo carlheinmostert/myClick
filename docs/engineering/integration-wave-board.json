@@ -4455,7 +4455,7 @@
               "id": "A-T44",
               "text": "Press the third mark on a row where it is ALREADY filled. Nothing happens at all - no dialog, no flash, and in particular no question about taking back a seat they do not have. [A45]",
               "status": "Pending",
-              "notes": "BLOCKED ON A FIXTURE. Needs a member who is NOT the signed-in admin and holds no seat, so the already-filled third mark can be pressed. myClick Organisation has no such row (every other member holds a seat) and A19 Portal E2E has only one member, whose own row is governed by the separate 'nothing to press on your own row' rule."
+              "notes": "THE ROW NOW EXISTS, which was the blocker. delivered+a19-member-c@resend.dev is an active member who is NOT the signed-in admin and holds no seat, so its third mark is already filled (aria-pressed true) with Streaming and Photographer both dark. Pressing it - and proving nothing at all happens - still needs a real click, for the same two reasons as A-T43."
             },
             {
               "id": "A-T45",
@@ -4731,7 +4731,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9199393f",
+      "tip": "e9d8a934",
       "deviceBuild": null
     }
   ],
