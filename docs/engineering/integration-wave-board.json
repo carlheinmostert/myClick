@@ -2834,7 +2834,7 @@
     {
       "id": "post-2217-wave",
       "integrationBranch": "integ/post-2217-wave",
-      "tip": "99e97d63",
+      "tip": "2d598b92",
       "stagingBase": "a6835a63",
       "waveStatus": "In progress",
       "deviceBuild": null,
@@ -4124,15 +4124,15 @@
           "featureBranch": "content/post-2217-wave-2",
           "base": "main",
           "mergeTarget": "main",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-help-post-2217-wave-2",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "HELP CORPUS ROW - lives in carlheinmostert/myclick-help, NOT myClick. Branch content/post-2217-wave-2, worktree /Users/chm/dev/myclick-help-post-2217-wave-2. Draft PR myclick-help#96 (pack check green). Base/mergeTarget 'main' means the HELP repo's main; this branch does not exist in myClick, so status/close-check/reconcile ancestry results on this row are meaningless - do not trust them. Round 1 is myclick-help#94, still open.",
-          "onDeviceBuild": "Not merged"
+          "notes": "MERGED to myclick-help main (d5f5ae7) as PR #96. Wave-2 content plus the rule-epoch passage in where-photos-go - the Help half that myClick#1243 was gated on. Edited in place: all 9 existing review-block ids on that atom survived, none orphaned. Also disambiguated 'myClick never auto-develops' (it meant leaving the pocket; the redraw happens in place).",
+          "onDeviceBuild": null
         },
         {
           "label": "I",
@@ -4688,7 +4688,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c3aa061c",
+      "tip": "18772ef9",
       "deviceBuild": null
     }
   ],
