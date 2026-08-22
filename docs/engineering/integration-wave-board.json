@@ -4385,7 +4385,8 @@
             {
               "id": "A-T36",
               "text": "Open the Licences page. There is ONE section, not two - no separate 'Add to it' block anywhere on the page. No Available column. Used sits before Owned. It reads top to bottom like an invoice: what you have, what it costs each, what that line comes to, and a total. [A51]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "One section. Columns read DESCRIPTION | USED | OWNED | EACH | AMOUNT - Used before Owned, no Available column, no separate 'Add to it' block anywhere. Reads as an invoice: line, each, amount, Subtotal, VAT 15%, Total a month. Verified on build 2695."
             },
             {
               "id": "A-T37",
@@ -4694,7 +4695,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d35fa0f1",
+      "tip": "cd88cf89",
       "deviceBuild": null
     }
   ],
