@@ -4353,19 +4353,20 @@
           "featureBranch": "chore/ci-artifact-hygiene",
           "base": "integ/post-2217-wave",
           "mergeTarget": "integ/post-2217-wave",
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "worktree": "/Users/chm/dev/myclick-ci-artifact-hygiene",
           "tests": [],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "CI artifact hygiene. Root cause of today's red checks: Actions artifact storage quota full, so upload steps failed jobs whose real checks had passed. ios-ci uploaded a ~45MB .xcresult on EVERY run for 90 days - 32 of them held 1.43GB of 1.57GB. Fix: TestResults + sql-test-logs + app-help-contracts now upload on FAILURE only, 7-day retention, and every upload step gets continue-on-error (nothing downloads them; no download-artifact anywhere). 1.43GB of stale bundles deleted on Carl's go - 31 artifacts, 1.57GB -> 0.136GB. Paired help-repo PR myclick-help#98 (continue-on-error + 14d, uploads stay unconditional there because it is the publish workflow).",
-          "onDeviceBuild": "Not merged",
+          "notes": "MERGED to integ (4e024caa) as PR #1241. Artifact uploads now failure-only with 7-day retention and continue-on-error everywhere; 1.43GB of stale TestResults deleted. Proved itself twice: its own pack check went green because the upload stopped being fatal, and #1230/#1243 only cleared their help gate after merging it in.",
+          "onDeviceBuild": null,
           "pr": 1241,
           "prs": [
             1241
-          ]
+          ],
+          "mergedAtSha": "4e024caa"
         },
         {
           "label": "K",
@@ -4883,7 +4884,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b40c5dc4",
+      "tip": "ff00c634",
       "deviceBuild": null
     }
   ],
