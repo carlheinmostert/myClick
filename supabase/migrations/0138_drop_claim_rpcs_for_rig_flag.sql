@@ -1,0 +1,37 @@
+-- 0138_drop_claim_rpcs_for_rig_flag.sql
+--
+-- DROP, SO THE CANONICAL FILES CAN ADD A COLUMN. Both claim RPCs gain
+-- `organisation_is_test_rig boolean` to their `returns table`, and CREATE OR REPLACE
+-- cannot do that: Postgres answers "cannot change return type of existing function -
+-- Row type defined by OUT parameters is different". ADR-0050 names this exact case and
+-- names this exact remedy: "a signature change is a deliberate drop + create, which
+-- belongs in a migration precisely because it is not idempotent."
+--
+-- WHY THE TESTS DID NOT CATCH IT AND THIS FILE EXISTS ANYWAY. The SQL rig builds the
+-- chain from zero into a fresh template, so there is never an older function to collide
+-- with and every suite went green. Staging has the older one. The failure surfaced on
+-- the first real apply (tag apply-staging-2026-08-22-2), which rolled the whole
+-- transaction back and changed nothing -- the applier behaving exactly as designed.
+-- A green suite is not a proof that an apply will land.
+--
+-- THE FUNCTIONS ARE NOT DEFINED HERE. They are recreated from their canonical files at
+-- supabase/schema/functions/, which the deploy applies immediately after the migrations,
+-- in the same run. This file only removes the old shape. Defining a body here would be
+-- the precise defect ADR-0050 exists to end.
+--
+-- PRIVILEGES SURVIVE BECAUSE THE CANONICAL FILES RE-ISSUE THEM. DROP does not preserve
+-- grants (ADR-0050's note on replaying EXECUTE posture from the epoch after the last
+-- drop), so a drop that left the grants to chance would silently leave the drains
+-- unable to execute. Both canonical files end with their own revoke-then-grant pair --
+-- service_role only, public/anon/authenticated revoked -- so the posture is restored by
+-- the same run that recreates the body. Asserted in 0138's test, not assumed.
+--
+-- IDEMPOTENT. `if exists` on both, so a re-run against a target where the drop already
+-- happened is a no-op rather than an error. Additive in the sense that matters: nothing
+-- is left missing at the end of a deploy, because the recreate is part of the same run.
+--
+-- THE ORDER IS DELIBERATE. Drops come before any recreate, and both are named with their
+-- full argument list so a future overload cannot be taken out by accident.
+
+drop function if exists public.claim_account_notice_deliveries(integer);
+drop function if exists public.claim_organisation_invitation_emails(integer);
