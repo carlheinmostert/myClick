@@ -4469,7 +4469,8 @@
             {
               "id": "A-T51",
               "text": "Read the Audit log room as a school admin and check every line is in English. No raw identifiers like member_joined or streaming_superseded_by_photographer showing through unlabelled. [A57]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "All 13 distinct WHAT values are plain English - 'Joined the Organisation', 'Created the Organisation', 'Reconciled the seat counts', 'Released a streaming seat a Photographer seat covers', 'Held a seat for an invitation', 'Cancelled an invitation' and so on. Zero contain a snake_case identifier. No member_joined, no streaming_superseded_by_photographer. (The DETAIL column still prints raw uuids and key:value pairs - that is the separate, already-known scope decision, not this test.)"
             }
           ],
           "stack": {
@@ -4703,7 +4704,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d5e489d3",
+      "tip": "07afe17f",
       "deviceBuild": null
     }
   ],
