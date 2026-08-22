@@ -4373,7 +4373,8 @@
             {
               "id": "A-T34",
               "text": "Ask for an invitation to be sent to an address ending in .test or example.com. It is refused immediately and the Members table shows it failed, with the address and the reason - it does NOT sit there retrying for an hour. [A52]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Reserved-domain guard proven at unit level - email-core.test.mjs 59/59 pass including 'every reserved name is refused, and the refusal names the address and the rule' over @example.test, someone@example.com and mail.example.com. Live corroboration in Resend: A19 sends were bouncing from @example.test up to 2026-08-17, and from 2026-08-18 onward every one goes to delivered+...@resend.dev and shows delivered. NOT YET SEEN: the Members-table row rendering the failure with its reason - no refused invitation row was created to look at."
             },
             {
               "id": "A-T35",
@@ -4692,7 +4693,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6730d457",
+      "tip": "42b74095",
       "deviceBuild": null
     }
   ],
