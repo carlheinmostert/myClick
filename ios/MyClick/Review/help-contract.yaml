@@ -127,7 +127,6 @@ implemented:
     - photographer
     screens:
     - capture-review
-    - import-review
     evidence:
       code:
       - ios/MyClick/Review/LightTable/LivePhotoAperturePlayback.swift
@@ -191,7 +190,6 @@ implemented:
     - photographer
     screens:
     - capture-review
-    - import-review
     evidence:
       code:
       - ios/MyClick/Review/LightTable/PlaybackSoundControl.swift
@@ -340,7 +338,6 @@ implemented:
     - photographer
     screens:
     - capture-review
-    - import-review
     evidence:
       code:
       - ios/MyClick/Review/LightTable/StripFaceMenuOffer.swift
@@ -398,7 +395,6 @@ implemented:
     - photographer
     screens:
     - capture-review
-    - import-review
     evidence:
       code:
       - ios/MyClick/Review/LightTable/TrackMarkerSmoothing.swift
@@ -435,7 +431,6 @@ implemented:
     - photographer
     screens:
     - capture-review
-    - import-review
     evidence:
       code:
       - ios/MyClick/Camera/VideoVerdictRuleEpoch.swift

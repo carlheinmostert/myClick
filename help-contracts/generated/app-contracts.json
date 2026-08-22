@@ -578,15 +578,14 @@
           "statement": "If the sealed original behind a discarded photo cannot be erased, the photo comes back to the Light Table and a message says so, instead of reappearing later with no explanation. The original stays sealed on this phone under the Light Table and nothing goes to Apple Photos, so a failure to erase is never a leak. Discarding a whole selection raises one message covering however many came back, not one per photo, and the photos that did erase stay erased."
         },
         {
-          "hash": "5c29e97b67b34cd49ad9f73f2f85551d6400c8c01c06b0b57e062d57ee569672",
+          "hash": "141cfa9874aed4d0e501092e09a5ec3428b0c6ee555635579405ff22fa6cecb8",
           "id": "filmstrip-live-long-press",
           "load_bearing": false,
           "roles": [
             "photographer"
           ],
           "screens": [
-            "capture-review",
-            "import-review"
+            "capture-review"
           ],
           "statement": "On the Light Table film strip, a Live Photo plays through once when you long-press it, then returns to the key photo. Lifting your finger does not stop it — it keeps playing to the end. Swiping the strip stops the clip, and the swipe itself still works as it always does — playing a Live Photo never takes the strip's swipes away. The strip has no play button or scrubber. Changing which frame is the key photo happens only in the loupe, via Make Key Photo after scrubbing there."
         },
@@ -694,28 +693,26 @@
           "statement": "A finished clip or Live Photo on the Light Table has a Render again action in the toolbar, under Edit. It develops that clip once more from the sealed original kept on this phone, applying the app's current obscuring rules to the people it already found — useful when an update has improved those rules, because a clip developed earlier keeps its old treatment until you ask. Asking changes none of your decisions; anyone you chose to show or blur stays exactly as you chose. While it develops again the clip wears the same developing treatment as a fresh clip — the grey working picture, the progress ring, what stage it is at, and a pause control — from the moment you ask until the new version lands, and the ask itself is written down, so even force-quitting the app mid-development only pauses it until the next launch picks it up. While the clip is already developing the action waits and says so; if developing again fails, the clip says so and keeps the version you have, with a choice to try again or keep that version. It is not offered on a photo — a photo is corrected in place, there is nothing to develop again — nor on a clip so old it predates the development record it would need."
         },
         {
-          "hash": "de2f01aea0b8432f0c449b9c480fd0e845a8acfc8f02e99d79597b71ae49e5ed",
+          "hash": "a996b4902a9dd10770d77f3fe2a07784d853f40038d084d95afb974ffaa528a6",
           "id": "sound-control-on-the-film-strip",
           "load_bearing": false,
           "roles": [
             "photographer"
           ],
           "screens": [
-            "capture-review",
-            "import-review"
+            "capture-review"
           ],
           "statement": "A clip with sound plays with the sound off until you ask for it, and you can ask from the film strip itself — the speaker on the bar along the bottom of the centred photo. You no longer have to open the photo to reach it. The choice is remembered for as long as the app is open and applies everywhere, so unmuting on the strip and then opening the photo does not mute it again. A clip that carries no sound at all shows a different, dimmed mark rather than an unmute that would do nothing, and while myClick is still checking whether a clip has sound it says so instead of guessing. Photos show no speaker at all, and the quick look you get by holding a Live Photo on the strip stays silent whatever you have chosen."
         },
         {
-          "hash": "adaaba88d1dad815740111a9cf06cda1d7733b85b272fa1adb70e4536fb9ea5d",
+          "hash": "778ebd7db93e8e97a02a78fbc3d3572a6811275f58dd27001a8d4e041de43135",
           "id": "tapping-a-face-in-a-clip",
           "load_bearing": true,
           "roles": [
             "photographer"
           ],
           "screens": [
-            "capture-review",
-            "import-review"
+            "capture-review"
           ],
           "statement": "Tapping a face in a clip opens a menu in most cases, and where it opens it is the same menu on the film strip and in the loupe. The film strip is the more forgiving of the two on clips — when there is nothing left to change it opens the menu and says so plainly rather than doing nothing. In the loupe the same tap opens that menu for most clips, but not for every one. On a clip that menu shows one thing you can do — show that person for the whole clip, or blur them again — and says plainly that showing someone on video does not say who they are, so they stay blurred in anything you publish. It no longer offers to name a person in a clip, including a Live Photo, because naming someone in a clip is not something myClick can do yet; naming still works normally on a photo. You can tap the face where you see it, on a clip that is playing as much as on one that is paused, and the clip pauses as the menu opens so the person you named is still the person under your finger. With face markers switched off there is no marker to tap, so no menu opens on either surface, and the rest of the tap carries on as it normally would — which is not the same thing on both surfaces. On the film strip a tap plays or pauses a video — the one in the middle, once myClick has finished obscuring it, and not while you are looking at what a Click would get. A Live Photo has no tap-to-play at all — holding it is still how you watch one. In the loupe a tap never starts or stops anything, whatever the item is; playing, pausing and scrubbing live in the row along the bottom, so the middle of the picture stays the picture. With Blur mode on, a tap still places a blur on a photo. A blur you have just placed stays outlined and stays tappable even with markers off, so the one you are working on is never something you can see but cannot touch. That is a loupe promise only — on the film strip a blur is never something you tap, markers on or off; open the photo to move, resize or delete it. Choosing to show or blur someone develops the clip again in the background to apply it, and while that runs the clip wears the same developing treatment as a fresh clip; if the app is quit before it finishes, the clip keeps its previous look until you next change or re-develop it — your choice itself is saved either way."
         },
@@ -733,28 +730,26 @@
           "statement": "Photo edits can be undone while the item remains on the table; developing or publishing creates a rendered result."
         },
         {
-          "hash": "b6f151e06fa1ed6291608bc99713f9819f2556f836a976f311ddc67578e36377",
+          "hash": "b6e697a04552f055ec3582d5f65dbc81c79036111a81cc8396ebf1140f6a9046",
           "id": "video-face-markers-follow-smoothly",
           "load_bearing": false,
           "roles": [
             "photographer"
           ],
           "screens": [
-            "capture-review",
-            "import-review"
+            "capture-review"
           ],
           "statement": "While a clip is playing on the Light Table, a face marker travels with its subject rather than sitting where they were in the first frame, and it moves smoothly instead of twitching frame to frame. On fast movement the outline trails its subject very slightly; the blur underneath it does not, because the blur is already in the picture and the marker only describes it. The marker also does not blink out on the frames where the camera's detector briefly lost the face - wherever the picture holds a blur, a marker describes it, so a blurred person is always there to tap."
         },
         {
-          "hash": "756a5b89f1d116990da2f379d5727dfd82aeb7020bf827c3f3c0c66f951b5a20",
+          "hash": "53f520b576722e57cac95dfbb14f2edf10369651861e74f37f4b8214124f0510",
           "id": "video-renders-catch-up-with-a-tightened-rule",
           "load_bearing": true,
           "roles": [
             "photographer"
           ],
           "screens": [
-            "capture-review",
-            "import-review"
+            "capture-review"
           ],
           "statement": "When an app update moves the rule that decides which faces in a clip are shown clear, clips already finished on your Light Table are brought up to date rather than left as they were — and myClick starts that itself, without being asked. It begins in the background the next time you open the app, whether or not you go to the Light Table, so clips may already be developing by the time you get there. Only clips today's rule touches somewhere are developed again; about the rest you see nothing at all. A clip can also be developed again and come out looking the same — myClick can tell that the rule reaches the clip, not that the picture will differ. A clip being brought up to date wears the same developing treatment as a fresh one: the grey working picture, the progress ring, the stage it is at, and a pause control. Once the work starts, that grey working picture covers the version you have — what is on the tile is the picture being made, not the one you had. You can still open the clip and page to it while it runs, but you cannot play or scrub it, because what would play is the version being replaced. Pausing stops it until you start it again; leaving the app parks it, and it picks up where it left off when you come back. Nothing on the Light Table says why a clip is developing, or that an update caused it. If it fails, the clip says so, keeps the version you have, and offers to try again — but once the same failure has come back twice it stops offering, and the only thing left is to keep the version you have."
         }
