@@ -72,7 +72,15 @@ jobs:
         run: python scripts/help_contracts.py activation-check
 
       - name: Upload safe projection
+        # This step is why the quota mattered: it had no condition and no continue-on-error,
+        # so a full artifact store failed the Help contract gate on a PR whose contract check
+        # had already passed - a storage bill deciding a correctness verdict. The projection
+        # is committed at help-contracts/generated/app-contracts.json, so the artifact is a
+        # convenience copy and nothing is lost by only keeping it when the gate fails.
+        if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: app-help-contracts
           path: help-contracts/generated/app-contracts.json
+          retention-days: 7
