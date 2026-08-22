@@ -4434,7 +4434,8 @@
             {
               "id": "A-T44",
               "text": "Press the third mark on a row where it is ALREADY filled. Nothing happens at all - no dialog, no flash, and in particular no question about taking back a seat they do not have. [A45]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "BLOCKED ON A FIXTURE. Needs a member who is NOT the signed-in admin and holds no seat, so the already-filled third mark can be pressed. myClick Organisation has no such row (every other member holds a seat) and A19 Portal E2E has only one member, whose own row is governed by the separate 'nothing to press on your own row' rule."
             },
             {
               "id": "A-T45",
@@ -4706,7 +4707,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "88c9a99d",
+      "tip": "999a6252",
       "deviceBuild": null
     }
   ],
