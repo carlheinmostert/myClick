@@ -28,7 +28,20 @@ enum VideoVerdictRuleEpoch {
     ///
     ///   * `Matcher.videoClearCorroborationFloor` — the bare-channel bar an observation's own evidence must
     ///     clear to render clear.
-    ///   * `VideoTrack.maxHeldMisses` — how many uncorroborated frames the fail-closed bridge spans.
+    ///   * `VideoTrack.maxHeldMisses` — TWO JOBS, and naming only the first is what made a real defect look
+    ///     safe. (1) THE A87 BRIDGE: how many frames of uncorroborated daylight between two genuine sightings
+    ///     ride through clear (`isBridged`). (2) THE A67 TRAILING EDGE ON AN OBSCURE TRACK: `obscuringBox`'s
+    ///     last line, `frameIndex - held.frameIndex <= Self.maxHeldMisses`, reached only under
+    ///     `verdict == .obscure`, holding a stranger's last known box past their last sighting. Both are
+    ///     render-time, so the epoch correctly moves when this number moves — see `VideoTrack.maxHeldMisses`
+    ///     for the full statement of the two jobs.
+    ///
+    ///     THE CONSEQUENCE, STATED HERE BECAUSE THE EPOCH ALONE DOES NOT DELIVER IT: the reconciler's SELECTOR
+    ///     — `VideoTrackTimeline.clearanceStats` — sees only job (1). It walks kept, non-editorial tracks and
+    ///     observed frames, never an obscure track and never a gap frame. So a change that moves ONLY the
+    ///     trailing edge mints a new epoch, the reconciler examines every clip, `clearanceStats` reports zero
+    ///     and zero, and every one of them is re-stamped current while its stranger boxes still end under the
+    ///     old bound. The epoch notices; the selector does not.
     ///
     /// `VideoTrackAnalyser.minPromotionMatches` is DELIBERATELY ABSENT even though it is unmistakably a verdict
     /// rule. It decides who a track IS, and that decision is sealed into the timeline at Pass 1. Replaying a
