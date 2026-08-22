@@ -4362,7 +4362,8 @@
             {
               "id": "A-T32",
               "text": "After migration 0132 applies to staging, the permissions count query returns 0 where it returns 31 today - and nothing in the product changes: sign in to the console, open Members and Licences, both still load and still show real data. [A50]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Permissions count query returns 0 (was 31) on staging after 0132 - verified by SQL over information_schema.role_table_grants for anon+authenticated in public. Console still loads: Members and Licences both rendered real staging data on build 2695. Verified 2026-08-22 by browser + SQL."
             },
             {
               "id": "A-T33",
@@ -4691,7 +4692,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "09903e41",
+      "tip": "6730d457",
       "deviceBuild": null
     }
   ],
