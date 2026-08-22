@@ -4409,7 +4409,8 @@
             {
               "id": "A-T40",
               "text": "With no Flow top-up in progress, the once-off block shows dashes, not R0.00. Then step the Flow line up and it fills in with real figures. [A51]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "With nothing pending the once-off block shows em-dashes throughout - Flow amount, Subtotal, VAT and Total once off all '-', never R0.00. Stepping Flow up by 50 GB fills it with real figures: R25.00, VAT R3.75, Total once off R28.75. Exact for 50 GB at R0.50 flat."
             },
             {
               "id": "A-T41",
@@ -4698,7 +4699,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "19a7a829",
+      "tip": "14283362",
       "deviceBuild": null
     }
   ],
