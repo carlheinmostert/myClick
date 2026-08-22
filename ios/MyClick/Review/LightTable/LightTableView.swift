@@ -878,7 +878,11 @@ struct LightTableView: View {
     /// X62 — the centred tile is a still-rendering video / Live placeholder. It is reachable by paging and shows
     /// its X46 progress, but the vertical keep/cut/publish verdict and the strip brush are fail-closed BLOCKED
     /// until it flips to a reviewable negative. Keyed on `.isRendering`, so it covers Live exactly like video.
-    private var isCurrentRendering: Bool { current?.isRendering == true }
+    /// A9x — THE LEAK BOUNDARY at the gesture. Renamed from `isCurrentRendering` and widened from
+    /// `.isRendering`, which was true only of a FIRST render: a clip mid rule-epoch catch-up is `.undecided`,
+    /// so the old predicate let a downward flick send the superseded, looser-rule version out. This is the
+    /// same predicate A91 already widened every VIEWING gate to, for the same reason.
+    private var currentBlocksPublish: Bool { current.map(session.showsDevelopingChrome) ?? false }
 
     /// A frame at an absolute index in the PAGEABLE strip (undecided negatives + still-rendering tiles, X62), or
     /// nil when out of range (so the filmstrip can ask for prev/next and get nothing past the ends — no neighbour
@@ -1504,6 +1508,8 @@ var body: some View {
                     // flick AND the honest gate's "publish the first N seconds") says the same thing at the
                     // same moment. Assigned after `configure` because the model does not exist until then.
                     publishHost.model?.clipHasAudio = { frame in centredClipHasAudio(frame) }
+                    // A9x — the leak boundary, handed to the model so the retry sheet is gated too.
+                    publishHost.model?.isDeveloping = { frame in session.showsDevelopingChrome(frame) }
                     LightTableOpenTrace.checkpoint("publishHost.configure")
                     LightTableOpenTrace.checkpoint("playActivation.deferred")
                     playActivation()
@@ -4621,10 +4627,17 @@ var body: some View {
                     // crypto-shreds. DOWN (publish) stays blocked and must — there is no finished render to
                     // publish, so a downward flick could only send a half-made clip to a Click.
                     //
+                    // A9x — AND THE SAME NOW HOLDS FOR A CLIP BEING RE-DEVELOPED. That case is not a half-made
+                    // clip: the render on disk is whole, and stale. It was made under the rule the update just
+                    // tightened, so it is precisely the picture that must not go out — into Apple Photos, where
+                    // iCloud makes it irretrievable, or into a Click, where it has reached other people. The
+                    // predicate below is `showsDevelopingChrome`, covering both cases, and the store refuses
+                    // independently so no future UI route can go around this.
+                    //
                     // The sign is read at the moment of the lock, where it is unambiguous. A drag that locks UP
                     // and then reverses is already vertical; the release branch decides, and `dy > commitTravel`
                     // publishing is separately guarded below.
-                    if dragAxis == .vertical, isCurrentRendering, t.height > 0 { dragAxis = .none }
+                    if dragAxis == .vertical, currentBlocksPublish, t.height > 0 { dragAxis = .none }
                 }
                 switch dragAxis {
                 case .horizontal: drag = CGSize(width: t.width, height: 0)
@@ -4675,7 +4688,7 @@ var body: some View {
                     // A56 — publish stays fail-closed on a rendering clip even if a vertical lock was won going
                     // UP and then reversed past the threshold. The axis guard cannot catch that case, and a
                     // half-made clip must never reach a Click.
-                    else if dy > commitTravel, !isCurrentRendering { publishCurrentFromStrip() }
+                    else if dy > commitTravel, !currentBlocksPublish { publishCurrentFromStrip() }
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none

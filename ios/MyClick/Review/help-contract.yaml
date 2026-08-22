@@ -420,8 +420,10 @@ implemented:
       to date wears the same developing treatment as a fresh one: the grey working picture, the progress
       ring, the stage it is at, and a pause control. Once the work starts, that grey working picture
       covers the version you have — what is on the tile is the picture being made, not the one you had.
-      You can still open the clip and page to it while it runs, but you cannot play or scrub it, because
-      what would play is the version being replaced. Pausing stops it until you start it again; leaving
+      You can still open the clip and page to it while it runs, but you cannot play or scrub it, and you
+      cannot send it out — to a Click, or to My Photos — until it is done, for the same reason: what
+      would play, and what would leave, is the version being replaced. Pausing stops it until you start
+      it again; leaving
       the app parks it, and it picks up where it left off when you come back. Nothing on the Light Table
       says why a clip is developing, or that an update caused it. If it fails, the clip says so, keeps
       the version you have, and offers to try again — but once the same failure has come back twice it
@@ -441,6 +443,7 @@ implemented:
       - ios/MyClick/Review/LightTable/LightTableView.swift
       - ios/MyClick/Review/LightTable/LightTableInspectEditor.swift
       - ios/MyClick/Review/LightTable/RenderProgressChrome.swift
+      - ios/MyClick/Review/LightTable/Publish/LightTablePublishModel.swift
       - ios/MyClick/Camera/VideoRenderWorker.swift
       tests:
       - ios/MyClickTests/Pocket/RuleEpochReconcileTests.swift
@@ -463,9 +466,20 @@ implemented:
     loupe, and holding a Live Photo does not preview it. Render again is refused with a message until it
     finishes.
   - >-
-    You can still send out the version you already have while a catch-up is running. The film strip's
-    publish flick and the save to My Photos are not held back, and what leaves is the older picture,
-    with nothing said.
+    While a clip is being brought up to date it cannot be sent out. The film strip's downward publish
+    flick and the save to My Photos are both refused, with a message saying why — what would leave is
+    the version being replaced. Throwing the clip away is untouched: the upward cut still works at any
+    point.
+  - >-
+    A clip whose catch-up failed is not held back. The hold lasts only while a develop is still owed,
+    and a failure ends the owing — so such a clip keeps the version it has, and that older picture can
+    be sent out. Holding those back as well would mean holding back, for good, every clip too old to
+    carry a note of which rule it matches, and that is the worse trade.
+  - >-
+    myClick looks for clips the rule reaches every time the Light Table opens, but it only sets the
+    work going when the app starts. A clip first found to be owed while the app is already running says
+    Waiting with nothing working on it until you next open the app — and, because it is owed, it cannot
+    be sent out while it waits.
   - Naming a person in a clip is not built yet, so the roster names are not offered on any video — a Live Photo
     included. The loupe used to list them on a Live Photo; the name it learned was written onto the still frame
     and ignored by the clip, so it was withdrawn rather than left looking like it worked.

@@ -22,6 +22,15 @@ enum StoreError: Error, Equatable {
     /// Live Photos have their own distinct fail-closed cases below — never route a Live through this. Local
     /// Light Table develop remains separately gated.
     case streamVideoPublicationBlocked(UUID)
+
+    /// A9x — THE LEAK BOUNDARY, held against a clip whose render is being replaced.
+    ///
+    /// A rule tightening marks a finished clip as owing a fresh develop, and the app starts that develop
+    /// itself. Until it lands, the bytes still on disk are the OLD, looser-rule render — the very picture the
+    /// tightening exists to correct. Sending those out is irreversible in both directions that matter: into
+    /// Apple Photos it may sync to iCloud, and into a Click it has reached other people's devices. So both
+    /// outbound paths refuse while the catch-up is owed, and say so.
+    case renderCatchUpInFlight(UUID)
     /// A Live Photo pocket item was asked to develop, but no `LivePhotoSaving` conformer was supplied (#669).
     /// Fail loud — never silently fall back to plain video or still-only develop.
     case livePhotoSaverUnavailable(UUID)

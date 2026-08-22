@@ -254,15 +254,31 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// `decodeIfPresent` shape as every field above it); nil means no ask is owed.
     var reRenderOwed: Bool? = nil
 
-    /// A89 — THE VERDICT-RULE EPOCH THIS RENDER'S PIXELS ARE KNOWN TO BE CONSISTENT WITH
+    /// A89 — THE VERDICT-RULE EPOCH THIS RENDER IS RECORDED AGAINST
     /// (`VideoVerdictRuleEpoch.current` at the time it was stamped).
     ///
-    /// READ THE NAME PRECISELY: it is "consistent with", not "made under", and the difference is deliberate.
-    /// The launch reconciler stamps the current epoch on a stale clip it has just PROVEN the new rule cannot
-    /// change (`VideoTrackTimeline.clearanceStats` reports the floor touching nothing on it), without
-    /// re-rendering it. Those pixels were made under an older rule and are byte-identical to what today's rule
-    /// would produce, so recording them as current is the truth, and it is what stops the reconciler
-    /// re-examining every untouched clip on every launch forever.
+    /// TWO WRITERS, AND THEY DO NOT ESTABLISH THE SAME THING. `setVideoRender` stamps a render that was
+    /// genuinely MADE under that rule, and that stamp is exact. `EncryptedPocketStore.reconcileRuleEpoch` also
+    /// stamps clips it did NOT re-render, and that stamp is a far narrower claim than "consistent with" reads
+    /// as. What the reconciler's stamp actually establishes, and the whole of it:
+    ///
+    ///   TODAY'S FLOOR AND BRIDGE TAKE NOTHING BACK FROM ANY OBSERVATION ON ANY KEPT TRACK of this clip's
+    ///   sealed timeline — `VideoTrackTimeline.clearanceStats` returned zero demotions and zero bridge holds.
+    ///
+    /// IT DOES NOT ESTABLISH THAT THE PIXELS MATCH WHAT TODAY'S RULE WOULD PRODUCE. Two independent gaps, and
+    /// both are live:
+    ///
+    ///   * THE SELECTOR READS KEPT TRACKS ONLY, and only their observed frames. It never walks an obscure
+    ///     track, never walks a gap frame, and never calls `obscuringBox` — so the A67 trailing hold on a
+    ///     stranger's track, which `VideoTrack.maxHeldMisses` governs just as much as the bridge does, is
+    ///     invisible to it. Move only that and every clip is stamped current on a selector that never looked.
+    ///   * IT ASKS TODAY'S DIALS, NEVER THE ONES THE PIXELS WERE MADE UNDER. It measures what today's rule
+    ///     TAKES BACK, so it can only ever see a TIGHTENING. Loosen the floor and today's rule demotes
+    ///     nothing, both counts come back zero, and the clip is stamped current while its render still carries
+    ///     obscures the new rule would not ask for.
+    ///
+    /// Kept in this shape with the gaps named, because the alternative is re-examining — and at four to five
+    /// minutes a clip, re-rendering — every untouched clip on every open forever.
     ///
     /// Written by `setVideoRender` (in the same upsert as the render it describes, so the two cannot tear
     /// across a crash) and by the reconciler. Nil means a render sealed before this field existed: unknown
@@ -271,6 +287,16 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// Privacy-inert: a digest of two published tuning constants, carrying nothing about the subject.
     /// OPTIONAL so legacy sidecars decode cleanly — the same `decodeIfPresent` shape as every field above it.
     var renderRuleEpoch: String? = nil
+
+    /// A9x — the verdict-rule epoch whose catch-up the photographer DECLINED on this clip, via
+    /// "Keep this version" on a failed re-development.
+    ///
+    /// DELIBERATELY NOT `renderRuleEpoch`. These pixels were not made under that rule, and stamping
+    /// them as consistent with it would be a lie the reconciler would then act on. This records only
+    /// that the offer was made and refused, which is enough for the reconciler to stop re-offering it.
+    /// A later rule mints a different epoch, so the offer is made again — a waiver settles one rule,
+    /// not the clip.
+    var ruleEpochWaived: String? = nil
 
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
