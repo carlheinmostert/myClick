@@ -77,6 +77,10 @@ returns table (
     invitation_id        uuid,
     organisation_id      uuid,
     organisation_name    text,
+    -- Carried so the sender can refuse to mail a real person on a rig's behalf. Read
+    -- here, refused in email-core.mjs beside the reserved-name guard. A missing
+    -- organisation reads as false: not a rig.
+    organisation_is_test_rig boolean,
     recipient_email      text,
     occurred_at          timestamptz,
     undeliverable_reason text,
@@ -122,6 +126,9 @@ begin
     select u.id,
            u.organisation_id,
            o.name,
+           -- coalesce, not the bare column: o is LEFT joined, so NULL means "no
+           -- organisation", which is not "this is a rig".
+           coalesce(o.is_test_rig, false),
            case
                when u.addressee_email is null or btrim(u.addressee_email) = '' then null
                when u.revoked_at is not null then null

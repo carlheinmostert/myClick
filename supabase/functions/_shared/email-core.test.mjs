@@ -36,6 +36,10 @@ import {
   RESERVED_RECIPIENT_TLDS,
   reservedRecipientLabel,
   resolveResendEndpoint,
+  RigRecipientError,
+  isSandboxRecipient,
+  assertRigRecipientIsSandboxed,
+  SANDBOX_RECIPIENT_DOMAIN,
   UnsendableRecipientError,
 } from "./email-core.mjs";
 
@@ -920,4 +924,108 @@ test("A BODY WITH NO USABLE ID ANSWERS NULL RATHER THAN THROWING, and that is de
   for (const body of [null, undefined, {}, { id: null }, { id: 42 }, { id: "" }, { id: "   " }, "a string"]) {
     assert.equal(readResendMessageId(body), null);
   }
+});
+
+
+// ---------------------------------------------------------------------------
+// THE TEST-RIG REFUSAL
+//
+// These exist because a guard nobody can see fire is a guard nobody can trust. The
+// hole they close is not hypothetical: on 2026-08-22 the portal rig sent a live
+// "has stopped funding your Streaming licence" notice to a real inbox, because
+// licence-allocate-return climbs the ladder on the admin self and that account
+// carries a real address. Nothing bounced, so the reserved-name guard above had
+// nothing to say about it.
+// ---------------------------------------------------------------------------
+
+test("a rig Organisation may not mail outside the sandbox, and the refusal says why", () => {
+  for (const address of [
+    "oxen_gravel0m@icloud.com", // the exact address that was mailed
+    "parent@gmail.com",
+    "someone@myclick.camera",
+    "someone@resend.dev.example.com", // a suffix check would let this through
+    "someone@notresend.dev",
+  ]) {
+    assert.equal(isSandboxRecipient(address), false, `${address} was read as sandbox`);
+    assert.throws(
+      () => assertRigRecipientIsSandboxed({
+        organisation_is_test_rig: true,
+        organisation_name: "A19 Portal E2E",
+        recipient_email: address,
+      }),
+      (error) => {
+        assert.ok(error instanceof RigRecipientError, "wrong error class");
+        assert.equal(error.recipient, address);
+        assert.equal(error.organisationName, "A19 Portal E2E");
+        assert.match(error.message, /refusing to send/);
+        assert.match(error.message, /is_test_rig/);
+        assert.match(error.message, /resend\.dev/);
+        return true;
+      },
+      `${address} did not throw`,
+    );
+  }
+});
+
+test("the sandbox itself is allowed, including plus-tags and case", () => {
+  for (const address of [
+    "delivered@resend.dev",
+    "delivered+a19-invitee-1787383121069@resend.dev",
+    "bounced@resend.dev",
+    "DELIVERED+BILLING-A19@RESEND.DEV",
+    "delivered@resend.dev.", // trailing root dot is legal and must not defeat it
+  ]) {
+    assert.equal(isSandboxRecipient(address), true, `${address} was refused`);
+    assert.doesNotThrow(() => assertRigRecipientIsSandboxed({
+      organisation_is_test_rig: true,
+      organisation_name: "A19 Portal E2E",
+      recipient_email: address,
+    }));
+  }
+});
+
+test("THE GUARD IS INERT OFF A RIG, which is what makes it safe in production", () => {
+  // A real Organisation mailing a real parent. This is the production shape, and it
+  // must not be touched by any of this.
+  for (const flag of [false, null, undefined]) {
+    assert.doesNotThrow(() => assertRigRecipientIsSandboxed({
+      organisation_is_test_rig: flag,
+      organisation_name: "Greenfield Preparatory",
+      recipient_email: "a.real.parent@icloud.com",
+    }), `flag ${String(flag)} was treated as a rig`);
+  }
+  // And a personal notice with no organisation at all.
+  assert.doesNotThrow(() => assertRigRecipientIsSandboxed({
+    recipient_email: "a.real.parent@icloud.com",
+  }));
+});
+
+test("both builders refuse a rig delivery, not just one of them", () => {
+  const rigNotice = {
+    ...delivery,
+    organisation_is_test_rig: true,
+    organisation_name: "A19 Portal E2E",
+    recipient_email: "oxen_gravel0m@icloud.com",
+  };
+  assert.throws(() => buildResendRequest(rigNotice, "re_key"), RigRecipientError);
+
+  const rigInvite = {
+    invitation_id: "66666666-6666-4666-8666-666666666666",
+    organisation_id: "55555555-5555-4555-8555-555555555555",
+    organisation_name: "A19 Portal E2E",
+    organisation_is_test_rig: true,
+    recipient_email: "someone.real@icloud.com",
+    occurred_at: "2026-08-22T07:52:00Z",
+    undeliverable_reason: null,
+  };
+  assert.throws(
+    () => buildOrganisationInvitationResendRequest(rigInvite, "re_key", "https://myclick.camera"),
+    RigRecipientError,
+  );
+});
+
+test("the sandbox domain constant is the bare domain, not a pattern", () => {
+  // A future edit that made this "@resend.dev" or ".resend.dev" would silently change
+  // what isSandboxRecipient compares against, so the shape is asserted rather than assumed.
+  assert.equal(SANDBOX_RECIPIENT_DOMAIN, "resend.dev");
 });

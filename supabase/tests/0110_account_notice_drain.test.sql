@@ -482,4 +482,93 @@ begin
     raise notice 'PASS 0110: account notice drain claim/mark assertions passed';
 end $$;
 
+-- ===========================================================================
+-- M. THE RIG FLAG IS CARRIED OUT OF THE CLAIM.
+--
+-- The refusal itself lives in email-core.mjs (THE TEST-RIG REFUSAL) and can only
+-- fire on what this function hands it, so a guard that is never given the flag is
+-- a guard that never fires. That is the whole failure this case exists to prevent:
+-- on 2026-08-22 the portal rig mailed a live sponsorship-withdrawal notice to a
+-- real inbox, and nothing anywhere had an opinion about it.
+--
+-- Both directions are asserted. TRUE on a flagged Organisation is what makes the
+-- guard work; FALSE everywhere else is what makes it safe to ship, because a real
+-- school mailing a real parent must be untouched by any of it.
+-- ===========================================================================
+do $$
+declare
+    v_admin   uuid := gen_random_uuid();
+    v_p1      uuid := gen_random_uuid();
+    v_p2      uuid := gen_random_uuid();
+    v_org     uuid;
+    v_rig_org uuid;
+    v_flag    boolean;
+    v_count   integer;
+begin
+    insert into auth.users (id, email, email_confirmed_at)
+    values (v_admin, 'rig-admin@test.local', now()),
+           (v_p1,    'rig-p1@test.local',    now()),
+           (v_p2,    'rig-p2@test.local',    now());
+
+    perform pg_temp.become(v_admin);
+    perform public.create_account('rig-admin@test.local');
+    perform pg_temp.become(v_p1);
+    perform public.create_account('rig-p1@test.local');
+    perform pg_temp.become(v_p2);
+    perform public.create_account('rig-p2@test.local');
+
+    perform pg_temp.become(v_admin);
+    -- Distinct names from case A's Organisation: this block runs in the same
+    -- transaction, and two rows sharing a name would make M3 unable to tell them apart.
+    v_org     := public.create_organisation('Rivendell Primary', 'billing@rivendell.test');
+    v_rig_org := public.create_organisation('M Rig Organisation', 'delivered+billing@resend.dev');
+
+    -- Set directly rather than through mark_test_organisation: that RPC additionally
+    -- requires the founder to be account.is_test_rig, which is a different rule and
+    -- not what this case is about.
+    update public.organisation set is_test_rig = true where id = v_rig_org;
+
+    -- M1. A flagged Organisation reports true.
+    perform public._enqueue_account_notice(
+        v_p1, 'sponsorship-withdrawn', 'email', v_rig_org, null, v_admin);
+
+    select organisation_is_test_rig into v_flag
+      from public.claim_account_notice_deliveries(50)
+     where delivery_id in (
+             select id from public.account_notice_delivery where target_account_id = v_p1)
+     limit 1;
+
+    assert v_flag is true,
+        'M FAILED: a notice from an is_test_rig Organisation did not report the flag; '
+        'the email-layer refusal can never fire and the rig can mail a real person';
+
+    -- M2. A real Organisation reports FALSE, not null. A null would be read as
+    -- "not a rig" by the guard and would happen to be safe, but only by accident --
+    -- the column is declared as a fact, so it is asserted as one.
+    perform public._enqueue_account_notice(
+        v_p2, 'sponsorship-withdrawn', 'email', v_org, null, v_admin);
+
+    select organisation_is_test_rig into v_flag
+      from public.claim_account_notice_deliveries(50)
+     where delivery_id in (
+             select id from public.account_notice_delivery where target_account_id = v_p2)
+     limit 1;
+
+    assert v_flag is false,
+        'M FAILED: a notice from a REAL Organisation reported ' || coalesce(v_flag::text, 'null')
+        || ' rather than false';
+
+    -- M3. The two Organisations really were different rows, so M1 and M2 cannot both
+    -- have been reading the same one.
+    select count(*) into v_count
+      from public.organisation
+     where id in (v_org, v_rig_org) and is_test_rig;
+
+    assert v_count = 1,
+        'M FAILED: expected exactly one of the two Organisations to be flagged, found '
+        || v_count;
+
+    raise notice 'PASS 0110 M: the rig flag is carried out of the claim, both ways';
+end $$;
+
 rollback;
