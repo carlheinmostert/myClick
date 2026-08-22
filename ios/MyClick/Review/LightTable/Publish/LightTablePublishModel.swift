@@ -403,6 +403,13 @@ final class LightTablePublishModel: ObservableObject {
     /// does).
     var clipHasAudio: (LightTableFrame) -> Bool? = { _ in nil }
 
+    /// A9x — is this frame mid-development? Host-supplied so the model stays free of the session. The `false`
+    /// default leaves the sim rigs and unit harnesses exactly as they were.
+    ///
+    /// THE LEAK BOUNDARY at the model layer. The view gate stops the gesture; this stops the retry sheet,
+    /// which the gesture never touches.
+    var isDeveloping: (LightTableFrame) -> Bool = { _ in false }
+
     /// A80 — say, at the moment of publishing, that this clip's sound is going with it.
     ///
     /// Fired from EVERY publish start, so the honest gate's "publish the first N seconds" AND a retry of a
@@ -773,6 +780,16 @@ final class LightTablePublishModel: ObservableObject {
         // frozen onto the teleport so the DRAIN survives the OPTIMISTIC removal of the frame from the strip.
         // The valid targets for THIS photo, in band order. NEVER recompute arming here — just intersect the
         // sticky armed set with what this photo can actually receive (the INV-1 flick-time-wipe fix).
+        // A9x — THE LEAK BOUNDARY, first thing and before any target is computed. A clip being re-developed
+        // because the rule tightened still has its OLD, looser render on disk; that is what would go out.
+        guard !isDeveloping(frame) else {
+            // FAIL LOUD, same shape as the no-armed rejection below.
+            rejectionPulse &+= 1
+            flash("Still developing — this one can go out when it's done")
+            Haptics.cutTear()
+            return false
+        }
+
         let validClickTargets: [UUID] = streamingClickIDs.filter { !isFamilyClick($0) && armedClicks.contains($0) }
         let savesToPhotos = armedClicks.contains(myPhotosID)
 
@@ -1288,6 +1305,14 @@ final class LightTablePublishModel: ObservableObject {
     /// pocket state; if the photo is gone, the sheet closes with no-op.
     func retryPresentedFailure(frame: LightTableFrame) {
         guard let detail = presentedFailure else { return }
+        // A9x — and the same boundary here. Deliberately does NOT clear `presentedFailure`: the sheet stays up
+        // saying why, rather than dead-ending on a button that silently does nothing.
+        guard !isDeveloping(frame) else {
+            rejectionPulse &+= 1
+            flash("Still developing — this one can go out when it's done")
+            Haptics.cutTear()
+            return
+        }
         presentedFailure = nil
         flowing[detail.bandID]?.removeAll { $0.id == detail.glyphID }
         // AN15 / UI2S-2: re-arm the host's publish handshake before the retry task starts. The original flick
@@ -1444,6 +1469,14 @@ final class LightTablePublishModel: ObservableObject {
         }
 
         let resolved = error.map { unwrapPublishError($0) } ?? error
+        // A9x — THE LEAK BOUNDARY refusal, before the URLError block so the Click path never prints a raw enum
+        // through the "Publish to X failed — <summary>" line.
+        if let storeError = resolved as? StoreError, case .renderCatchUpInFlight = storeError {
+            return (title: "Still developing",
+                    message: "myClick is redrawing this clip because the rule about which faces stay clear was tightened. It can go out once the new version has landed — what is on the phone right now is the older picture.",
+                    technicalDetail: nil,
+                    shortSummary: "still developing")
+        }
         if let urlError = resolved as? URLError {
             switch urlError.code {
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:

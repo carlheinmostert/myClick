@@ -95,7 +95,8 @@ implemented:
       stretches, before it is shown clear in a clip, the clips already finished on your Light
       Table are not left behind on the old one. A finished clip carries its own frame-by-frame record of
       what the camera saw and a note of which rule its picture already matches, and where both are there
-      myClick can ask — without unsealing the clip — whether today's rule reaches its pixels anywhere.
+      myClick can ask — without unsealing the clip — whether today's rule reaches any of the faces that
+      clip showed clear.
       Where it does not, the clip is left exactly as it is and its note is brought up to date, so it is
       not weighed again on every open for as long as that rule stands. Where it does, the clip is
       written down as owing a fresh develop, and myClick takes that develop itself, in the background,
@@ -131,8 +132,9 @@ implemented:
   - >-
     A clip whose last develop failed is left alone when the rule moves. myClick will not re-run on its
     own something that has already failed; the way back is the Retry on the clip. Choosing to keep the
-    version you have puts the notice down but does not settle it — the clip's note is still out of date,
-    so the next time you open the app it is written down as owing a develop again.
+    version you have settles the matter for the rule that prompted it — the notice goes down and you
+    are not asked about that rule on that clip again. If a later update moves the rule again, the offer
+    comes back.
   - >-
     A finished clip whose own frame-by-frame record cannot be read is left untouched and looked at again
     the next time the app opens, rather than being guessed about either way. Nothing on screen says so,
@@ -150,6 +152,11 @@ implemented:
     The check is whether today's rule reaches a clip, not whether the picture would come out different.
     So a clip can be developed again for nothing. And when the rule is loosened rather than tightened, a
     clip can be recorded as up to date while keeping blur today's rule would not apply.
+  - >-
+    The check reads only the faces a clip showed clear. It never looks at a face the clip already
+    covered, so a change to how long a cover is held after someone has left the picture is invisible to
+    it — and a clip where nobody was shown clear at all, everyone covered, is recorded as up to date
+    whatever such a change does. Those clips keep the picture they have.
   - >-
     What a face is covered with is chosen fresh each time. If the obscure style has been changed since a
     clip was developed, a catch-up repaints that clip in the current style.

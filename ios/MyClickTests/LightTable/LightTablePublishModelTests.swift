@@ -771,6 +771,93 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertEqual(copy.title, "Not allowed")
         XCTAssertFalse(copy.message.lowercased().contains("captur"), copy.message)
     }
+
+    // MARK: - A9x: THE LEAK BOUNDARY at the model — a clip being re-developed cannot go out
+
+    private static let developingCaption = "Still developing — this one can go out when it's done"
+
+    /// A frame that is armed and otherwise perfectly publishable, so the only thing standing between it and a
+    /// dispatch is the boundary under test.
+    private func armedVideoFrame(on m: LightTablePublishModel, click: UUID) -> LightTableFrame {
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.setCurrentFrame(frame)
+        m.toggleArm(click, for: frame)
+        return frame
+    }
+
+    /// THE DEFECT. A rule tightening marks a finished clip as owing a fresh develop, and until that lands the
+    /// bytes on disk are the OLD, looser-rule render — the very picture the tightening exists to correct. The
+    /// gesture gate stops the flick, but the model is a second, independent refusal: publishing is reachable
+    /// from surfaces the drag gesture never touches.
+    func test_flickPublish_refusesAClipStillDeveloping() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = armedVideoFrame(on: m, click: click)
+        m.isDeveloping = { _ in true }
+        let pulseBefore = m.rejectionPulse
+
+        XCTAssertFalse(m.flickPublish(frame), "an armed destination is not enough while the render is stale")
+
+        XCTAssertEqual(m.rejectionPulse, pulseBefore + 1,
+                       "fail LOUD, once — the view's bounce reads this pulse, and a silent no-op is forbidden")
+        XCTAssertEqual(m.status, Self.developingCaption, "and it says WHY, in the founder voice")
+        XCTAssertNil(m.teleport, "nothing dispatched: no photo drained into a lane")
+        XCTAssertTrue(m.flowing.isEmpty, "and no glyph left the plate for any destination")
+        XCTAssertNil(m.soundNotice, "nothing was published, so there is nothing to be honest about")
+
+        // THE CONTROL: the identical arming on a model whose host says the render is current does dispatch —
+        // so the refusal above is the boundary, not a broken fixture.
+        let control = model(streamingClickIDs: [click])
+        let controlFrame = armedVideoFrame(on: control, click: click)
+        XCTAssertTrue(control.flickPublish(controlFrame))
+    }
+
+    /// THE RETRY SHEET IS A PUBLISH ROUTE THE GESTURE NEVER TOUCHES — a button the photographer presses after
+    /// a failure, which re-dispatches the same sealed bytes. It refuses on the same boundary, and DELIBERATELY
+    /// leaves the sheet up: clearing it would dead-end the photographer on a button that silently did nothing.
+    func test_retryPresentedFailure_refusesAClipStillDeveloping_andKeepsTheSheetUp() {
+        let click = UUID()
+        let m = model(streamingClickIDs: [click])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(), contributingClickIDs: [], faces: [],
+                                    isVideo: true)
+        m.clipHasAudio = { _ in true }
+        m.isDeveloping = { _ in true }
+        m.setCurrentFrame(frame)
+        m.presentedFailure = LightTablePublishFailureDetail(
+            glyphID: UUID(), frameID: frame.id, bandID: click, destinationName: "Greenfield 3B",
+            isMyPhotos: false, title: "Couldn't publish", message: "Try again",
+            technicalDetail: nil, shortSummary: "Couldn't publish")
+        let pulseBefore = m.rejectionPulse
+
+        m.retryPresentedFailure(frame: frame)
+
+        XCTAssertEqual(m.rejectionPulse, pulseBefore + 1)
+        XCTAssertEqual(m.status, Self.developingCaption)
+        XCTAssertNotNil(m.presentedFailure,
+                        "the sheet must stay up saying why — a retry that clears itself and does nothing is "
+                        + "the silent no-op the brief forbids")
+        XCTAssertNil(m.teleport, "nothing dispatched")
+        XCTAssertTrue(m.flowing.isEmpty)
+        XCTAssertNil(m.soundNotice, "and a refused retry is not a publish, so the sound line stays down")
+    }
+
+    /// The store's refusal has to arrive at the photographer as a sentence, not a raw enum printed through the
+    /// generic "Publish to X failed — <summary>" line.
+    func test_failurePresentation_renderCatchUpInFlight_saysStillDeveloping() {
+        let copy = LightTablePublishModel.failurePresentation(
+            for: StoreError.renderCatchUpInFlight(UUID()),
+            destination: "Greenfield 3B",
+            isMyPhotos: false,
+            clickID: UUID(),
+            clickRows: [])
+        XCTAssertEqual(copy.title, "Still developing")
+        XCTAssertEqual(copy.shortSummary, "still developing")
+        XCTAssertNil(copy.technicalDetail)
+        XCTAssertFalse(copy.message.lowercased().contains("error"), copy.message)
+        XCTAssertFalse(copy.message.contains("renderCatchUpInFlight"), copy.message)
+    }
 }
 
 @MainActor

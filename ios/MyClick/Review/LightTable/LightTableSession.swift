@@ -1181,13 +1181,16 @@ final class LightTableSession: ObservableObject {
     /// Only exists for the developed-clip shape — a `.rendering` frame's failure has no version to keep, and
     /// its ways out stay Retry or the swipe-up cut. Without this, a TERMINAL re-development failure would
     /// cover a perfectly healthy clip forever with nothing to press. Clears the persisted failure record too
-    /// (`clearRenderFailure`), so a notice the photographer has answered does not resurrect from the seed at
+    /// (`waiveRuleEpoch`), so a notice the photographer has answered does not resurrect from the seed at
     /// `applyLoadedFrames` on the next launch — the seed deliberately re-raises only asks nobody answered.
     func dismissReRenderFailure(id: UUID) {
         guard let frame = frames.first(where: { $0.id == id }), frame.isVideo, !frame.isRendering else { return }
         renderFailures[id] = nil
         terminalRenderFailures.remove(id)
-        store.clearRenderFailure(id: id)
+        // A9x — waive, do not merely clear. Clearing the failure alone left the rule stamp stale, so the
+        // next open re-marked this clip as owing the develop just declined. `clearRenderFailure` is left
+        // exactly as it is; its doc says it is for a render that SUCCEEDS, and that is still true of it.
+        store.waiveRuleEpoch(id: id)
     }
 
     /// Retry a failed render (A13). Carl's decision: the USER presses this — never an automatic re-run, which
@@ -1859,6 +1862,12 @@ final class LightTableSession: ObservableObject {
                                             livePhotoSaver: livePhotoSaver ?? (saver as? LivePhotoSaving),
                                             photographerEmail: email)
             return true
+        } catch StoreError.renderCatchUpInFlight {
+            // A9x — not a failure. The store refused because this clip's render is being replaced, and the
+            // older one is the picture the rule tightening exists to correct. Say that, rather than "nothing
+            // was written", which reads like something went wrong.
+            lastError = "Still developing — this one can go to My Photos when it's done."
+            return false
         } catch {
             lastError = "Couldn't save that photo to My Photos. Nothing was written."
             print("[LightTable] My Photos save failed for \(id): \(error)")

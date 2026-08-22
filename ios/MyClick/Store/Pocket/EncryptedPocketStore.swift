@@ -353,6 +353,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
+        // A9x — THE LEAK BOUNDARY. A clip owing a rule catch-up still has its OLD render on disk; that
+        // is the picture the tightening exists to correct, and out is a one-way door. Keyed on
+        // `reRenderOwed`, NEVER on the epoch stamp: a legacy clip with no sealed timeline is never
+        // stamped at all, so an epoch-keyed gate would lock every legacy clip out forever.
+        guard record.reRenderOwed != true else { throw StoreError.renderCatchUpInFlight(id) }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         // LIVE PHOTO (§11.2.3): one atomic aggregate carrying BOTH obscured halves + the pairing facts — never
         // a still-only / movie-only downgrade. Checked BEFORE the plain-video branch (a Live also has a render
@@ -670,7 +675,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
             // Developed video only. A `.rendering` clip has no render to be stale — the FIRST-render drain owns
             // it, and its render will stamp the current epoch when it lands.
             guard record.originalVideoBlob != nil, record.renderVideoBlob != nil, record.state != .rendering,
-                  record.renderFailure == nil, record.renderRuleEpoch != current else { continue }
+                  record.renderFailure == nil, record.renderRuleEpoch != current,
+                  // A9x — and the photographer has not already declined THIS rule's catch-up on this
+                  // clip. Sixth clause in the SAME guard on purpose: the already-owed idempotence below
+                  // depends on the single-guard shape, and `test_reconcile_isIdempotent` pins it.
+                  record.ruleEpochWaived != current else { continue }
             guard let timeline = record.videoTracks else {
                 result.unevaluable.append(record.id)
                 continue
@@ -717,6 +726,30 @@ final class EncryptedPocketStore: @unchecked Sendable {
     ///
     /// Silent on an unknown id, unlike its siblings: this runs on the success path beside `setVideoRender`, and
     /// throwing here would fail a render that has already produced its movie.
+    /// A9x — the photographer declined THIS rule's catch-up on this clip ("Keep this version" on a failed
+    /// re-development). Puts the notice down AND settles the ask, so the reconciler stops re-offering it on
+    /// every open. A later rule mints a different epoch and the offer is made again.
+    ///
+    /// Without this, dismissing cleared the failure — the ONLY clause making the reconciler skip the clip —
+    /// while leaving the rule stamp stale. The next open re-marked the clip owed and the next launch re-ran
+    /// the very develop the photographer had just declined, forever, at a Pass-2 re-encode each time.
+    func waiveRuleEpoch(id: UUID) {
+        // Precondition kept deliberately: `dismissReRenderFailure` guards only on `isVideo && !isRendering`,
+        // so without this a stray call would write a durable waiver where today it writes nothing.
+        guard var record = try? journal.loadOne(id), record.renderFailure != nil else { return }
+        record.renderFailure = nil
+        record.renderFailureSignature = nil
+        record.renderFailureRepeats = nil
+        // Only a RULE obligation can be waived. `dismissReRenderFailure` is reachable for all four
+        // re-development shapes (rule catch-up, manual Render again, correction, resume); without this guard,
+        // declining a CORRECTION re-render would silently waive a rule obligation never shown to anyone.
+        if record.renderRuleEpoch != VideoVerdictRuleEpoch.current {
+            record.ruleEpochWaived = VideoVerdictRuleEpoch.current
+        }
+        record.reRenderOwed = nil
+        try? journal.upsert(record)
+    }
+
     func clearRenderFailure(id: UUID) {
         guard var record = try? journal.loadOne(id), record.renderFailure != nil else { return }
         record.renderFailure = nil
@@ -788,6 +821,9 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // reason. A render whose stamp could tear away from it is a render the reconciler would either re-run
         // for nothing or, worse, leave stale believing it current.
         record.renderRuleEpoch = VideoVerdictRuleEpoch.current
+        // A9x — and it spends any waiver with it. These pixels ARE made under the current rule now, so the
+        // record of a declined offer has nothing left to suppress.
+        record.ruleEpochWaived = nil
         try journal.upsert(record)
     }
 
@@ -1017,6 +1053,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
                          livePhotoSaver: LivePhotoSaving? = nil, photographerEmail: String? = nil) async throws {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard !record.savedToPhotos else { return }
+        // A9x — THE LEAK BOUNDARY. A clip owing a rule catch-up still has its OLD render on disk; that
+        // is the picture the tightening exists to correct, and out is a one-way door. Keyed on
+        // `reRenderOwed`, NEVER on the epoch stamp: a legacy clip with no sealed timeline is never
+        // stamped at all, so an epoch-keyed gate would lock every legacy clip out forever.
+        guard record.reRenderOwed != true else { throw StoreError.renderCatchUpInFlight(id) }
         if record.isLivePhoto == true {
             try await developLivePhoto(record, using: livePhotoSaver,
                                        photographerEmail: photographerEmail)
