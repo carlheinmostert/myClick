@@ -4585,7 +4585,8 @@
             {
               "id": "A-T37",
               "text": "Press the plus beside Photographer Seats. The number jumps immediately and turns blue. The money does not lie - it says it is working out the new total, then settles on the new figure with the old one shown small beside it. Press Update licences and the blue goes away. [A51]",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Number jumps immediately and turns blue rgb(111,155,255). While the real staging quote is in flight the money holds the OLD figure and Update licences is disabled - it never shows an invented number - then settles as 'R396.00 was R297.00', new figure with the old one small beside it. Placing the order commits: photographer 3 to 6, one order row, notice 'Updated 2026-08-22. Your new seats are live.' After commit the number is neutral rgb(244,244,245), the 'was' text is gone and Update is disabled. Totals arithmetically exact throughout (6x99+49 = 643 x1.15 = R739.45). NOTE: a scripted .click() on the dialog does NOT commit - a synthetic click leaves returnValue unset, which the code correctly reads as a refusal. Real clicks required."
             },
             {
               "id": "A-T38",
@@ -4889,7 +4890,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "cd88cf89",
+      "tip": "908f7b62",
       "deviceBuild": null
     }
   ],
