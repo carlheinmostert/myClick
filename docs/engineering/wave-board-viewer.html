@@ -4359,8 +4359,12 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "CI artifact hygiene. Root cause of today's red checks: Actions artifact storage quota full, so upload steps failed jobs whose real checks had passed. ios-ci uploaded a ~45MB .xcresult on EVERY run for 90 days - 32 of them held 1.43GB of 1.57GB. Fix: TestResults + sql-test-logs + app-help-contracts now upload on FAILURE only, 7-day retention, and every upload step gets continue-on-error (nothing downloads them; no download-artifact anywhere). 1.43GB of stale bundles deleted on Carl's go - 31 artifacts, 1.57GB -> 0.136GB. Paired help-repo PR myclick-help#98 (continue-on-error + 14d, uploads stay unconditional there because it is the publish workflow).",
+          "onDeviceBuild": "Not merged",
+          "pr": 1241,
+          "prs": [
+            1241
+          ]
         }
       ]
     },
@@ -4857,7 +4861,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "27e6b70c",
+      "tip": "03b8d830",
       "deviceBuild": null
     }
   ],
