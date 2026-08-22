@@ -4213,6 +4213,21 @@
             1244
           ],
           "mergedAtSha": "cdd835d4"
+        },
+        {
+          "label": "M",
+          "featureBranch": "fix/rule-epoch-leak-boundary",
+          "base": "integ/post-2217-wave",
+          "mergeTarget": "integ/post-2217-wave",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-leak-boundary",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -4731,7 +4746,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2d90dbc3",
+      "tip": "123495c0",
       "deviceBuild": null
     }
   ],
