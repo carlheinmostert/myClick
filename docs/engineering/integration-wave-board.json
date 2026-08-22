@@ -4226,8 +4226,12 @@
             "count": 0,
             "building": 0
           },
-          "notes": "",
-          "onDeviceBuild": "Not merged"
+          "notes": "THE LEAK BOUNDARY + the keep-this-version loop. PR #1248, help PR myclick-help#100. Old gate was current?.isRendering (first render only), so a clip mid rule-catch-up (.undecided) could publish/save the SUPERSEDED looser-rule render - and a successful flick crypto-shreds the original, so the correction could never be made. Now refused at store (saveOneToPhotos + sealableReviewedCopy throw renderCatchUpInFlight), model (flickPublish + retryPresentedFailure) and view (currentBlocksPublish). Keyed on reRenderOwed NOT the epoch stamp - epoch-keyed would lock out every legacy clip forever. UP/cut axis untouched. Keep-this-version fixed in the same commit (durable ruleEpochWaived) because the gate alone turns its loop into an oscillating lockout. DEFERRED with honest limits: the selector reads only kept tracks (stranger trailing-hold invisible) - widening reds 2 shipped tests. Of the 5 suspected defects, 2 did NOT survive scrutiny. Tests: 4369 executed / 4369 passed; proved non-vacuous by reverting the guards (9 new tests red, 0 pre-existing).",
+          "onDeviceBuild": "Not merged",
+          "pr": 1248,
+          "prs": [
+            1248
+          ]
         }
       ]
     },
@@ -4746,7 +4750,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "123495c0",
+      "tip": "83c96887",
       "deviceBuild": null
     }
   ],
