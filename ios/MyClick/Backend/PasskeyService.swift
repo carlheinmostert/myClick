@@ -151,13 +151,19 @@ final class PasskeyService: NSObject {
 
         // 4. Send the attestation to the finish function. Default the label to the device name
         //    (e.g. "Carl's iPhone") so the passkey-management list is human-readable (spec §5.5).
+        //    rawAttestationObject is typed as Data? by the Apple SDK; a nil value means the OS
+        //    returned a malformed credential — throw rather than forwarding empty bytes, which
+        //    would produce a cryptographically invalid attestation the server would reject anyway.
+        guard let rawAttestationObject = reg.rawAttestationObject else {
+            throw PasskeyError.malformedData
+        }
         let attestation = RegistrationResponseJSON(
             id: Self.base64urlEncode(reg.credentialID),
             rawId: Self.base64urlEncode(reg.credentialID),
             type: "public-key",
             response: .init(
                 clientDataJSON: Self.base64urlEncode(reg.rawClientDataJSON),
-                attestationObject: Self.base64urlEncode(reg.rawAttestationObject ?? Data())),
+                attestationObject: Self.base64urlEncode(rawAttestationObject)),
             clientExtensionResults: .init())
         let _: OkResponse = try await invoke(
             "passkey-register-finish",
