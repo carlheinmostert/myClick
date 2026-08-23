@@ -34,6 +34,7 @@
 // REQUEST  (POST, no auth): { assertion: AuthenticationResponseJSON }
 // RESPONSE 200: { token_hash: string, type: "email" }  // device calls verifyOtp with these
 // RESPONSE 400: { error } verification failed / no challenge / counter regressed.
+// RESPONSE 500: { error } if the sign_count update fails (clone detection must not be silently skipped).
 
 import { verifyAuthenticationResponse } from "npm:@simplewebauthn/server@^11";
 import {
@@ -118,11 +119,19 @@ Deno.serve(async (req) => {
     return json({ error: "sign counter regressed" }, 400);
   }
 
-  // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  // Advance the counter + stamp last_used_at. Must succeed before minting a session — a
+  // failed update would leave the counter stale, silently defeating clone detection on the
+  // next sign-in. Consume the challenge (one-shot) only after the update succeeds.
+  const { error: updateErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (updateErr) {
+    console.error(
+      `login-finish: failed to advance sign_count for credential ${cred.id}: ${updateErr.message}`,
+    );
+    return json({ error: "internal error" }, 500);
+  }
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).

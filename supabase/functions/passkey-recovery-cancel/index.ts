@@ -14,7 +14,7 @@
 // account-scoped (UNIQUE), so a match identifies exactly one recovery. Canceling is idempotent.
 //
 // RESPONSE GET  200: text/html confirmation page.       400: text/html error page.
-// RESPONSE POST 200: { ok: true }.                        400: { error }.
+// RESPONSE POST 200: { ok: true }.                        400: { error }.   500: { error } on DB failure.
 
 import { CORS_HEADERS, json, serviceClient } from "../_shared/passkey.ts";
 
@@ -52,8 +52,9 @@ function htmlPage(title: string, body: string, status = 200): Response {
   });
 }
 
-// Cancel the recovery matching this token. Returns true if a (not-yet-canceled) row was found.
-// Idempotent: an already-canceled match still returns true (the recovery is, in fact, canceled).
+// Cancel the recovery matching this token. Returns true if a row was found (canceled or
+// already-canceled). Returns false for an unknown token. Throws on a DB update error so
+// callers can return a 500 instead of falsely reporting success.
 // deno-lint-ignore no-explicit-any
 async function cancelByToken(svc: any, token: string): Promise<boolean> {
   const { data: rec } = await svc
@@ -63,10 +64,11 @@ async function cancelByToken(svc: any, token: string): Promise<boolean> {
     .maybeSingle();
   if (!rec) return false;
   if (!rec.canceled_at) {
-    await svc
+    const { error: updateErr } = await svc
       .from("webauthn_recovery")
       .update({ canceled_at: new Date().toISOString() })
       .eq("id", rec.id);
+    if (updateErr) throw new Error(`cancelByToken: update failed: ${updateErr.message}`);
   }
   return true;
 }
@@ -89,7 +91,16 @@ Deno.serve(async (req) => {
         400,
       );
     }
-    const ok = await cancelByToken(svc, token);
+    let ok: boolean;
+    try {
+      ok = await cancelByToken(svc, token);
+    } catch (_e) {
+      return htmlPage(
+        "Something went wrong",
+        "We couldn't cancel the recovery right now. Please try again or contact support.",
+        500,
+      );
+    }
     if (!ok) {
       return htmlPage(
         "Link not recognised",
@@ -112,7 +123,12 @@ Deno.serve(async (req) => {
     }
     const token = (body.cancel_token ?? "").trim();
     if (!token) return json({ error: "missing cancel_token" }, 400);
-    const ok = await cancelByToken(svc, token);
+    let ok: boolean;
+    try {
+      ok = await cancelByToken(svc, token);
+    } catch (_e) {
+      return json({ error: "internal error" }, 500);
+    }
     if (!ok) return json({ error: "unknown token" }, 400);
     return json({ ok: true });
   }

@@ -19,6 +19,7 @@
 // RESPONSE 200: { ok: true }
 // RESPONSE 400: { error } unknown action.
 // RESPONSE 401: { error } if no/invalid session.
+// RESPONSE 500: { error } if the cancel update fails (so the caller knows the cancel didn't persist).
 
 import {
   CORS_HEADERS,
@@ -73,10 +74,11 @@ Deno.serve(async (req) => {
     const rec = await latestRecovery();
     // Idempotent: with no active row (or one already canceled) there is simply nothing to do.
     if (rec && !rec.canceled_at) {
-      await svc
+      const { error: updateErr } = await svc
         .from("webauthn_recovery")
         .update({ canceled_at: new Date().toISOString() })
         .eq("id", rec.id);
+      if (updateErr) return json({ error: "could not cancel recovery" }, 500);
     }
     return json({ ok: true });
   }
