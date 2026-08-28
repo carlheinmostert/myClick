@@ -4119,6 +4119,11 @@
               "id": "G-T8",
               "text": "The old swap clip must not regress. Find the old crossing clip (2a7c955e, the one where one person walks behind the other) and let it re-develop. PASS = the second person is STILL blurred for the frames after the handoff, exactly as today. If they come out clear, the backfill has reinstated the defect the corroboration floor was built to close - FAIL and stop. [G12]",
               "status": "Pending"
+            },
+            {
+              "id": "G-T9",
+              "text": "Recall price + dump v2. On 2599: Settings > Developer > identity progression, tap it, tether (wifi ok). The pulled dump now carries pid/corr columns and qual= tallies - it answers whether any currently-working promotion on the pocket is lost to the tighter rule, and re-verifies the backfill edge cap against the true corroboration channel. [G11]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4781,7 +4786,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5574c0f1",
+      "tip": "94e0d825",
       "deviceBuild": null
     }
   ],
