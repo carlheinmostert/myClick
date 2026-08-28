@@ -1377,7 +1377,8 @@ var body: some View {
                 if let target = stripFaceMenu { stripFaceMenuActions(target) }
             } message: {
                 if let target = stripFaceMenu {
-                    Text(target.offer.message(currentName: target.currentName))
+                    Text(target.offer.message(currentName: target.currentName,
+                                              belowSizeFloor: target.belowSizeFloor))
                 }
             }
             // AH34a — the honest note when a strip identify did not fully land (§4.7 / spec §14 — never silently
@@ -2336,7 +2337,11 @@ var body: some View {
                     stripFaceMenu = StripFaceMenuTarget(frameId: frame.id, faceRect: target.rect,
                                                         faceID: target.id,
                                                         offer: StripFaceMenuOffer.of(frame),
-                                                        isHidden: target.isHidden, currentName: currentName)
+                                                        isHidden: target.isHidden, currentName: currentName,
+                                                        // G10 — from the RESOLVED record (poster entry or
+                                                        // whole-track mint), the same whole-person answer the
+                                                        // rest of the menu is worded from.
+                                                        belowSizeFloor: target.belowSizeFloor == true)
                     return
                 }
                 // AI4 — a tap on a recognised face's SCORE CAPTION (the pill BELOW the marker) opens the
@@ -3993,9 +3998,11 @@ var body: some View {
     /// honest note the loupe does when the correction did not fully land. The session's `identifyDetectedFace`
     /// teaches + un-blurs (fail-closed) and returns the outcome; here we map ONLY the `.notConfirmed` refusal to
     /// the user note (the proximity guard refused, so the face also stayed blurred — spec §14). The taught /
-    /// unblurred / storage-failed outcomes need no extra note on the strip: the plate re-renders with the revealed
-    /// face via the session publish, and a storage failure already set `session.lastError` (the shared error
-    /// banner). Closes the menu either way. Identical refusal copy to the loupe so the two surfaces read as one.
+    /// unblurred (including G10's `.unblurredOnlyTooSmall` — unreachable from this menu, which withholds the
+    /// names for a sub-floor face, but the service refuses independently) / storage-failed outcomes need no
+    /// extra note on the strip: the plate re-renders with the revealed face via the session publish, and a
+    /// storage failure already set `session.lastError` (the shared error banner). Closes the menu either way.
+    /// Identical refusal copy to the loupe so the two surfaces read as one.
     private func identifyStripFace(_ target: StripFaceMenuTarget, asPersonID personID: UUID) {
         let outcome = session.identifyDetectedFace(faceRect: target.faceRect, on: target.frameId, asPersonID: personID)
         if case .notConfirmed(let name) = outcome {
@@ -5504,9 +5511,12 @@ var body: some View {
     /// track timeline, and a visibly broken control is worse than not offering one.
     @ViewBuilder
     private func stripFaceMenuActions(_ target: StripFaceMenuTarget) -> some View {
-        // The EXISTING roster members — PHOTOS ONLY (`offersRosterNames`). Naming a person in a clip is separate,
-        // unbuilt work, and the session refuses it independently; this is why the names are not there to tap.
-        if target.offer.offersRosterNames {
+        // The EXISTING roster members — PHOTOS ONLY (`offersRosterNames`), and NEVER for a face under the G10
+        // identification floor (ruling R4: the pipeline refused to score it, so a name here is a control that
+        // cannot work — the teach service refuses independently with `.tooSmallToLearn`). Naming a person in a
+        // clip is separate, unbuilt work, and the session refuses it independently; this is why the names are
+        // not there to tap.
+        if target.offer.offersRosterNames(belowSizeFloor: target.belowSizeFloor) {
             ForEach(session.rosterMembers(), id: \.id) { member in
                 // The member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
                 // shows its current identity, not just the bare list — exactly as the loupe does (AH21).
@@ -5574,6 +5584,11 @@ var body: some View {
         /// The name the face is CURRENTLY identified as (a recognised match), or nil if it isn't identified yet —
         /// drives the menu's "(identified)" mark + message, mirroring the loupe.
         let currentName: String?
+        /// G10 — whether the tapped face was refused by the identification floor, taken from the RESOLVED
+        /// `FaceRecord` at hit-test time (the poster entry or the whole-track mint — for a video that is the
+        /// track-level answer, `VideoTrack.belowSizeFloor`). Drives the withheld roster names and the "Too far
+        /// away to recognise" message line; the blur toggle ignores it.
+        let belowSizeFloor: Bool
     }
 }
 

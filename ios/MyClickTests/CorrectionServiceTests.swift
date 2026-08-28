@@ -198,6 +198,48 @@ final class CorrectionServiceTests: XCTestCase {
         XCTAssertEqual(capturedId, target, "the embedding is folded into the SELECTED member")
     }
 
+    // MARK: G10 — the identification floor (too far away to add to a profile)
+
+    /// A tapped face UNDER the floor refuses with `.tooSmallToLearn` — its OWN outcome, distinct from
+    /// `.tooPoorToLearn` ("too far away" and "too blurry" are different refusals with different copy) —
+    /// and nothing reaches the core: the service-side half of ruling R4's defence in depth (the menus
+    /// already withhold the roster names for such a face). The floor is measured on the PERSISTED tapped
+    /// rect, after the proximity confirm, so the refusal is about the face the user actually indicated.
+    func test_g10_teach_refusesSubFloorFace_asTooSmallToLearn_teachingNothing() {
+        let faceRect = CGRect(x: 80, y: 80, width: 39, height: 39)   // one pixel under the floor
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in
+                XCTFail("a sub-floor face must never be folded into a profile"); return nil
+            })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .tooSmallToLearn)
+    }
+
+    /// AT the floor (width exactly 40) the teach PROCEEDS — the refusal is strictly `<`, matching the
+    /// engine's capture-time gate, so the two seams cannot disagree about the boundary pixel.
+    func test_g10_teach_atFloorBoundary_proceeds() {
+        let faceRect = CGRect(x: 80, y: 80, width: 40, height: 40)
+        var taught = false
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(),
+            faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
+            appendCorrection: { _, _ in taught = true; return UUID() })
+        XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
+        XCTAssertTrue(taught, "an at-floor face is scoreable and must remain teachable")
+    }
+
+    /// The floor check sits BEHIND the proximity guard: an unconfirmable tap on a sub-floor rect still
+    /// reports `.faceNotConfirmed` (nothing may be un-blurred), never the floor refusal (which un-blurs).
+    func test_g10_teach_proximityRefusalOutranksTheFloor() {
+        let svc = CorrectionService(
+            pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
+            appendCorrection: { _, _ in XCTFail("must not reach the core"); return nil })
+        XCTAssertEqual(svc.teach(personID: UUID(),
+                                 faceRect: CGRect(x: 80, y: 80, width: 39, height: 39), in: solid()),
+                       .faceNotConfirmed)
+    }
+
     // MARK: Proximity guard (spec §14: a tap can never teach a neighbour)
 
     func test_teach_refusesNeighbour_asFaceNotConfirmed() {

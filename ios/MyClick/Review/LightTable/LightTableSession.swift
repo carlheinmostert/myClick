@@ -2957,6 +2957,11 @@ final class LightTableSession: ObservableObject {
             // same honest way rather than crashing (fail-loud, no silent swallow). Either way the profile was
             // not improved this time — but the face still un-blurs.
             return .unblurredOnly(name: name)
+        case .tooSmallToLearn:
+            // G10 — the identification-floor refusal (the menu already withholds roster names for a
+            // sub-floor face; this is the service-side defence in depth). Un-blurred like
+            // `.tooPoorToLearn`, reported apart so the note says "too far away", never "too blurry".
+            return .unblurredOnlyTooSmall(name: name)
         }
     }
 
@@ -3139,8 +3144,8 @@ final class LightTableSession: ObservableObject {
             // No collaborator wired, or the proximity guard refused — change + persist NOTHING (the face stays
             // blurred; the strip surfaces the honest note for `.notConfirmed`).
             return outcome
-        case .taughtAndUnblurred, .unblurredOnly, .storageFailed:
-            break   // un-blur this face below for every confirmed-face outcome
+        case .taughtAndUnblurred, .unblurredOnly, .unblurredOnlyTooSmall, .storageFailed:
+            break   // un-blur this face below for every confirmed-face outcome (G10's too-far refusal included)
         }
         let name = rosterMembersProvider().first(where: { $0.id == personID })?.name ?? ""
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)

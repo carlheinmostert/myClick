@@ -62,13 +62,23 @@ struct ReviewFace: Identifiable {
     /// caption reads it only under `#if MYCLICK_DEVELOPER`.
     var similarity: Double? = nil
 
+    /// G10 — true when the pipeline REFUSED TO SCORE this face because its detected box was narrower than
+    /// the identification floor (`Matcher.identificationFloorPx`): no embed, no match, no identity, and
+    /// nothing may be taught from it. The face stays detected and fail-closed obscured; what the flag
+    /// changes is what the "Who is this?" menus may offer (no roster names, the "Too far away to
+    /// recognise" line) and what the teach seam refuses (`.tooSmallToLearn`). SEALED at capture time and
+    /// carried verbatim through persist + reopen (ruling R6 — never re-derived from the rect at read
+    /// time, so a floor recalibration cannot re-describe an old capture). Untouched by `setHidden`: the
+    /// face's size never changes with its blur state.
+    var belowSizeFloor: Bool = false
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
     /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25). `similarity`
-    /// likewise has a default (nil) so no existing call site needs the dev-diagnostic score.
+    /// and `belowSizeFloor` likewise have defaults so no existing call site needs them.
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
          id: UUID = UUID(), personID: UUID? = nil, isRemoved: Bool = false,
-         editorialReveal: Bool = false, similarity: Double? = nil) {
+         editorialReveal: Bool = false, similarity: Double? = nil, belowSizeFloor: Bool = false) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -80,6 +90,7 @@ struct ReviewFace: Identifiable {
         self.isRemoved = isRemoved
         self.editorialReveal = editorialReveal
         self.similarity = similarity
+        self.belowSizeFloor = belowSizeFloor
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.

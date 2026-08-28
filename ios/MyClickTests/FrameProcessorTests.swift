@@ -127,12 +127,15 @@ final class FrameProcessorTests: XCTestCase {
 
     func test_failClosed_blursFaceWhenEmbedThrows() {
         let img = solid(200, 200)
-        let faces = [FaceBox(rect: CGRect(x: 10, y: 10, width: 30, height: 30))]
+        // 40px = AT the G10 identification floor, so the box still reaches `embed` and the throw under
+        // test actually happens (a narrower fixture would be refused before the embedder and pass
+        // vacuously).
+        let faces = [FaceBox(rect: CGRect(x: 10, y: 10, width: 40, height: 40))]
         var blurred: [CGRect] = []
         let proc = FrameProcessor(pipeline: ThrowingEmbedPipeline(faces: faces),
                                   obscurer: SpyObscurer { blurred = $0 })
         let result = proc.process(img, roster: [])
-        XCTAssertEqual(blurred, [CGRect(x: 10, y: 10, width: 30, height: 30)])
+        XCTAssertEqual(blurred, [CGRect(x: 10, y: 10, width: 40, height: 40)])
         // Undecidable face is obscured, not surfaced as recognised.
         XCTAssertEqual(result?.recognised, [])
     }

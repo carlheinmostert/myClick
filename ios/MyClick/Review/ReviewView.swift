@@ -425,8 +425,14 @@ struct ReviewView: View {
                             isPresented: Binding(get: { whoIsThisFaceId != nil },
                                                  set: { if !$0 { whoIsThisFaceId = nil } }),
                             titleVisibility: .visible) {
-            ForEach(queue.rosterMembers(), id: \.id) { member in
-                Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
+            // G10 — roster names are WITHHELD for a face under the identification floor (ruling R4): a
+            // face the pipeline refused to score cannot be identified from this menu, and the service
+            // refuses independently (`.tooSmallToLearn`, defence in depth). "Show anyway" stays — the
+            // editorial reveal is not gated by the floor.
+            if !whoIsThisFaceBelowSizeFloor {
+                ForEach(queue.rosterMembers(), id: \.id) { member in
+                    Button(member.name) { identify(faceId: whoIsThisFaceId, asPersonID: member.id) }
+                }
             }
             Button("Show anyway") {
                 if let id = whoIsThisFaceId, let item = queue.current,
@@ -437,7 +443,14 @@ struct ReviewView: View {
             }
             Button("Cancel", role: .cancel) { whoIsThisFaceId = nil }
         } message: {
-            Text("Identify this person to keep them in the photo.")
+            // This screen's copy is its own (it predates the `StripFaceMenuOffer` seam and words the
+            // dialog differently), so the G10 stills rule is MIRRORED here rather than read off the seam:
+            // the "Too far away to recognise." line comes first, and the tail matches the narrowed offer
+            // (no identify clause when the names above are withheld — a message must never describe an
+            // action the menu does not offer).
+            Text(whoIsThisFaceBelowSizeFloor
+                 ? "Too far away to recognise. Show anyway to keep them in the photo."
+                 : "Identify this person to keep them in the photo.")
         }
         // Quiet, honest note when a correction did not fully land (§4.7 / spec §14 — never silently
         // swallowed): too poor to teach, face not confirmed (then it also stayed blurred), or a storage
@@ -449,6 +462,15 @@ struct ReviewView: View {
         } message: {
             Text(correctionNote?.message ?? "")
         }
+    }
+
+    /// G10 — whether the face the "Who is this?" sheet is open over was refused by the identification
+    /// floor (sealed at capture time on the `ReviewFace`). Drives the withheld roster names and the
+    /// "Too far away to recognise." message line above.
+    private var whoIsThisFaceBelowSizeFloor: Bool {
+        guard let id = whoIsThisFaceId, let item = queue.current,
+              let face = item.faces.first(where: { $0.id == id }) else { return false }
+        return face.belowSizeFloor
     }
 
     /// Run the "Who is this?" correction for the sheet-selected face + member (slice d2). Un-blurs the face
@@ -467,6 +489,12 @@ struct ReviewView: View {
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
                               message: "Kept in this photo — too blurry to add to \(who) profile.")
+        case .unblurredOnlyTooSmall(let name):
+            // G10 — the identification-floor refusal, worded as exactly what it is: too far away, never
+            // "too blurry" (a different refusal with a different fix — walk closer, not hold steadier).
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — too far away to add to \(who) profile.")
         case .notConfirmed(let name):
             // The proximity guard refused (spec §14): we couldn't confirm the face under the finger, so
             // nothing was taught AND it stays blurred ("Show anyway" remains the explicit reveal path).

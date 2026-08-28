@@ -111,9 +111,19 @@ public struct RecognizedFace: Sendable {
     /// render-time clearance falls back to the sealed reported similarity, the legacy channel.
     public let bareBests: [UUID: Double]?
 
+    /// G10 — true when this face's detected box was NARROWER than `Matcher.identificationFloorPx`, so the
+    /// engine refused to score it: embed+match never ran, no identity was computed, and nothing may be
+    /// taught from it. The face itself is fully detected and stays fail-closed obscured. DISTINCT from
+    /// `embedFailed` on purpose: the embedder is healthy here — it was never consulted — so this flag must
+    /// not feed the issue-#59 "recognition is down" banner (which aggregates `embedFailed`). Defaulted
+    /// `false` so every existing construction site (app, bench, test doubles) compiles unchanged — the
+    /// same discipline as `personID` / `bareBests` / `eyesAligned`.
+    public let belowSizeFloor: Bool
+
     public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double,
                 embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1,
-                eyesAligned: Bool? = nil, personID: UUID? = nil, bareBests: [UUID: Double]? = nil) {
+                eyesAligned: Bool? = nil, personID: UUID? = nil, bareBests: [UUID: Double]? = nil,
+                belowSizeFloor: Bool = false) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
@@ -124,6 +134,7 @@ public struct RecognizedFace: Sendable {
         self.bestScore = bestScore
         self.eyesAligned = eyesAligned
         self.bareBests = bareBests
+        self.belowSizeFloor = belowSizeFloor
     }
 }
 
@@ -423,10 +434,29 @@ public struct RecognitionEngine {
     /// rotates/scales the eyes to canonical positions before embedding (issue #44). Enrolment runs
     /// the SAME `FaceAlignment.alignedCrop`, so templates and probes share one canonical space.
     /// Fail-closed: a face that can't be cropped or embedded is a stranger (isMatch=false, no name)
-    /// with similarity 0.
+    /// with similarity 0. A face NARROWER than the identification floor is refused BEFORE any of
+    /// that — detected and obscured, never scored (see the gate below).
     private func recognise(_ box: FaceBox,
                            in upright: CGImage,
                            against roster: [EnrolledPerson]) -> RecognizedFace {
+        // G10 — THE IDENTIFICATION FLOOR, ahead of crop/embed/match. Below `identificationFloorPx`
+        // the embedding carries no identity signal (see the constant's calibration note), so the
+        // engine refuses to score rather than scoring noise: no embed, no match, no telemetry best
+        // (`bestScore` stays the empty sentinel -1), no bare-channel evidence for the video
+        // corroboration seal (`bareBests` nil), and no identity for anything downstream to key on.
+        // The face itself stays a fully-detected stranger — hidden, fail-closed. AT the floor
+        // (width == 40) is SCORED: the refusal is strictly `<`, pinned by test.
+        //
+        // CRITICALLY `embedFailed` stays false: the embedder is healthy, it was simply never asked.
+        // Reusing that flag would trip the issue-#59 "recognition is down" banner (CaptureProcessor
+        // computes `recognitionUnavailable` from allSatisfy(\.embedFailed)) on any capture whose
+        // every face is merely distant.
+        if box.rect.width < Matcher.identificationFloorPx {
+            return RecognizedFace(rect: box.rect, isMatch: false, personName: nil, similarity: 0,
+                                  embedFailed: false, bestPersonName: nil, bestScore: -1,
+                                  eyesAligned: nil, personID: nil, bareBests: nil,
+                                  belowSizeFloor: true)
+        }
         // `alignedCropReportingEyeAlignment` returns WHICH crop path ran: the eye-landmark aligned
         // path (the canonical ArcFace framing) or the square-margin fallback. The path is pure
         // telemetry here — it never steers the decision — but it is surfaced so a silent slide onto

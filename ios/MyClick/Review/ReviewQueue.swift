@@ -205,6 +205,10 @@ final class ReviewQueue: ObservableObject {
         /// Un-blurred, but the crop was too poor to fold into the profile (gate refused, or align/embed
         /// failed). The note tells the user honestly. Carries the member's name for the copy.
         case unblurredOnly(name: String)
+        /// G10 — un-blurred, but the face sits under the identification floor: too far away to add to a
+        /// profile. A SEPARATE case from `.unblurredOnly` so the note can say "too far away", never "too
+        /// blurry" — two different refusals, two honest sentences. Carries the member's name for the copy.
+        case unblurredOnlyTooSmall(name: String)
         /// NOT un-blurred and nothing taught: reverse-detection could not confirm the tapped face (none
         /// found, or only a non-overlapping neighbour — proximity guard, spec §14). Carries the member's
         /// name for the honest refusal copy.
@@ -271,6 +275,11 @@ final class ReviewQueue: ObservableObject {
             // still un-blurred and we report it the same honest way rather than crashing (fail-loud, no silent
             // swallow). Either way the profile was not improved this time.
             return .unblurredOnly(name: name)
+        case .tooSmallToLearn:
+            // G10 — the service's identification-floor refusal (defence in depth: the menu already withholds
+            // roster names for a sub-floor face). Un-blurred like `.tooPoorToLearn`, but reported apart so
+            // the note says "too far away", never "too blurry".
+            return .unblurredOnlyTooSmall(name: name)
         case .faceNotConfirmed:
             return .notConfirmed(name: name)   // unreachable (handled above); keeps the switch exhaustive
         }

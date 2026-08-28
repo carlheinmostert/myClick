@@ -1686,7 +1686,13 @@ enum StripFaceMenuState {
                           shape: "rect",
                           name: identified ? track.personName : nil,
                           personID: identified ? track.personID : nil,
-                          editorialReveal: editorial ? true : nil)
+                          editorialReveal: editorial ? true : nil,
+                          // G10 — the TRACK-LEVEL sub-floor answer, whole-clip like everything else this
+                          // mint states: `VideoTrack.belowSizeFloor` is true exactly when NO observation of
+                          // the track was at/above the identification floor (the one derivation, shared
+                          // with `faces(onFrame:)`, reading only the SEALED per-observation flags). One
+                          // scoreable sighting anywhere in the span keeps the menu's wording evidential.
+                          belowSizeFloor: track.belowSizeFloor ? true : nil)
     }
 }
 

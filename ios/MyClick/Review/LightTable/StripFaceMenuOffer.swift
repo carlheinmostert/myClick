@@ -72,6 +72,15 @@ enum StripFaceMenuOffer: Equatable {
         }
     }
 
+    /// The SAME question with the tapped face's G10 sub-floor flag in hand: a face the pipeline refused to
+    /// score (its box sat under `Matcher.identificationFloorPx`) cannot be identified from this menu on ANY
+    /// surface, so the names are withheld — ruling R4, with the teach service refusing independently
+    /// (`CorrectionService.TeachOutcome.tooSmallToLearn`, defence in depth). Delegates to the media rule
+    /// above rather than re-deriving it, so the two cannot drift; the blur toggle is untouched by the flag.
+    func offersRosterNames(belowSizeFloor: Bool) -> Bool {
+        offersRosterNames && !belowSizeFloor
+    }
+
     /// Whether the blur toggle is offered.
     ///
     /// Offered wherever it can actually do something: a photo (re-obscure the still) and a clip WITH tracks (the
@@ -129,9 +138,21 @@ enum StripFaceMenuOffer: Equatable {
     /// The LEGACY clip line is the only thing that menu has to say, because it is the only state where the menu
     /// offers no action whatsoever. It names the reason (the clip predates per-person video tracking) and states
     /// the outcome (everyone in it stays blurred) rather than leaving the user to work out why the menu is empty.
-    func message(currentName: String?) -> String {
+    ///
+    /// G10 (`belowSizeFloor`, defaulted false so every flag-less caller and pin reads exactly as before) —
+    /// when the tapped face was refused by the identification floor, ruling R4 words the refusal per surface:
+    ///   - a CLIP's line is REPLACED by "Too far away to recognise." — the generic clip message explains a
+    ///     reveal's consent semantics, and the one thing this menu needs to say first is why there is no one
+    ///     to name (the reveal itself still works, and its label still says what it does);
+    ///   - a STILL PREPENDS the line, with the tail matched to the narrowed offer (no identify clause — the
+    ///     roster names are withheld via `offersRosterNames(belowSizeFloor:)`, and this seam exists so the
+    ///     message can never describe an action the menu does not offer).
+    /// A sub-floor face was never scored, so it can carry no `currentName`; the legacy-clip line is untouched
+    /// (a timeline-less clip has no sealed flag to read — the flag cannot be true there).
+    func message(currentName: String?, belowSizeFloor: Bool = false) -> String {
         switch self {
         case .clip:
+            if belowSizeFloor { return "Too far away to recognise." }
             return "Showing someone unblurs them in this clip, and in the copy you develop to Photos. "
                  + "They stay blurred in anything you publish — a reveal on video doesn't say who they are, "
                  + "so it can't travel with their consent."
@@ -139,6 +160,9 @@ enum StripFaceMenuOffer: Equatable {
             return "This clip was made before myClick could follow people through a video, so there's nothing "
                  + "to change here. Everyone in it stays blurred."
         case .photo:
+            if belowSizeFloor {
+                return "Too far away to recognise. Unblur to reveal them."
+            }
             if let currentName {
                 return "Identified as \(currentName). Pick a different name, or blur / unblur."
             }

@@ -37,6 +37,14 @@ enum VideoVerdictRuleEpoch {
     /// everyone that the reconciler cries wolf. A change to the promotion floor needs a fresh Pass 1, which is
     /// a different and much more expensive thing than this; if that is ever wanted it should arrive as its own
     /// item with its own cost stated, not smuggled in through a digest.
+    ///
+    /// `Matcher.identificationFloorPx` is ABSENT for exactly the same reason as `minPromotionMatches`. The
+    /// identification floor is an ANALYSIS-time dial for video: Pass 1 refuses to score a sub-floor face and
+    /// SEALS the refusal per observation (`VideoTrackObservation.belowSizeFloor`, ruling R6 — sealed, never
+    /// re-derived), and render time reads only that sealed flag, never the dial. Replaying a sealed timeline
+    /// cannot revisit which faces were scored, so folding the floor in here would mint a new epoch on a change
+    /// no re-render can act on. A recalibrated floor reaches old clips only through a fresh Pass 1 — its own
+    /// item, its own cost.
     static let inputs: [String] = [
         "corroborationFloor=\(Matcher.videoClearCorroborationFloor)",
         "maxHeldMisses=\(VideoTrack.maxHeldMisses)",

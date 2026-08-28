@@ -2048,7 +2048,10 @@ struct LightTableInspectEditor: View {
     private func loupeFaceMenuActions() -> some View {
         let offer = StripFaceMenuOffer.of(frame)
         let isHidden = whoIsThisFace?.isHidden ?? true
-        if offer.offersRosterNames {
+        // G10 — a face under the identification floor loses the roster names here too (ruling R4): the
+        // pipeline refused to score it, so offering to identify it is a control that cannot work, and the
+        // teach service refuses independently (`.tooSmallToLearn`). The blur toggle below is untouched.
+        if offer.offersRosterNames(belowSizeFloor: whoIsThisFace?.belowSizeFloor == true) {
             ForEach(session.rosterMembers(), id: \.id) { member in
                 // AH21 — the member the face is CURRENTLY identified as is MARKED ("(identified)"), so the menu
                 // shows you its current identity, not just the bare list. Stable per-member id for the rig.
@@ -2073,10 +2076,13 @@ struct LightTableInspectEditor: View {
     }
 
     /// The menu's message line — the SHARED copy, so the loupe and the strip say the same sentence about the
-    /// same media. For a still this is verbatim what the inline dialog said before the hoist.
+    /// same media. For a still this is verbatim what the inline dialog said before the hoist. The G10
+    /// sub-floor flag rides along (from the same resolved face the actions read), so the "Too far away to
+    /// recognise" wording can never disagree with the withheld names.
     @ViewBuilder
     private func loupeFaceMenuMessage() -> some View {
-        Text(StripFaceMenuOffer.of(frame).message(currentName: whoIsThisCurrentName))
+        Text(StripFaceMenuOffer.of(frame).message(currentName: whoIsThisCurrentName,
+                                                  belowSizeFloor: whoIsThisFace?.belowSizeFloor == true))
     }
 
     /// Apply the menu's blur toggle — through the RIGHT machinery for the media, which is the whole reason this
@@ -4177,6 +4183,14 @@ struct LightTableInspectEditor: View {
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
                               message: "Kept in this photo — too blurry to add to \(who) profile.")
+        case .unblurredOnlyTooSmall:
+            unblur(faceIndex: i, name: name, personID: personID)
+            // G10 — the identification-floor refusal, worded as what it is: too far away, never "too
+            // blurry" (different refusal, different fix). Same copy as `ReviewView.identify`, so the two
+            // surfaces read as one.
+            let who = name.isEmpty ? "this person's" : "\(name)'s"
+            correctionNote = (title: "Added to this photo",
+                              message: "Kept in this photo — too far away to add to \(who) profile.")
         case .storageFailed:
             unblur(faceIndex: i, name: name, personID: personID)
             // A storage failure is a storage failure — never dressed up as "too blurry" (fail loud).

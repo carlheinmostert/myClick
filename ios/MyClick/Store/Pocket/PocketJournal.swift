@@ -70,6 +70,16 @@ struct FaceRecord: Codable, Equatable {
     /// sidecar, crosses no device boundary, and is never written into the saved photo (the caption reading it
     /// is a dev-only SwiftUI overlay).
     var similarity: Double? = nil
+
+    /// G10 — SEALED when the pipeline refused to score this face because its box sat under the
+    /// identification floor (`Matcher.identificationFloorPx`): no embed, no match, no identity, nothing
+    /// teachable. The bridge persists `true` only (nil otherwise, like `isRemoved`), and the flag is read
+    /// back verbatim on reopen — NEVER re-derived from the rect (ruling R6: a floor recalibration must not
+    /// re-describe an old capture). Read by the "Who is this?" menus (names withheld, the "Too far away to
+    /// recognise" line) and by the teach seam's refusal. OPTIONAL/defaulted nil — the same additive-field
+    /// shape every optional above uses — so legacy sidecars decode cleanly via synthesized
+    /// `decodeIfPresent`. Privacy-inert review-UX metadata inside the already-encrypted sidecar.
+    var belowSizeFloor: Bool? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

@@ -45,6 +45,15 @@ struct VideoTrackObservation: Codable, Equatable, Sendable {
     /// contamination is a stated residual (see `VideoTrack.shouldObscure`). OPTIONAL so legacy sidecars
     /// decode cleanly, same pattern as `VideoTrack.editorialReveal`.
     var corroboration: Double? = nil
+    /// G10 — SEALED at analysis time when this observation's detected box was narrower than the
+    /// identification floor (`Matcher.identificationFloorPx`), so Pass 1 never scored it: no embed, no
+    /// match, no bare-channel evidence. `true` is written only when the engine flagged the frame; `nil`
+    /// covers both "at/above the floor" and "sealed before the floor existed" — read sites ask only
+    /// `== true`, so a legacy record renders exactly as before. SEALED, NEVER RE-DERIVED (ruling R6): a
+    /// later recalibration of the floor must not re-describe an old render, so render time reads this
+    /// flag and never the live dial. OPTIONAL so legacy sidecars decode cleanly — the `corroboration`
+    /// pattern above.
+    var belowSizeFloor: Bool? = nil
 }
 
 /// One person-track across the whole clip: observations + the final whole-clip verdict.
@@ -62,6 +71,18 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
 
     /// Frame indices where this track was present.
     var frameIndices: Set<Int> { Set(observations.map(\.frameIndex)) }
+
+    /// G10 — TRACK-LEVEL sub-floor, THE ONE DERIVATION for the whole-person question the face menus ask:
+    /// true when NO observation of this track was at/above the identification floor — the person was never
+    /// once close enough to score, so no surface may offer to identify them and the menu says why ("Too far
+    /// away to recognise"). One scoreable observation anywhere in the span makes this false: such a track
+    /// carries real evidence and its verdict speaks for it. Reads only the SEALED per-observation flags
+    /// (ruling R6 — never the live dial), so a legacy timeline (all flags nil) reads false and words its
+    /// menus exactly as before. Both `faces(onFrame:)` and `StripFaceMenuState.wholeTrackTarget` read THIS,
+    /// so the poster entry and the no-poster mint cannot drift on it. (A track with zero observations reads
+    /// vacuously true; the analyser cannot produce one — every construction site appends an observation
+    /// immediately.)
+    var belowSizeFloor: Bool { !observations.contains { $0.belowSizeFloor != true } }
 
     /// The verdict for a frame this track was OBSERVED on. Fail-closed rule (PROTOCOL §8.15, amended
     /// 2026-08-12): an obscure track blurs every frame; a keep track clears a frame ONLY when that frame's
@@ -104,6 +125,13 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     func shouldObscure(onFrame frameIndex: Int) -> Bool {
         guard let obs = observations.first(where: { $0.frameIndex == frameIndex }) else { return false }
         if editorialReveal == true { return obs.associationAmbiguous }
+        // G10 — THE IDENTIFICATION FLOOR, ahead of every evidence arm (rulings R2+R3): a frame Pass 1
+        // refused to score carries no identity evidence at all, so no verdict, corroboration score, or
+        // bridge may render it clear — a bridge carries a dip between two genuine sightings, and a
+        // sub-floor frame is not a dip, it is a frame with no evidence by construction. The editorial
+        // reveal above stays FIRST: an explicit user reveal asserts no identity, so there is nothing for
+        // the floor to refuse. Reads the SEALED per-observation flag, never the live dial (ruling R6).
+        if obs.belowSizeFloor == true { return true }
         if verdict == .obscure { return true }
         if obs.associationAmbiguous { return true }
         // A87 — the corroboration floor: a kept track's observation renders clear only on its own evidence.
@@ -139,9 +167,13 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
 
     /// `carriesOwnEvidence` plus the ambiguity gate — the ONE predicate for "this observation renders
     /// clear standing alone", shared by the bridge's flanker test and the interior gap hold so the three
-    /// sites cannot drift on what counts as evidence.
+    /// sites cannot drift on what counts as evidence. The G10 sealed sub-floor flag joins the ambiguity
+    /// gate here so this predicate cannot disagree with `shouldObscure`: a frame Pass 1 refused to score
+    /// renders obscured, so it can neither flank a dip nor vouch for a gap beside it. (An analyser-sealed
+    /// sub-floor observation also fails `carriesOwnEvidence` by construction — similarity 0, no
+    /// corroboration — the flag makes the rule explicit rather than incidental.)
     private func rendersClearOnOwnEvidence(_ obs: VideoTrackObservation) -> Bool {
-        !obs.associationAmbiguous && carriesOwnEvidence(obs)
+        !obs.associationAmbiguous && obs.belowSizeFloor != true && carriesOwnEvidence(obs)
     }
 
     /// A87 — THE FAIL-CLOSED BRIDGE: an observation with no evidence of its own stays clear only when two
@@ -619,7 +651,10 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                     isMatch: false,
                     isHidden: true,
                     source: "detected",
-                    shape: "rect")
+                    shape: "rect",
+                    // G10 — the TRACK-LEVEL flag (one answer per track, same as the observed arm below),
+                    // so a menu opened over a held marker words the same whole-person refusal.
+                    belowSizeFloor: track.belowSizeFloor ? true : nil)
             }
             let mapped = obs.rect.applying(mapping)
             let editorial = track.editorialReveal == true
@@ -637,7 +672,12 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 editorialReveal: editorial ? true : nil,
                 // AI4 dev diagnostic: the track observation's cosine on this frame, match-gated like the name,
                 // so a video marker shows the score after the name in a developer build.
-                similarity: identified ? obs.similarity : nil)
+                similarity: identified ? obs.similarity : nil,
+                // G10 — the TRACK-LEVEL sub-floor flag (see `VideoTrack.belowSizeFloor`), NOT this one
+                // frame's: the menus worded from these records ask a whole-person question, and a person
+                // who is scoreable anywhere in the clip must not read "too far away" on the one frame
+                // they drifted back. true-or-nil, the same persistence idiom as `editorialReveal`.
+                belowSizeFloor: track.belowSizeFloor ? true : nil)
         }
     }
 

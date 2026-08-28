@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Scores each person over their captures; a person QUALIFIES when at least one of its captures clears
@@ -62,6 +63,31 @@ public struct Matcher {
     /// operating points — the app's verdict-application layer (`VideoTrack.shouldObscure`) and the tests
     /// read this one number.
     public static let videoClearCorroborationFloor: Double = 0.32
+
+    /// **THE IDENTIFICATION FLOOR** (G10) — the minimum detected face-box width, in PIXELS OF THE ANALYSED
+    /// FRAME, below which the pipeline refuses to identify or to learn. Under this width the face stays
+    /// DETECTED, tracked, and obscured (fail-closed is untouched — detection has its own, ratio-based dial in
+    /// `TiledFaceDetector`); what it is never given is an identity: `RecognitionEngine.recognise` skips the
+    /// embed+match entirely and returns the face flagged `belowSizeFloor`, and the teach path
+    /// (`CorrectionService`) refuses to fold such a face into anyone's profile.
+    ///
+    /// WHY A FLOOR EXISTS AT ALL: at these widths the aligned 112x112 ArcFace crop is upsampled several-fold
+    /// from a face the sensor barely resolved, so the embedding carries almost no identity signal — a genuine
+    /// match cannot clear the bar, while stranger-band flukes still produce scores that LOOK like scores.
+    /// Refusing to score is more honest than scoring noise, in both directions: nobody is kept clear on a
+    /// fluke, and nobody's profile learns a smear.
+    ///
+    /// PIXEL-ABSOLUTE AT THE ANALYSED FRAME, deliberately (ruling R1): the embedder consumes pixels, not
+    /// fractions of a frame — a 30px face is equally unscoreable inside a 1080p frame and a 4K one, so a
+    /// ratio dial would move the refusal with the capture format rather than with the evidence.
+    ///
+    /// **PROVISIONAL, PENDING THE BENCH LADDER.** Device evidence to date (single-device, one scene family):
+    /// zero genuine matches below 25px, stranger-band flukes reaching 39px, real matches from 40px up. That
+    /// supports 40 as a first operating point but is not a bench calibration; the value moves only with a
+    /// bench-ladder run, under the same discipline as the recognition thresholds above.
+    // TODO(tune-on-bench): identification floor — run the size ladder on the labelled bench set and confirm
+    // the genuine-match onset / stranger-fluke ceiling straddle this value (G10).
+    public static let identificationFloorPx: CGFloat = 40
 
     /// The STRICTER bar an eyes-occluded capture (sunglasses / goggles) must clear to count as a match
     /// (spec §13, the sunglasses trust tier). Larger than `defaultThreshold` because an eyes-occluded

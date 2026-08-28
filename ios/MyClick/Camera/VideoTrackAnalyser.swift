@@ -382,6 +382,11 @@ struct VideoTrackAnalyser {
             similarity: face.similarity,
             personID: face.personID,
             personName: face.personName,
-            associationAmbiguous: ambiguous)
+            associationAmbiguous: ambiguous,
+            // G10 — SEAL the engine's identification-floor refusal into the record (ruling R6: sealed
+            // once at analysis time, never re-derived at render time, so a floor recalibration cannot
+            // re-describe an old render). true-or-nil, the `corroboration` / `editorialReveal` idiom:
+            // nil covers both "at/above the floor" and every record sealed before the flag existed.
+            belowSizeFloor: face.belowSizeFloor ? true : nil)
     }
 }

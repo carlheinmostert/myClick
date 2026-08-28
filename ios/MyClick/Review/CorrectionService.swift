@@ -149,6 +149,15 @@ struct CorrectionService: FaceCorrecting {
         /// `CorrectionQualityError` fired). The face still un-blurs in this photo; it just didn't improve
         /// the profile.
         case tooPoorToLearn
+        /// G10 — the tapped face sits UNDER the identification floor (`Matcher.identificationFloorPx`,
+        /// measured on the persisted face rect — the same analysed-frame pixel space the capture gate
+        /// measured): too far away to add to a profile. KEPT DISTINCT from `.tooPoorToLearn` on purpose —
+        /// "too far away" and "too blurry" are different refusals with different copy, and the menus
+        /// already withhold roster names for such a face, so this arm is the service-side defence in depth
+        /// (ruling R4: withheld at the offer AND refused at the service). The face still un-blurs in this
+        /// photo (identity is the user's assertion, and the proximity guard DID confirm the tapped face);
+        /// nothing is learned.
+        case tooSmallToLearn
         /// The d1 core's never-mint guard fired (`UnknownPersonError`) — the id wasn't in the roster. Should
         /// not happen (the picker only offers existing members), but surfaced rather than crashed (fail-loud).
         case unknownPerson
@@ -183,6 +192,19 @@ struct CorrectionService: FaceCorrecting {
         // crop would silently teach the neighbour — the exact mis-teach the guard exists to refuse.
         guard Self.confirmsTappedFace(detected: box.rect, tapped: faceRect) else {
             return .faceNotConfirmed
+        }
+
+        // G10 — THE IDENTIFICATION FLOOR, after the proximity confirm (so the refusal is about the face
+        // the user actually indicated) and before any align/embed (nothing sub-floor may ever reach the
+        // embedder from this path either). Measured on the PERSISTED face rect the caller handed in — the
+        // same analysed-frame pixel space `RecognitionEngine.recognise` gated at capture time — not on the
+        // fresh re-detected box, so the teach refuses exactly the faces the capture refused to score. AT
+        // the floor (width == 40) proceeds; the refusal is strictly `<`, matching the engine. Defence in
+        // depth (ruling R4): the menus already withhold roster names for a flagged face, and this arm
+        // refuses any caller that reaches the service anyway. Nothing is taught; the un-blur stays the
+        // caller's call, exactly as for `.tooPoorToLearn`.
+        guard faceRect.width >= Matcher.identificationFloorPx else {
+            return .tooSmallToLearn
         }
 
         // Align + embed exactly as enrolment/recognition do (one canonical space), REPORTING which path

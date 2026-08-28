@@ -517,6 +517,24 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertTrue(q.current!.faces.first!.isMatch)
     }
 
+    func test_identify_tooSmallToLearn_unblursButReportsItsOwnOutcome() {
+        // G10 — the service's identification-floor refusal maps to a SEPARATE outcome from the too-poor
+        // one, so the view can say "too far away", never "too blurry". Un-blur behaviour mirrors
+        // `.tooPoorToLearn`: the proximity confirm passed and identity is the user's assertion.
+        let correction = FakeCorrection(.tooSmallToLearn)
+        let q = ReviewQueue(obscurer: PassThroughObscurer(), saver: FakeSaver(),
+                            correction: correction, rosterMembers: { [self.alice] })
+        q.enqueue(strangerItem())
+        let faceId = q.current!.faces.first!.id
+
+        let outcome = q.identify(faceID: faceId, asPersonID: alice.id)
+
+        XCTAssertEqual(outcome, .unblurredOnlyTooSmall(name: "Alice"),
+                       "the too-far refusal must not collapse into the too-blurry one")
+        XCTAssertFalse(q.current!.faces.first!.isHidden, "still un-blurred — nothing was learned")
+        XCTAssertTrue(q.current!.faces.first!.isMatch)
+    }
+
     func test_identify_unknownPerson_stillUnblurs_reportsOutcome() {
         // Should never occur (the picker only offers existing members), but if the core's never-mint guard
         // fires we still un-blur and report it (fail-loud, no crash, no silent swallow).

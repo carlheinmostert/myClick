@@ -164,13 +164,21 @@ struct CaptureProcessor {
                        // AI4 dev diagnostic: carry the cosine match score so the Light Table marker can show
                        // it after the name in a developer build. Privacy-inert telemetry; the caption reads it
                        // only under MYCLICK_DEVELOPER and it is never written into the saved photo.
-                       similarity: $0.similarity)
+                       similarity: $0.similarity,
+                       // G10 — carry the engine's identification-floor refusal so the review menus withhold
+                       // roster names and the teach seam refuses (`.tooSmallToLearn`). The face itself is
+                       // already fail-closed hidden via isMatch=false; the flag never fires the issue-#59
+                       // banner above, because the engine keeps `embedFailed` false for a sub-floor face.
+                       belowSizeFloor: $0.belowSizeFloor)
         }
 
         // Person-segmentation head fallback (step D), app-only. One extra full-frame Vision human-body
         // pass; for each body whose head region has no confirmed face, blur the head ("we see a person,
         // we couldn't lock the face, so we hide where the face must be"). Blur-only: NO embed/match.
         // Fail-soft: detectBodies returns [] on failure, so this degrades to "faces only".
+        // G10 ruling R5 — head fallbacks are NOT flagged `belowSizeFloor`: they were never scored for a
+        // DIFFERENT reason (no confirmed face to score, not a face too small to score), and the flag's
+        // one meaning is "the engine refused a detected face on size".
         let originalSize = CGSize(width: image.width, height: image.height)
         let bodyRects = bodyDetector.detectBodies(in: image)
         let faceRects = reviewFaces.map(\.rect)

@@ -67,6 +67,29 @@ private struct EmbedFailurePipeline: RecognitionPipeline {
 
 private struct EmbedderUnavailableError: Error {}
 
+/// A `MatchingPipeline` twin that also COUNTS `embed` calls (via a reference box, since the pipeline value
+/// is copied into the engine). G10 needs the count: the identification floor's contract is that a
+/// sub-floor face is never embedded at all — not merely that it comes back unmatched — and only the call
+/// count can tell those apart.
+private struct CountingMatchPipeline: RecognitionPipeline {
+    let similarity: Double
+    let threshold: Double
+    final class Counter { var embeds = 0 }
+    let counter = Counter()
+
+    func detectFaces(in image: CGImage) -> [FaceBox] { [] }   // unused on the still path
+    func embed(face: CGImage) throws -> Embedding {
+        counter.embeds += 1
+        return try! Embedding(values: Array(repeating: 1, count: 512))
+    }
+    func match(_ e: Embedding, against roster: [EnrolledPerson]) -> MatchResult {
+        let person = roster.first
+        let isMatch = person != nil && similarity >= threshold
+        return MatchResult(person: isMatch ? person : nil, similarity: similarity, isMatch: isMatch,
+                           bestPerson: person, bestScore: similarity)
+    }
+}
+
 private struct TiledDetectorError: Error {}
 
 /// A tiled (first-pass) detector that always throws — stands in for the tiled pass failing at
@@ -83,6 +106,18 @@ final class CaptureProcessorTests: XCTestCase {
         let ctx = CGContext(data: nil, width: 50, height: 50, bitsPerComponent: 8, bytesPerRow: 200,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 50, height: 50))
+        return ctx.makeImage()!
+    }
+
+    /// A larger solid frame for the embed/match fixtures. G10 widened those fixtures — the injected face
+    /// boxes must sit AT/ABOVE the identification floor (`Matcher.identificationFloorPx`, 40px) to reach the
+    /// embed -> match kernel at all — and a floor-clearing box no longer fits the 50x50 `solid()` with crop
+    /// margin to spare. The head-fallback / clamping tests keep the 50x50 frame (their boxes are blur-only
+    /// and their assertions hard-code its bounds).
+    private func solidLarge() -> CGImage {
+        let ctx = CGContext(data: nil, width: 120, height: 120, bitsPerComponent: 8, bytesPerRow: 480,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
         return ctx.makeImage()!
     }
 
@@ -198,7 +233,9 @@ final class CaptureProcessorTests: XCTestCase {
         // A solid image has no detectable faces (primary passes find nothing). A secondary detector
         // reports a box the primary missed — it must surface as a hidden, fail-closed review face,
         // proving the dual-engine union plumbs through and a face evading the primary is still caught.
-        let extra = FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20))
+        // 40px = AT the G10 identification floor, so the box still goes through embed/match (the comment
+        // below stays true); it fits the 50x50 frame with the crop margin the fallback needs.
+        let extra = FaceBox(rect: CGRect(x: 5, y: 5, width: 40, height: 40))
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: NoFacePipeline(),
                                     secondaryDetectors: [FakeSecondaryDetector(boxes: [extra])])
         let item = proc.process(solid(), roster: [])
@@ -230,10 +267,12 @@ final class CaptureProcessorTests: XCTestCase {
     }
 
     /// A face box the primary passes miss (the solid image has none); a secondary detector reports it so
-    /// it reaches the engine's embed -> match kernel. Fully in-bounds of the 50x50 frame, so the
-    /// square-margin fallback crop always succeeds and the embed/match path runs.
+    /// it reaches the engine's embed -> match kernel. Fully in-bounds of the 120x120 `solidLarge()` frame,
+    /// so the square-margin fallback crop always succeeds and the embed/match path runs. WIDENED for G10
+    /// (was 20px): a box under the identification floor (40px) is refused before embed/match, and these
+    /// fixtures exist precisely to exercise embed/match.
     private func injectedFaceBox() -> FaceBox {
-        FaceBox(rect: CGRect(x: 10, y: 10, width: 20, height: 20))
+        FaceBox(rect: CGRect(x: 30, y: 30, width: 48, height: 48))
     }
 
     func test_recognisedFace_isKept_andSurfacedWithName() {
@@ -243,7 +282,7 @@ final class CaptureProcessorTests: XCTestCase {
         let pipeline = MatchingPipeline(similarity: 0.9, threshold: 0.4)
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
                                     secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
-        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        let item = proc.process(solidLarge(), roster: roster(name: "Lauren"))
         XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item")
         let face = item?.faces.first
         XCTAssertEqual(face?.isMatch, true, "a recognised face is a match")
@@ -260,7 +299,7 @@ final class CaptureProcessorTests: XCTestCase {
         let pipeline = MatchingPipeline(similarity: 0.2, threshold: 0.4)
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
                                     secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
-        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        let item = proc.process(solidLarge(), roster: roster(name: "Lauren"))
         XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item")
         let face = item?.faces.first
         XCTAssertEqual(face?.isMatch, false, "a sub-threshold score is not a match")
@@ -282,16 +321,71 @@ final class CaptureProcessorTests: XCTestCase {
         let atThreshold = CaptureProcessor(detector: TiledFaceDetector(),
                                            pipeline: MatchingPipeline(similarity: threshold, threshold: threshold),
                                            secondaryDetectors: [FakeSecondaryDetector(boxes: [box])])
-        let kept = atThreshold.process(solid(), roster: roster(name: "Lauren"))?.faces.first
+        let kept = atThreshold.process(solidLarge(), roster: roster(name: "Lauren"))?.faces.first
         XCTAssertEqual(kept?.isMatch, true, "a score exactly at the threshold matches (>=)")
         XCTAssertEqual(kept?.isHidden, false, "an at-threshold match is KEPT")
 
         let belowThreshold = CaptureProcessor(detector: TiledFaceDetector(),
                                               pipeline: MatchingPipeline(similarity: threshold - 0.0001, threshold: threshold),
                                               secondaryDetectors: [FakeSecondaryDetector(boxes: [box])])
-        let obscured = belowThreshold.process(solid(), roster: roster(name: "Lauren"))?.faces.first
+        let obscured = belowThreshold.process(solidLarge(), roster: roster(name: "Lauren"))?.faces.first
         XCTAssertEqual(obscured?.isMatch, false, "a score just below the threshold does not match")
         XCTAssertEqual(obscured?.isHidden, true, "a just-below-threshold face is OBSCURED")
+    }
+
+    // MARK: - G10: the identification floor (engine-wide, through the still path)
+
+    /// A face UNDER the floor is refused, not scored: no embed call at all, no match (even though the
+    /// pipeline would report 0.9 — comfortably a match — if asked), no name, no personID, and the
+    /// `belowSizeFloor` flag carried onto the surfaced `ReviewFace`. `embedFailed` stays false — the
+    /// embedder is healthy, it was never consulted — so the refusal can never read as an outage.
+    func test_g10_subFloorFace_isRefusedNotScored_andFlagged() {
+        let pipeline = CountingMatchPipeline(similarity: 0.9, threshold: 0.4)
+        let subFloor = FaceBox(rect: CGRect(x: 5, y: 5, width: 39, height: 39))   // one pixel under
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [subFloor])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 1)
+        let face = item?.faces.first
+        XCTAssertEqual(pipeline.counter.embeds, 0, "a sub-floor face must never reach the embedder")
+        XCTAssertEqual(face?.isMatch, false, "no identity may be computed under the floor")
+        XCTAssertEqual(face?.isHidden, true, "the face stays detected and fail-closed obscured")
+        XCTAssertEqual(face?.name, "", "no name may be hung on a face that was never scored")
+        XCTAssertNil(face?.personID)
+        XCTAssertEqual(face?.belowSizeFloor, true, "the refusal is flagged for the menus + teach seam")
+        XCTAssertEqual(item?.recognitionUnavailable, false)
+    }
+
+    /// AT the floor (width exactly 40) the face IS scored — the boundary is `>=` scores / `<` refuses,
+    /// pinned so a drive-by `<=` can't silently widen the refusal by a pixel.
+    func test_g10_atFloorBoundary_isScored() {
+        let pipeline = CountingMatchPipeline(similarity: 0.9, threshold: 0.4)
+        let atFloor = FaceBox(rect: CGRect(x: 5, y: 5, width: 40, height: 40))
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: pipeline,
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [atFloor])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        let face = item?.faces.first
+        XCTAssertEqual(pipeline.counter.embeds, 1, "an at-floor face goes through embed/match")
+        XCTAssertEqual(face?.isMatch, true, "width exactly 40 is scoreable and matches here")
+        XCTAssertEqual(face?.name, "Lauren")
+        XCTAssertEqual(face?.belowSizeFloor, false)
+    }
+
+    /// **THE ISSUE-#59 BANNER MUST NOT FIRE ON AN ALL-DISTANT CAPTURE.** Every detected face is under the
+    /// floor — none is embedded, all are hidden — and the pipeline here would even THROW if asked (the
+    /// embedder-down fake), yet `recognitionUnavailable` stays false: the engine keeps `embedFailed`
+    /// false for a sub-floor face precisely so distance never reads as an outage.
+    func test_g10_allDistantCapture_doesNotTripRecognitionUnavailable() {
+        let boxA = FaceBox(rect: CGRect(x: 2, y: 2, width: 20, height: 20))
+        let boxB = FaceBox(rect: CGRect(x: 26, y: 26, width: 22, height: 22))
+        let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline(),
+                                    secondaryDetectors: [FakeSecondaryDetector(boxes: [boxA, boxB])])
+        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        XCTAssertEqual(item?.faces.count, 2)
+        XCTAssertEqual(item?.recognitionUnavailable, false,
+                       "distant faces are refused, not failed — the 'recognition is down' banner must stay off")
+        XCTAssertTrue(item?.faces.allSatisfy { $0.isHidden && $0.belowSizeFloor } ?? false,
+                      "every distant face stays fail-closed obscured, and flagged")
     }
 
     // MARK: - recognitionUnavailable: whole-capture embedder outage (issue #59)
@@ -304,7 +398,7 @@ final class CaptureProcessorTests: XCTestCase {
         // back blurred, which inverts the promise, so the review screen can show a banner.
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline(),
                                     secondaryDetectors: [FakeSecondaryDetector(boxes: [injectedFaceBox()])])
-        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        let item = proc.process(solidLarge(), roster: roster(name: "Lauren"))
         XCTAssertEqual(item?.faces.count, 1, "the injected face must reach the review item even with embed down")
         XCTAssertEqual(item?.recognitionUnavailable, true,
                        "every detected face failed to embed -> whole-capture recognition unavailable")
@@ -320,11 +414,12 @@ final class CaptureProcessorTests: XCTestCase {
     func test_embedderDown_multipleFaces_allObscured_andFlagSet() {
         // Two injected boxes, both un-embeddable. EVERY face failing to embed (not just some) is what
         // trips the flag, so assert it holds for more than one face and that ALL of them are obscured.
-        let boxA = FaceBox(rect: CGRect(x: 6, y: 6, width: 14, height: 14))
-        let boxB = FaceBox(rect: CGRect(x: 28, y: 28, width: 14, height: 14))
+        // Widened for G10 (were 14px): both must clear the identification floor to reach `embed` at all.
+        let boxA = FaceBox(rect: CGRect(x: 10, y: 10, width: 44, height: 44))
+        let boxB = FaceBox(rect: CGRect(x: 64, y: 64, width: 44, height: 44))
         let proc = CaptureProcessor(detector: TiledFaceDetector(), pipeline: EmbedFailurePipeline(),
                                     secondaryDetectors: [FakeSecondaryDetector(boxes: [boxA, boxB])])
-        let item = proc.process(solid(), roster: roster(name: "Lauren"))
+        let item = proc.process(solidLarge(), roster: roster(name: "Lauren"))
         XCTAssertEqual(item?.faces.count, 2, "both injected faces reach the review item")
         XCTAssertEqual(item?.recognitionUnavailable, true,
                        "ALL detected faces failed to embed -> recognition unavailable")

@@ -157,7 +157,11 @@ enum FaceBridge {
                    // AI4 dev diagnostic: persist the cosine match score only for a match (nil for a stranger /
                    // manual blur / head fallback), the same match-gated idiom as name/personID, so the reopened
                    // marker can show it after the name in a developer build. Privacy-inert; never in the photo.
-                   similarity: f.isMatch ? f.similarity : nil)
+                   similarity: f.isMatch ? f.similarity : nil,
+                   // G10 — persist the identification-floor refusal (true only, nil otherwise — the isRemoved
+                   // idiom) so a reopened frame's menus withhold names and word the "Too far away" line
+                   // exactly as the live capture did. Sealed, never re-derived from the rect (ruling R6).
+                   belowSizeFloor: f.belowSizeFloor ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -177,7 +181,10 @@ enum FaceBridge {
                    editorialReveal: r.editorialReveal == true,
                    // AI4 dev diagnostic: restore the cosine match score (legacy nil stays nil → the name alone)
                    // so the loupe caption can show it after the name in a developer build.
-                   similarity: r.similarity)
+                   similarity: r.similarity,
+                   // G10 — restore the sealed identification-floor flag (legacy nil -> false: a record sealed
+                   // before the floor existed was scored under the old rule and words its menus as before).
+                   belowSizeFloor: r.belowSizeFloor == true)
     }
 }
 
