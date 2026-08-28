@@ -4123,16 +4123,17 @@
             {
               "id": "G-T9",
               "text": "Recall price + dump v2. On 2599: Settings > Developer > identity progression, tap it, tether (wifi ok). The pulled dump now carries pid/corr columns and qual= tallies - it answers whether any currently-working promotion on the pocket is lost to the tighter rule, and re-verifies the backfill edge cap against the true corroboration channel. [G11]",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "build 2599"
             }
           ],
           "stack": {
-            "count": 9,
+            "count": 12,
             "building": 0
           },
           "notes": "2026-08-28: tracker programme building. G10 committed 68b2900d (identification floor). MERGE OBLIGATIONS: (1) help-contract gate - PR needs Help note for 'Too far away to recognise' + names withheld + too-far teach refusal; (2) protocol branch docs/8-15-recognition-clearance-amendments in myclick-protocol (46fc325) lands with the wave, plus G13 Stream-wire pass; (3) bench ladder calibrates floorPx=40 before merge; (4) recall-price count from instrumented dump on Carl's pocket before merge. Loupe fix + instruments still awaiting G-T1..T6 verdicts on 2596.",
           "onDeviceBuild": "Not merged",
-          "build": "2596"
+          "build": "2599"
         },
         {
           "label": "H",
@@ -4786,7 +4787,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "94e0d825",
+      "tip": "e72976fe",
       "deviceBuild": null
     }
   ],
