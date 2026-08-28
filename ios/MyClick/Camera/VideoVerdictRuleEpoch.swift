@@ -31,7 +31,10 @@ enum VideoVerdictRuleEpoch {
     ///   * `VideoTrack.maxHeldMisses` — how many uncorroborated frames the fail-closed bridge spans.
     ///
     /// `VideoTrackAnalyser.minPromotionMatches` is DELIBERATELY ABSENT even though it is unmistakably a verdict
-    /// rule. It decides who a track IS, and that decision is sealed into the timeline at Pass 1. Replaying a
+    /// rule. It decides who a track IS, and that decision is sealed into the timeline at Pass 1. (Since G11
+    /// that decision is person-scoped — a keep needs `minPromotionMatches` qualifying matches of ONE person,
+    /// the unique argmax, with ties promoting nobody — still decided at Pass 1, so still not an epoch input.)
+    /// Replaying a
     /// sealed timeline cannot revisit it, so folding it in here would mint a new epoch on a change no re-render
     /// can act on — spending four minutes a clip to produce byte-identical pixels, on every clip, and teaching
     /// everyone that the reconciler cries wolf. A change to the promotion floor needs a fresh Pass 1, which is

@@ -123,7 +123,8 @@ final class RenderPauseGate: @unchecked Sendable {
 ///
 /// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
 ///    roster, produce one keep-or-obscure verdict per track (a keep needs at least
-///    `VideoTrackAnalyser.minPromotionMatches` matched observations). Writes only a compact
+///    `VideoTrackAnalyser.minPromotionMatches` qualifying matches of ONE roster person — the person-scoped
+///    G11 rule; ties promote nobody). Writes only a compact
 ///    `VideoTrackTimeline`, sealed exactly as recorded (A88 — no rewrite).
 /// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
 ///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).

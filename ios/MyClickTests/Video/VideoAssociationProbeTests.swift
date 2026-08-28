@@ -514,8 +514,9 @@ final class VideoAssociationProbeTests: XCTestCase {
     /// draft of this comment said it could.**
     ///
     /// At a crossing, more than one live track legitimately fits the same detection and the greedy step picks
-    /// one. That matters far beyond the track count: matched observations promote a WHOLE track's `personID`
-    /// (at least `minPromotionMatches` of them since A87), so a detection that lands on the wrong track hands
+    /// one. That matters far beyond the track count: qualifying matched observations promote a WHOLE track's
+    /// `personID` (since G11 at least `minPromotionMatches` of them for a SINGLE person — the unique
+    /// argmax), so a detection that lands on the wrong track hands
     /// one person's frames the other person's keep-or-obscure verdict — bounded at render time by the A87
     /// floor, which demotes the frames that cannot corroborate the promoted identity, but the verdict itself
     /// is still the wrong person's.

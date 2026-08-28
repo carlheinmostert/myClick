@@ -25,7 +25,10 @@ import RecognitionKit
 ///      genuine sightings rides through clear; anything longer blurs whole, and bridges cannot chain.
 ///   3. GAPS — an interior detector gap on a kept track is cleared only by corroborated neighbours, held
 ///      obscured otherwise, and NEVER bridged clear.
-///   4. PROMOTION — a track needs `VideoTrackAnalyser.minPromotionMatches` (2) matched observations to keep.
+///   4. PROMOTION — a track needs `VideoTrackAnalyser.minPromotionMatches` (2) QUALIFYING matches of ONE
+///      roster person to keep (person-scoped since G11): the identity is the unique per-person argmax,
+///      matches of different people never add up, a match naming nobody counts for nobody, and an exact
+///      tie at the top promotes nobody — fail closed.
 ///   5. APPEND-ONLY TRUTH (A88) — `finalize` seals observations exactly as recorded; the old backtrack
 ///      rewrite falsified the exact record the floor reads. The corroboration score is a SEPARATE evidence
 ///      field filled once at seal time (per-person evidence scoped to the promoted identity), not an edit.
@@ -70,10 +73,13 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
 
     /// `bareBests` nil = a pre-channel test double (Pass 1 then seals no corroboration score — the
     /// legacy-shaped record); a dictionary = the per-person bare-channel evidence production supplies.
+    /// `of` names the person a match matched (defaults to `personA`), `name` their display name — the
+    /// G11 person-scoped fixtures need matches of more than one person on one track.
     private func face(rect: CGRect, match: Bool, sim: Double,
-                      bareBests: [UUID: Double]? = nil) -> RecognizedFace {
-        RecognizedFace(rect: rect, isMatch: match, personName: match ? "Carl" : nil,
-                       similarity: sim, personID: match ? personA : nil, bareBests: bareBests)
+                      bareBests: [UUID: Double]? = nil, of person: UUID? = nil,
+                      name: String = "Carl") -> RecognizedFace {
+        RecognizedFace(rect: rect, isMatch: match, personName: match ? name : nil,
+                       similarity: sim, personID: match ? (person ?? personA) : nil, bareBests: bareBests)
     }
 
     // MARK: - The crossing clip, end to end
@@ -419,6 +425,155 @@ final class VideoClearCorroborationFloorTests: XCTestCase {
         XCTAssertEqual(timeline.tracks[0].personID, personA)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty)
         XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
+    }
+
+    // MARK: - G11: promotion is person-scoped
+
+    /// **TWO MATCHES OF DIFFERENT PEOPLE NEVER PROMOTE — the Mary Anne shape, device-proven.** The old
+    /// rule counted matches of ANY person against the floor and named the track after whoever matched
+    /// LAST, so a walker was promoted as an absent enrolled person on two single-frame flukes against two
+    /// different people. Person-scoped, each person has one qualifying match: nobody reaches the floor and
+    /// the track obscures.
+    func test_promotion_twoMatchesOfDifferentPeople_doNotPromote() {
+        let personB = UUID()
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let frames: [[RecognizedFace]?] = [
+            [face(rect: box, match: true, sim: 0.6)],               // one fluke against personA
+            [face(rect: box, match: true, sim: 0.6, of: personB)],  // one fluke against personB
+            [face(rect: box, match: false, sim: 0.1)],
+        ]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<3 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        XCTAssertEqual(timeline.tracks[0].verdict, .obscure,
+                       "one fluke each against two people is not two pieces of evidence about one person")
+        XCTAssertNil(timeline.tracks[0].personID)
+        XCTAssertNil(timeline.tracks[0].personName)
+        for frame in 0..<3 { XCTAssertEqual(timeline.blurBoxes(onFrame: frame), [box]) }
+    }
+
+    /// **AN EXACT TIE AT THE TOP PROMOTES NOBODY.** Two people with equal qualifying claims on one track
+    /// is no identity at all — the fail-closed reading. The old rule would have kept this track under
+    /// whichever of the two happened to match LAST.
+    func test_promotion_exactTieAtTheTop_obscures() {
+        let personB = UUID()
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let frames: [[RecognizedFace]?] = [
+            [face(rect: box, match: true, sim: 0.6)],
+            [face(rect: box, match: true, sim: 0.6, of: personB)],
+            [face(rect: box, match: true, sim: 0.6)],
+            [face(rect: box, match: true, sim: 0.6, of: personB)],
+        ]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<4 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        XCTAssertEqual(timeline.tracks[0].verdict, .obscure)
+        XCTAssertNil(timeline.tracks[0].personID, "a 2:2 tie asserts no identity — fail closed")
+        for frame in 0..<4 { XCTAssertEqual(timeline.blurBoxes(onFrame: frame), [box]) }
+    }
+
+    /// **SUB-FLOOR MATCHES CANNOT PROMOTE, AND THE ANALYSER TRUSTS THE ENGINE FOR IT.** Below the
+    /// identification floor the engine never scores a face: it returns `isMatch: false` with
+    /// `belowSizeFloor: true` (G10), so by construction no sub-floor observation can qualify — however
+    /// often the person is really there. The analyser adds NO width term of its own (the floor guarantee
+    /// lives in the engine, the single source), and this pins that a track made of nothing but such
+    /// refusals seals obscure with no identity.
+    func test_promotion_subFloorRefusals_neverPromote_theAnalyserTrustsTheEngine() {
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)   // width irrelevant: the FLAG is the fact
+        let refused = RecognizedFace(rect: box, isMatch: false, personName: nil, similarity: 0,
+                                     personID: nil, belowSizeFloor: true)
+        let frames: [[RecognizedFace]?] = [[refused], [refused]]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<2 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        XCTAssertEqual(timeline.tracks[0].verdict, .obscure)
+        XCTAssertNil(timeline.tracks[0].personID)
+        XCTAssertEqual(timeline.tracks[0].observations.map(\.belowSizeFloor), [true, true],
+                       "the refusal is sealed per observation, exactly as the engine flagged it")
+        for frame in 0..<2 { XCTAssertEqual(timeline.blurBoxes(onFrame: frame), [box]) }
+    }
+
+    /// **THE SEAL AND THE IDENTITY COME FROM THE ONE ARGMAX.** P with two qualifying matches vs Q with one
+    /// promotes P, names the track off P's own qualifying observation, AND seals P's bare-channel column
+    /// as every observation's corroboration. Promoting the argmax while sealing the LAST match's column
+    /// (what the removed last-match-wins fields would have fed) would put P's name over Q's evidence —
+    /// misaligned, worse than the any-person rule this replaced.
+    func test_promotion_argmaxWins_andTheSealIsThatPersonsColumn() {
+        let personB = UUID()
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let frames: [[RecognizedFace]?] = [
+            [face(rect: box, match: true, sim: 0.60, bareBests: [personA: 0.60, personB: 0.20])],
+            [face(rect: box, match: true, sim: 0.58, bareBests: [personA: 0.58, personB: 0.21])],
+            // Q matches LAST — under the old rule this frame would have named the whole track.
+            [face(rect: box, match: true, sim: 0.70, bareBests: [personA: 0.15, personB: 0.70],
+                  of: personB, name: "Quinn")],
+        ]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<3 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        let track = timeline.tracks[0]
+        XCTAssertEqual(track.verdict, .keep)
+        XCTAssertEqual(track.personID, personA, "P's two qualifying matches beat Q's one — argmax, not last")
+        XCTAssertEqual(track.personName, "Carl", "the name comes from a qualifying observation OF P")
+        XCTAssertEqual(track.observations.map(\.corroboration), [0.60, 0.58, 0.15],
+                       "every observation seals P's OWN bare-channel column — the same person the verdict "
+                       + "asserts, never the last match's")
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 0).isEmpty)
+        XCTAssertTrue(timeline.blurBoxes(onFrame: 1).isEmpty)
+        XCTAssertEqual(timeline.blurBoxes(onFrame: 2), [box],
+                       "Q's frame carries no evidence FOR P (a match of a different person, bare 0.15) — "
+                       + "it blurs under P's verdict")
+    }
+
+    /// **A MATCH THAT NAMES NOBODY COUNTS FOR NOBODY.** `RecognizedFace.personID` is optional-chained off
+    /// the match result in the engine (`RecognitionEngine.recognise`), so an `isMatch` face with a nil id
+    /// is constructible; it must feed no one's tally. Two of them plus one genuine qualifying match still
+    /// promote nothing — under the old rule this track KEPT (three matches, identity from the last one).
+    func test_promotion_matchWithNilPersonID_countsForNobody() {
+        let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+        let anonymousMatch = RecognizedFace(rect: box, isMatch: true, personName: nil,
+                                            similarity: 0.6, personID: nil)
+        let frames: [[RecognizedFace]?] = [
+            [anonymousMatch],
+            [anonymousMatch],
+            [face(rect: box, match: true, sim: 0.6)],   // one genuine qualifying match of personA
+        ]
+        var analyser = VideoTrackAnalyser(recognizer: ProbeScriptedRecognizer(frames: frames))
+        let img = solid()
+        for _ in 0..<3 { analyser.ingest(frame: img, roster: []) }
+        let timeline = analyser.finalize()
+
+        XCTAssertEqual(timeline.tracks.count, 1)
+        XCTAssertEqual(timeline.tracks[0].verdict, .obscure,
+                       "two anonymous matches are evidence about NO person, and personA has only one")
+        XCTAssertNil(timeline.tracks[0].personID)
+    }
+
+    /// **G11 CHANGES NO EPOCH INPUT AND NO DIAL** — the mirror of `RuleEpochReconcileTests`'
+    /// `test_epochInputs_areTheRenderTimeDialsOnly`: person-scoping, like the promotion floor and the
+    /// identification floor, is an ANALYSIS-time rule — sealed into the timeline, unreachable by a
+    /// re-render — so no floor and no person-scope flag may appear in the epoch, and the promotion floor
+    /// itself stays 2.
+    func test_epochInputs_carryNoPersonScopeFlag_andThePromotionFloorStaysTwo() {
+        XCTAssertEqual(VideoVerdictRuleEpoch.inputs.count, 2)
+        let joined = VideoVerdictRuleEpoch.inputs.joined(separator: " ")
+        XCTAssertTrue(joined.contains("corroborationFloor="))
+        XCTAssertTrue(joined.contains("maxHeldMisses="))
+        XCTAssertFalse(joined.contains("identificationFloor"))
+        XCTAssertFalse(joined.contains("minPromotionMatches"))
+        XCTAssertEqual(VideoTrackAnalyser.minPromotionMatches, 2)
     }
 
     // MARK: - Sealing the corroboration score (Pass 1 end to end)

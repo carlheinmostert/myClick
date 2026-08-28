@@ -81,13 +81,16 @@ struct VideoTrackAnalyser {
     /// instead when asking whether this value is biting.
     static let trackExpiryFrames = 45
 
-    /// **A87 — THE PROMOTION FLOOR: how many MATCHED observations a track needs before `finalize` gives it
-    /// a keep verdict.** One matched frame used to promote a whole track, which left the verdict standing
-    /// on a single sample — the pure chance-single-frame class of false keep. Two kills that class at zero
-    /// measured recall cost: across all 8 kept tracks on the device pull there is no single-match
-    /// promotion, so nothing that keeps today stops keeping. This is a floor on the VERDICT; the
-    /// per-observation corroboration floor (`VideoTrack.shouldObscure`) then decides which of a kept
-    /// track's frames actually render clear.
+    /// **A87/G11 — THE PROMOTION FLOOR: how many QUALIFYING MATCHES OF ONE ROSTER PERSON a track needs
+    /// before `finalize` gives it a keep verdict.** One matched frame used to promote a whole track, which
+    /// left the verdict standing on a single sample — the pure chance-single-frame class of false keep.
+    /// Two kills that class at zero measured recall cost: across all 8 kept tracks on the device pull
+    /// there is no single-match promotion, so nothing that keeps today stops keeping. G11 then made the
+    /// count PERSON-SCOPED: matches of DIFFERENT people never add up (device-proven: a walker was promoted
+    /// as an absent enrolled person on two any-person flukes), the promoted identity is the unique
+    /// per-person argmax of qualifying matches, and an exact tie at the top promotes nobody — fail closed.
+    /// This is a floor on the VERDICT; the per-observation corroboration floor (`VideoTrack.shouldObscure`)
+    /// then decides which of a kept track's frames actually render clear.
     static let minPromotionMatches = 2
 
     private let recognizer: any VideoFrameRecognizing
@@ -165,8 +168,9 @@ struct VideoTrackAnalyser {
         // A67 REPAIR — EXPIRED TRACKS STILL COMPETE. Association is a greedy assignment over a candidate list,
         // and taking a candidate OUT of that list does not merely drop one pairing: it re-runs the whole
         // assignment, so a detection that used to land on the expired track lands on the next-best OPEN one
-        // instead. That is a fail-OPEN, and a quiet one. A couple of matches promote an ENTIRE track
-        // (`finalize` keeps on `personID != nil` with at least `minPromotionMatches` matched observations),
+        // instead. That is a fail-OPEN, and a quiet one. A couple of qualifying matches of ONE person
+        // promote an ENTIRE track (`finalize` keeps when a single roster person accounts for at least
+        // `minPromotionMatches` qualifying matches — the person-scoped G11 rule),
         // so confident matches re-routed onto a stranger who has been in shot for two seconds hand their
         // whole span a `keep` verdict — and though the A87 floor would still demote the stranger's own
         // sub-floor frames at render, the verdict itself must not be up for inheritance.
@@ -213,10 +217,9 @@ struct VideoTrackAnalyser {
             openTracks[trackIdx].observations.append(Self.observation(
                 frameIndex: frameIndex, face: face, ambiguous: ambiguous))
             openTracks[trackIdx].bareBests.append(face.bareBests)
-            if face.isMatch {
-                openTracks[trackIdx].personID = face.personID
-                openTracks[trackIdx].personName = face.personName
-            }
+            // G11 — no identity is written here. The old last-match-wins `MutableTrack.personID` let the
+            // most recent match of ANYBODY name the whole track; identity is now derived at `finalize`
+            // from the sealed observations themselves (the per-person qualifying tally).
         }
 
         for (di, face) in recognized.enumerated() where !detectionTaken.contains(di) {
@@ -228,10 +231,14 @@ struct VideoTrackAnalyser {
 
     /// Close Pass 1: emit the final timeline with whole-clip verdicts.
     ///
-    /// Verdict rule (PROTOCOL §8.15, amended 2026-08-12): a track is KEPT when it was confidently
-    /// recognised on at least `minPromotionMatches` observations; anything short of that stays obscure
-    /// for its entire span. The verdict names WHO the track is — which frames render clear is decided
-    /// per observation at render time by the A87 corroboration floor (`VideoTrack.shouldObscure`).
+    /// Verdict rule (PROTOCOL §8.15, amended 2026-08-12; person-scoped since G11): a track is KEPT when a
+    /// SINGLE roster person accounts for at least `minPromotionMatches` QUALIFYING matches on it — an
+    /// observation that both cleared the threshold (`isMatch`) and names a person (`personID != nil`).
+    /// Matches of different people never add up (the old any-person count promoted a walker as an absent
+    /// enrolled person on two flukes, device-proven), a match carrying no personID counts toward NO ONE,
+    /// and an exact tie at the top promotes nobody — fail closed, the track obscures. The verdict names
+    /// WHO the track is — which frames render clear is decided per observation at render time by the A87
+    /// corroboration floor (`VideoTrack.shouldObscure`).
     ///
     /// THE SEALED RECORD IS APPEND-ONLY TRUTH (A88). Observations are sealed exactly as Pass 1 recorded
     /// them — similarity, `isMatch`, `associationAmbiguous`, all untouched. This function used to rewrite
@@ -255,15 +262,37 @@ struct VideoTrackAnalyser {
         // reorder the timeline. Track order is the order of `blurBoxes`' array and of the poster's markers.
         let merged = (expiredTracks + openTracks).sorted { $0.sequence < $1.sequence }
         let tracks: [VideoTrack] = merged.map { mutable in
-            let matchedObservations = mutable.observations.filter(\.isMatch).count
-            let keep = mutable.personID != nil && matchedObservations >= Self.minPromotionMatches
+            // G11 — PROMOTION BY QUALIFYING MATCHES, PERSON-SCOPED. A qualifying match both cleared the
+            // threshold (`isMatch`) and names a roster person; a match sealed with `personID == nil`
+            // (constructible — the engine optional-chains `result.person?.id`) counts toward NO ONE.
+            // Sub-floor observations need no extra term here: the engine already returns them
+            // `isMatch == false` (G10, `Matcher.identificationFloorPx`), so they can never qualify —
+            // the size-floor guarantee lives in the ENGINE, the single source, never re-derived from
+            // widths here.
+            let qualifying = mutable.observations.filter { $0.isMatch && $0.personID != nil }
+            var tally: [UUID: Int] = [:]
+            for observation in qualifying { tally[observation.personID!, default: 0] += 1 }
+            // The promoted identity is the UNIQUE argmax at or above the floor. An exact tie at the top
+            // is two people with equal claims, which is no identity at all — nil, the track obscures
+            // (fail closed). The old rule counted matches of ANY person against the floor and named the
+            // track after whoever matched LAST.
+            let promoted: UUID? = {
+                guard let top = tally.values.max(), top >= Self.minPromotionMatches,
+                      tally.values.filter({ $0 == top }).count == 1
+                else { return nil }
+                return tally.first { $0.value == top }?.key
+            }()
             var observations = mutable.observations
-            if keep, let promoted = mutable.personID {
+            if let promoted {
                 // Parallel by construction — every append site appends to both. A hand-rolled mismatch
                 // must fail loud, not seal a misaligned evidence column.
                 precondition(mutable.bareBests.count == observations.count,
                              "bareBests (\(mutable.bareBests.count)) out of step with observations "
                              + "(\(observations.count)) — every append site must append both")
+                // The seal reads the SAME `promoted` value the identity below is fed from, so the
+                // evidence column and the asserted identity cannot misalign — promoting the argmax while
+                // sealing some other person's column would put one person's name over another person's
+                // evidence, worse than the any-person rule this replaced.
                 for i in observations.indices {
                     observations[i].corroboration = mutable.bareBests[i].map { $0[promoted] ?? -1 }
                 }
@@ -271,9 +300,11 @@ struct VideoTrackAnalyser {
             return VideoTrack(
                 id: mutable.id,
                 observations: observations,
-                personID: keep ? mutable.personID : nil,
-                personName: keep ? mutable.personName : nil,
-                verdict: keep ? .keep : .obscure)
+                personID: promoted,
+                // The name travels with the identity: read off a qualifying observation OF the promoted
+                // person, never off some other match the track happens to hold.
+                personName: promoted.flatMap { p in qualifying.first { $0.personID == p }?.personName },
+                verdict: promoted != nil ? .keep : .obscure)
         }
         openTracks = []
         expiredTracks = []
@@ -354,20 +385,19 @@ struct VideoTrackAnalyser {
         /// observation whose construction site supplied no per-person evidence (the fail-closed
         /// synthetic frame, embed-failure faces, pre-channel test doubles).
         var bareBests: [[UUID: Double]?] = []
-        var personID: UUID?
-        var personName: String?
+        // G11 — no `personID`/`personName` fields. They were last-match-wins (any match overwrote them),
+        // which let two single-frame flukes against DIFFERENT people name a track after whoever matched
+        // last. Identity is now derivable from `observations` alone, so it was removed from the type
+        // rather than worked around: `finalize` computes it from the per-person qualifying tally.
     }
 
     /// A brand-new track carrying exactly one observation. Both minting sites go through this — the detection
-    /// that matched nothing, and the one whose best candidate had expired — so they cannot drift on whether a
-    /// match seeds the track's identity.
+    /// that matched nothing, and the one whose best candidate had expired — so they cannot drift on what a
+    /// fresh track records. No identity is seeded here (G11): identity is derived at `finalize` from the
+    /// sealed observations, so there is no last-match-wins field for a minting site to write.
     private static func newTrack(sequence: Int, frameIndex: Int, face: RecognizedFace, ambiguous: Bool)
         -> MutableTrack {
         var track = MutableTrack(id: UUID(), sequence: sequence)
-        if face.isMatch {
-            track.personID = face.personID
-            track.personName = face.personName
-        }
         track.observations.append(observation(frameIndex: frameIndex, face: face, ambiguous: ambiguous))
         track.bareBests.append(face.bareBests)
         return track

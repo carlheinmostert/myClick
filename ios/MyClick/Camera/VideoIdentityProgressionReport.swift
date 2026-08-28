@@ -72,6 +72,13 @@ enum VideoIdentityProgressionReport {
 
     // MARK: - The derived quantities
 
+    /// One person's qualifying-match count on one track — a `qual=` entry (see
+    /// `TrackReading.qualifyingTally`).
+    struct PersonTally: Equatable, Sendable {
+        let personID: UUID
+        let qualifyingCount: Int
+    }
+
     /// The largest centre-to-centre move between two consecutive observations, and where it happened.
     struct CentroidJump: Equatable, Sendable {
         /// The distance in FACE WIDTHS — the raw centre distance divided by the mean of the two boxes'
@@ -109,11 +116,12 @@ enum VideoIdentityProgressionReport {
         /// THE FIELD THAT SEPARATES AN ASSOCIATION ERROR FROM A FALSE ACCEPT: the earliest observation on
         /// this track carrying `isMatch`, or nil when the track was never promoted.
         ///
-        /// FIRST, NOT BEST. The question is which frame handed the WHOLE track its identity, and Pass 1
-        /// takes the identity from the first match it sees (`VideoTrackAnalyser.ingest` sets `personID`
-        /// the moment a matched detection lands; `finalize` then keeps the track only when at least
-        /// `minPromotionMatches` observations matched, so on NEW seals the promoting frame is the first of
-        /// at least two). The highest-scoring frame is a different question with a different answer, and
+        /// FIRST, NOT BEST. The question is where in the track the identity claim BEGAN. Since G11 no
+        /// single frame hands a track its identity — `finalize` derives it from the whole record (the
+        /// unique per-person argmax of QUALIFYING matches, at least `minPromotionMatches` of them;
+        /// `qualifyingTally` below holds the arithmetic) — so on a mixed-person track the first match may
+        /// not even be of the promoted person; the `pid` column on the observation rows names who each
+        /// match was of. The highest-scoring frame is a different question with a different answer, and
         /// `bestSimilarity` above already answers it.
         ///
         /// Taken as the smallest FRAME INDEX rather than the first array element. The analyser appends in
@@ -144,9 +152,22 @@ enum VideoIdentityProgressionReport {
 
         let maxCentroidJump: CentroidJump?
 
+        /// G11 — THE PER-PERSON QUALIFYING TALLY behind the promotion verdict: for every person this
+        /// track's record names (any observation's `personID`, plus the track's own promoted identity),
+        /// how many QUALIFYING matches — `isMatch` with a `personID` — the sealed record holds for them.
+        /// `finalize` promotes the unique argmax of exactly this tally at `minPromotionMatches` or above
+        /// (ties promote nobody), so the line's `qual=` field is the promotion rule's own arithmetic read
+        /// back — which is what lets the recall price of the person-scoped rule be read off a device dump:
+        /// a kept track survives the rule iff its top entry is unique and at/above the floor. A promoted
+        /// person showing 0 here is the legacy/hand-built tell that identity and evidence have parted
+        /// company. Ordered by count DESCENDING, then id ascending, so the promoted person normally reads
+        /// first and two runs print identically.
+        let qualifyingTally: [PersonTally]
+
         /// Whether Pass 1 gave this track an identity. `finalize` writes `personID` onto a track exactly
-        /// when it decided `keep` (which since A87 also requires `minPromotionMatches` matched
-        /// observations), so a non-nil id on a sealed track IS the promotion fact and not a proxy for it.
+        /// when it decided `keep` (since A87 at least `minPromotionMatches` matches; since G11
+        /// person-scoped — that many QUALIFYING matches of one person, the unique argmax), so a non-nil id
+        /// on a sealed track IS the promotion fact and not a proxy for it.
         /// `personName` is included for a timeline written by something other than the analyser; the
         /// analyser always sets both together.
         var isPromoted: Bool { personID != nil || personName != nil }
@@ -178,7 +199,26 @@ enum VideoIdentityProgressionReport {
             // `best` is drawn from this same array, so an exact `==` is a comparison of a value against
             // itself and carries none of the usual floating-point-equality hazard.
             observationsAtBestSimilarity: best.map { b in observations.filter { $0.similarity == b }.count } ?? 0,
-            maxCentroidJump: maxCentroidJump(observations))
+            maxCentroidJump: maxCentroidJump(observations),
+            qualifyingTally: qualifyingTally(track))
+    }
+
+    /// G11 — the per-person qualifying tally (see `TrackReading.qualifyingTally` for what it means and why
+    /// it is ordered). The people counted are the union of every observation's `personID` and the track's
+    /// own promoted identity, so a promoted person with no qualifying match still appears — at 0, which is
+    /// the tell — while a track that names nobody yields an empty tally.
+    static func qualifyingTally(_ track: VideoTrack) -> [PersonTally] {
+        var people = Set(track.observations.compactMap(\.personID))
+        if let promoted = track.personID { people.insert(promoted) }
+        return people.map { person in
+            PersonTally(
+                personID: person,
+                qualifyingCount: track.observations.filter { $0.isMatch && $0.personID == person }.count)
+        }.sorted {
+            $0.qualifyingCount != $1.qualifyingCount
+                ? $0.qualifyingCount > $1.qualifyingCount
+                : $0.personID.uuidString < $1.personID.uuidString
+        }
     }
 
     /// The earliest matched observation, or nil when the track was never promoted. See
@@ -264,8 +304,9 @@ enum VideoIdentityProgressionReport {
         "  question this file answers is why a track carrying his name had her observation inside it at all.",
         "",
         "  READ `promote=` FIRST. IT IS THE FIELD THIS FILE WAS BUILT FOR. It is the FIRST observation on the",
-        "  track that carries isMatch — the frame that handed the WHOLE track its identity, because Pass 1",
-        "  promotes on the first match it sees and applies the verdict to every frame the track appears in.",
+        "  track that carries isMatch — where the identity claim began. (Since G11 the identity itself is the",
+        "  per-person argmax of qualifying matches — see qual= below — so on a mixed-person track the first",
+        "  match may not be of the promoted person; the pid column on the rows names who each match was of.)",
         "  Two upstream causes produce an identical wrong marker, and this one field tells them apart:",
         "",
         "    ASSOCIATION ERROR — her detections were pulled into HIS track. One track, two people. `promote=`",
@@ -312,6 +353,22 @@ enum VideoIdentityProgressionReport {
         "  people shows one large value at the frame it changed. Consecutive means adjacent IN THE TRACK, so",
         "  a jump measured across a gap of many frames can be legitimately large — the frame pair is printed",
         "  with it and the rows below show the gap.",
+        "",
+        "  pid AND corr ARE THE PER-OBSERVATION IDENTITY COLUMNS (G11). pid is the first 4 hex of the person",
+        "  this observation MATCHED (`-` when it matched nobody), so a track that holds two people's matches",
+        "  shows two different pids down its rows — the change of hands, on the rows themselves. corr is the",
+        "  observation's SEALED corroboration score — its bare-channel cosine against the person the track",
+        "  was promoted to — and `-` means none was sealed (every observation of an obscure track, and every",
+        "  record sealed before the field existed). A corr of -1.00 is the sealed sentinel: evidence was",
+        "  supplied and the promoted person had no bare capture in it.",
+        "",
+        "  qual= IS THE PROMOTION ARITHMETIC, READ BACK. Promotion is person-scoped (G11): a track keeps",
+        "  only when ONE person accounts for at least the promotion floor of QUALIFYING matches (a match",
+        "  that names a person), the identity is that unique argmax, and an exact tie promotes nobody.",
+        "  qual= prints the per-person tally the sealed record holds, count-descending — a kept track reads",
+        "  its promoted person first, and on a clip sealed BEFORE the person-scoped rule the tally shows",
+        "  what that rule WOULD decide: a kept track whose top entry is under the floor, tied, or another",
+        "  person's is one the rule takes back.",
         "",
         "  A SCORE OF -1.00 IS NOT A SCORE. It is the no-score sentinel Pass 1 writes when the DETECTOR",
         "  returned nothing at all for a frame and the whole picture was obscured fail-closed: one",
@@ -383,7 +440,9 @@ enum VideoIdentityProgressionReport {
     }
 
     /// Column widths for the per-observation rows, header and data laid out by the same numbers.
-    private static let observationColumnWidths = [11, 8, 8, 8, 8, 8, 8, 6]
+    /// G11 added the two identity columns: `pid` (6 — four hex plus a two-space gutter) and `corr` (8,
+    /// matching `sim`, the score column it is read against).
+    private static let observationColumnWidths = [11, 8, 8, 8, 8, 8, 8, 6, 6, 8]
 
     private static func observationRow(_ cells: [String]) -> String {
         zip(cells, observationColumnWidths).map { pad($0, $1) }.joined()
@@ -403,10 +462,14 @@ enum VideoIdentityProgressionReport {
         for (reading, track) in zip(readings, clip.timeline.tracks) {
             lines.append("")
             lines.append("  " + trackLine(reading))
-            lines.append("  " + observationRow(["frame", "x", "y", "w", "h", "match", "sim", "amb"]))
+            lines.append("  " + observationRow(["frame", "x", "y", "w", "h", "match", "sim", "amb",
+                                                "pid", "corr"]))
             // EVERY observation, uncapped. A 305-frame clip is the case this file was written for, and a
             // capped progression cannot show where in the track the identity changed hands — which is the
             // whole measurement. The rows belong to the TRACK line above them until the next TRACK line.
+            // G11 added `pid` (who this observation MATCHED, `-` when nobody) and `corr` (its sealed
+            // corroboration score, `-` when none was sealed) so a mixed-person track shows the change of
+            // hands on the rows themselves.
             for obs in track.observations {
                 lines.append("  " + observationRow([
                     "\(obs.frameIndex)",
@@ -415,6 +478,8 @@ enum VideoIdentityProgressionReport {
                     obs.isMatch ? "1" : "0",
                     dec(obs.similarity, decimals: 2),
                     obs.associationAmbiguous ? "1" : "0",
+                    obs.personID.map(pid) ?? "-",
+                    dec(obs.corroboration, decimals: 2),
                 ]))
             }
         }
@@ -425,13 +490,17 @@ enum VideoIdentityProgressionReport {
     ///
     /// `name=` IS LAST ON PURPOSE. A person's display name can contain spaces, and every other field on this
     /// line is parseable by splitting on whitespace; putting the one quoted free-text value at the end keeps
-    /// it that way — a parser takes the fields it wants and the rest of the line is the name.
+    /// it that way — a parser takes the fields it wants and the rest of the line is the name. `qual=`'s
+    /// entries are COMMA-joined inside the brackets for exactly that reason: a space in there would split
+    /// the one field into two tokens and break every whitespace parser of this line.
     static func trackLine(_ r: TrackReading) -> String {
         let span = (r.firstFrame.map(String.init) ?? "-") + ".." + (r.lastFrame.map(String.init) ?? "-")
         let promote = r.promotingObservation.map { "f\($0.frameIndex)@\(dec($0.similarity, decimals: 2))" }
             ?? "none"
         let jump = r.maxCentroidJump.map { "\(dec($0.faceWidths, decimals: 2))@f\($0.fromFrame)->f\($0.toFrame)" }
             ?? "-"
+        let qual = r.qualifyingTally.map { "\(pid($0.personID)):\($0.qualifyingCount)" }
+            .joined(separator: ",")
         return "TRACK id=\(short(r.id)) frames=\(span) obs=\(r.observationCount)"
             + " verdict=\(r.verdict.rawValue) editorial=\(r.editorialReveal ? 1 : 0)"
             + " personID=\(r.personID.map(short) ?? "none")"
@@ -439,6 +508,7 @@ enum VideoIdentityProgressionReport {
             + " promote=\(promote)"
             + " matched=\(r.matchedObservationCount) ambiguous=\(r.ambiguousObservationCount)"
             + " atBest=\(r.observationsAtBestSimilarity)"
+            + " qual=[\(qual)]"
             + " maxJump=\(jump)"
             + " name=\"\(r.personName ?? "")\""
     }
@@ -470,6 +540,12 @@ enum VideoIdentityProgressionReport {
     /// The first 8 hex characters of a UUID — enough to find the item in a log, short enough to keep a line
     /// readable. Pocket ids and person ids are opaque local ids.
     static func short(_ id: UUID) -> String { String(id.uuidString.prefix(8)).lowercased() }
+
+    /// The first 4 hex characters of a person id — the observation rows' `pid` column and the `qual=`
+    /// tally's key (G11). Half of `short(_:)` because it prints once per observation row: 4 hex still
+    /// separates any roster a clip can carry, and the track line's `personID=` holds the 8-hex form to
+    /// anchor it.
+    static func pid(_ id: UUID) -> String { String(id.uuidString.prefix(4)).lowercased() }
 
     /// Right-align `text` in a field `width` wide. Over-long values are left intact (the column widens)
     /// rather than truncated — a truncated measurement is a wrong measurement.

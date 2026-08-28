@@ -26,11 +26,13 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
                      x: CGFloat = 100, y: CGFloat = 100, w: CGFloat = 100, h: CGFloat = 120,
                      match: Bool = false, sim: Double = 0.12,
                      ambiguous: Bool = false,
-                     personID: UUID? = nil, personName: String? = nil) -> VideoTrackObservation {
+                     personID: UUID? = nil, personName: String? = nil,
+                     corroboration: Double? = nil) -> VideoTrackObservation {
         VideoTrackObservation(frameIndex: frame, rect: CGRect(x: x, y: y, width: w, height: h),
                               isMatch: match, similarity: sim,
                               personID: personID, personName: personName,
-                              associationAmbiguous: ambiguous)
+                              associationAmbiguous: ambiguous,
+                              corroboration: corroboration)
     }
 
     private func track(_ observations: [VideoTrackObservation],
@@ -258,7 +260,8 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
     // MARK: - Promotion
 
     /// Promotion is `personID != nil` — the identity `finalize` wrote onto the track when it decided
-    /// `keep` (a decision that since A87 also requires `minPromotionMatches` matched observations). The
+    /// `keep` (since A87 at least `minPromotionMatches` matches; since G11 person-scoped — that many
+    /// qualifying matches of ONE person, the unique argmax). The
     /// report reads the sealed FACT of promotion, not the rule that produced it, so a hand-built track
     /// with an identity and one observation still reads as promoted here.
     func test_isPromoted_followsTheIdentity_notTheVerdict() {
@@ -282,6 +285,57 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
         XCTAssertTrue(line.contains("promote=none"))
     }
 
+    // MARK: - G11: the identity columns and the qualifying tally
+
+    /// **pid AND corr RENDER PER OBSERVATION, `-` WHEN ABSENT.** pid is the first 4 hex of the person the
+    /// observation matched; corr is its sealed corroboration at 2dp. A row that matched nobody and sealed
+    /// nothing prints `-` in both — absence, never a fake zero.
+    func test_report_observationRows_carryPidAndCorr_withDashesForNil() {
+        let carl = UUID()
+        let hex = String(carl.uuidString.prefix(4)).lowercased()
+        let text = VideoIdentityProgressionReport.build(clips: [clip([
+            track([obs(0, match: true, sim: 0.52, personID: carl, personName: "Carl",
+                       corroboration: 0.52),
+                   obs(1, sim: 0.11)],
+                  verdict: .keep, personID: carl, personName: "Carl"),
+        ])], generatedAt: epoch, buildNumber: nil)
+
+        // pid is right-aligned in 6 (two-space gutter before 4 hex), corr in 8 (matching sim).
+        XCTAssertTrue(text.contains("  \(hex)    0.52"),
+                      "the matched row names who it matched and its sealed corroboration")
+        XCTAssertTrue(text.contains("     -       -"),
+                      "the matchless, seal-less row prints '-' in both columns — absence, not zero")
+    }
+
+    /// **qual= IS THE PROMOTION ARITHMETIC READ BACK, PER PERSON.** A mixed-person track (two qualifying
+    /// matches of P, one of Q) prints P first at 2 and Q at 1, count-descending; a promoted person with NO
+    /// qualifying match in the record prints 0 — the identity-without-evidence tell — and a track that
+    /// names nobody prints an empty tally rather than dropping the field.
+    func test_report_trackLine_carriesThePerPersonQualifyingTally() {
+        let p = UUID(), q = UUID()
+        let ph = String(p.uuidString.prefix(4)).lowercased()
+        let qh = String(q.uuidString.prefix(4)).lowercased()
+        let mixed = VideoIdentityProgressionReport.read(track([
+            obs(0, match: true, sim: 0.6, personID: p, personName: "P"),
+            obs(1, match: true, sim: 0.6, personID: p, personName: "P"),
+            obs(2, match: true, sim: 0.6, personID: q, personName: "Q"),
+        ], verdict: .keep, personID: p, personName: "P"))
+        let mixedLine = VideoIdentityProgressionReport.trackLine(mixed)
+        XCTAssertTrue(mixedLine.contains("qual=[\(ph):2,\(qh):1]"),
+                      "count-descending, the promoted person first; got: \(mixedLine)")
+
+        let r = UUID()
+        let rh = String(r.uuidString.prefix(4)).lowercased()
+        let orphaned = VideoIdentityProgressionReport.read(
+            track([obs(0, sim: 0.2)], verdict: .keep, personID: r, personName: "R"))
+        XCTAssertTrue(VideoIdentityProgressionReport.trackLine(orphaned).contains("qual=[\(rh):0]"),
+                      "a promoted person with no qualifying match prints 0 — identity without evidence")
+
+        let nobody = VideoIdentityProgressionReport.read(track([obs(0, sim: 0.2)]))
+        XCTAssertTrue(VideoIdentityProgressionReport.trackLine(nobody).contains("qual=[]"),
+                      "a track that names nobody keeps the field, empty — the line's shape never varies")
+    }
+
     // MARK: - The text
 
     func test_report_carriesTotals_andTheProductionThreshold() {
@@ -303,17 +357,18 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
     }
 
     /// The per-observation progression: one row per observation, with the box as whole numbers, the match
-    /// flag, the score to 2dp and the ambiguity flag.
+    /// flag, the score to 2dp, the ambiguity flag, and the G11 identity columns (pid, corr).
     func test_report_printsOneRowPerObservation_withTheBoxMatchAndScore() {
         let text = VideoIdentityProgressionReport.build(clips: [clip([
             track([obs(7, x: 120.4, y: 240.6, w: 180.2, h: 210.5, match: true, sim: 0.487, ambiguous: true)]),
         ])], generatedAt: epoch, buildNumber: nil)
 
-        XCTAssertTrue(text.contains("frame       x       y       w       h   match     sim   amb"),
+        XCTAssertTrue(text.contains("frame       x       y       w       h   match     sim   amb   pid    corr"),
                       "the column header the rows are laid out under")
-        // x rounds to 120, y to 241, w to 180, h to 211 (rounded, not truncated); sim to 2dp.
-        XCTAssertTrue(text.contains("7     120     241     180     211       1    0.49     1"),
-                      "one compact row: frame, box, match, score, ambiguity")
+        // x rounds to 120, y to 241, w to 180, h to 211 (rounded, not truncated); sim to 2dp; this
+        // observation names nobody and seals no corroboration, so pid and corr both print `-`.
+        XCTAssertTrue(text.contains("7     120     241     180     211       1    0.49     1     -       -"),
+                      "one compact row: frame, box, match, score, ambiguity, pid, corr")
     }
 
     /// The header line is the summary a reader scans before the rows, and every field the diagnosis needs is
