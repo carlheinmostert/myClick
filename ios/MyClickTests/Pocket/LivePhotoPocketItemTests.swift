@@ -154,7 +154,7 @@ final class LivePhotoPocketItemTests: XCTestCase {
         XCTAssertEqual(revealed.editorialReveal, true)
         XCTAssertEqual(revealed.verdict, .keep)
         XCTAssertNil(revealed.personID)
-        XCTAssertFalse(revealed.shouldObscure(onFrame: 0))
+        XCTAssertFalse(revealed.shouldObscure(onFrame: 0, backfill: timeline.continuityBackfill()))
     }
 
     func test_editorialObscure_clearsRevealAndReblurs() {
@@ -171,7 +171,7 @@ final class LivePhotoPocketItemTests: XCTestCase {
         let track = timeline.tracks[0]
         XCTAssertEqual(track.editorialReveal, false)
         XCTAssertEqual(track.verdict, .obscure)
-        XCTAssertTrue(track.shouldObscure(onFrame: 0))
+        XCTAssertTrue(track.shouldObscure(onFrame: 0, backfill: timeline.continuityBackfill()))
     }
 
     func test_streamSharedCopy_reobscuresEditorialReveal() throws {

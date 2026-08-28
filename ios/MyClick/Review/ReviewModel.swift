@@ -72,13 +72,21 @@ struct ReviewFace: Identifiable {
     /// face's size never changes with its blur state.
     var belowSizeFloor: Bool = false
 
+    /// G12 — true when this VIDEO marker's frame was cleared by the continuity backfill: the segment's
+    /// anchors carried it, not its own score, so the developer-build caption shows `bf` where the cosine
+    /// would sit (`RecognitionMarkerCaption`). `similarity` is nil whenever this is true — the two are
+    /// set together in `VideoTrackTimeline.faces(onFrame:)` and bridged verbatim. Always false for a
+    /// still, a stranger, a manual blur, and every legacy record.
+    var backfilled: Bool = false
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
-    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25). `similarity`
-    /// and `belowSizeFloor` likewise have defaults so no existing call site needs them.
+    /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25). `similarity`,
+    /// `belowSizeFloor` and `backfilled` likewise have defaults so no existing call site needs them.
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
          id: UUID = UUID(), personID: UUID? = nil, isRemoved: Bool = false,
-         editorialReveal: Bool = false, similarity: Double? = nil, belowSizeFloor: Bool = false) {
+         editorialReveal: Bool = false, similarity: Double? = nil, belowSizeFloor: Bool = false,
+         backfilled: Bool = false) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -91,6 +99,7 @@ struct ReviewFace: Identifiable {
         self.editorialReveal = editorialReveal
         self.similarity = similarity
         self.belowSizeFloor = belowSizeFloor
+        self.backfilled = backfilled
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.

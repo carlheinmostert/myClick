@@ -16,7 +16,9 @@ import RecognitionKit
 ///      obscures the frame before the verdict, the corroboration floor, and the bridge are consulted: a
 ///      sub-floor frame carries no identity evidence by construction, so no bridge may carry it and no
 ///      sealed score may clear it. The editorial reveal stays FIRST — an explicit user reveal asserts no
-///      identity, so the floor has nothing to refuse there.
+///      identity, so the floor has nothing to refuse there. Since G12 the CONTINUITY BACKFILL also runs
+///      ahead of the sub-floor arm (Carl's ruling): a qualifying segment's anchors may CARRY a refused
+///      frame clear — as a beneficiary only; the refusal still cannot anchor or flank anything.
 ///   3. NOT A FLANKER — a sub-floor observation never renders clear standing alone, so it can neither
 ///      flank a dip for the bridge nor vouch for an unobserved gap frame beside it.
 ///   4. TRACK-LEVEL for the menus — `VideoTrack.belowSizeFloor` is true exactly when NO observation of
@@ -28,13 +30,31 @@ final class VideoIdentificationFloorTests: XCTestCase {
 
     private func rect(_ i: Int = 0) -> CGRect { CGRect(x: 10 + i, y: 10, width: 20, height: 20) }
 
+    /// A rect far enough from `rect(_:)`'s band that any consecutive pair spanning the two is a G12 JUMP
+    /// barrier — the fixtures below use it to keep a segment from qualifying where the pin is about the
+    /// floor or the bridge, not the backfill.
+    private func farRect(_ i: Int = 0) -> CGRect { CGRect(x: 300 + i, y: 10, width: 20, height: 20) }
+
     /// A hand-built observation, mirroring `VideoClearCorroborationFloorTests.obs` with the G10 flag added.
     private func obs(_ frame: Int, sim: Double, match: Bool = false, ambiguous: Bool = false,
-                     corroboration: Double? = nil, belowSizeFloor: Bool? = nil) -> VideoTrackObservation {
-        VideoTrackObservation(frameIndex: frame, rect: rect(frame), isMatch: match,
+                     corroboration: Double? = nil, belowSizeFloor: Bool? = nil,
+                     rect: CGRect? = nil) -> VideoTrackObservation {
+        VideoTrackObservation(frameIndex: frame, rect: rect ?? self.rect(frame), isMatch: match,
                               similarity: sim, personID: match ? personA : nil,
                               personName: match ? "Carl" : nil, associationAmbiguous: ambiguous,
                               corroboration: corroboration, belowSizeFloor: belowSizeFloor)
+    }
+
+    /// G12 — the verdict-application entry points require the timeline's continuity index; these helpers
+    /// thread a single-track timeline's own index through, so every pin runs under the full current rule.
+    private func shouldObscure(_ track: VideoTrack, onFrame frame: Int) -> Bool {
+        track.shouldObscure(onFrame: frame,
+                            backfill: VideoTrackTimeline(tracks: [track]).continuityBackfill())
+    }
+
+    private func obscuringBox(_ track: VideoTrack, onFrame frame: Int) -> CGRect? {
+        track.obscuringBox(onFrame: frame,
+                           backfill: VideoTrackTimeline(tracks: [track]).continuityBackfill())
     }
 
     private func keptTrack(_ observations: [VideoTrackObservation]) -> VideoTrack {
@@ -106,19 +126,59 @@ final class VideoIdentificationFloorTests: XCTestCase {
 
     // MARK: - Render-time application (rulings R2 + R3)
 
-    /// **THE BRIDGE CANNOT CARRY A SUB-FLOOR FRAME.** The flagged observation sits ONE frame from genuine
-    /// evidence on each side — exactly the dip the A87 bridge exists to ride through — and even carries a
-    /// (hand-built) floor-clearing similarity and corroboration of its own. It blurs regardless: the floor
-    /// term runs ahead of every evidence arm.
-    func test_subFloorObservation_blursEvenWhenFlankedByEvidenceWithinTwoFrames() {
+    /// **THE BRIDGE STILL CANNOT CARRY A SUB-FLOOR FRAME — restated under G12.** This pin used to read
+    /// "a sub-floor frame flanked by evidence within two frames blurs"; under continuity-gated backfill
+    /// that exact shape now legitimately CLEARS — two anchors in one clean segment qualify it, and the
+    /// sub-floor frame is a BENEFICIARY by Carl's ruling (the positive pin is the next test). What
+    /// survives of the old pin, and what this now states precisely: the BRIDGE is still not allowed to
+    /// carry it. The fixture puts the right anchor behind a JUMP barrier, so the segment holds one anchor
+    /// and backfill gives nothing — and then the dip geometry that WOULD bridge an ordinary
+    /// evidence-less frame (both flankers genuine, one frame of daylight — proven by the companion frame
+    /// below) must still blur a sub-floor one: the sealed refusal runs ahead of the bridge arm, and the
+    /// frame's own (hand-built) floor-clearing scores count for nothing.
+    func test_subFloorObservation_bridgeStillCannotCarryIt_evenFlankedByEvidence() {
+        let refused = keptTrack([obs(0, sim: 0.5, match: true, corroboration: 0.5),
+                                 obs(1, sim: 0.6, match: true, corroboration: 0.6, belowSizeFloor: true),
+                                 obs(2, sim: 0.5, match: true, corroboration: 0.5, rect: farRect(2))])
+        XCTAssertTrue(shouldObscure(refused, onFrame: 1),
+                      "outside a qualifying segment, a frame Pass 1 refused to score has no evidence for "
+                      + "anything to clear — not the verdict, not its own sealed scores, and not the bridge")
+        XCTAssertFalse(shouldObscure(refused, onFrame: 0), "the genuine flankers themselves stay clear")
+        XCTAssertFalse(shouldObscure(refused, onFrame: 2))
+
+        // The companion frame: the SAME geometry with an ordinary evidence-less dip instead of a refusal
+        // DOES bridge — so the assertion above genuinely pins the sub-floor refusal, not the geometry.
+        let ordinary = keptTrack([obs(0, sim: 0.5, match: true, corroboration: 0.5),
+                                  obs(1, sim: 0.1, corroboration: 0.1),
+                                  obs(2, sim: 0.5, match: true, corroboration: 0.5, rect: farRect(2))])
+        XCTAssertFalse(shouldObscure(ordinary, onFrame: 1),
+                       "an ordinary dip in this geometry rides the bridge — the blur above is the floor's")
+    }
+
+    /// **G12 — BACKFILL DOES CLEAR A SUB-FLOOR FRAME WHEN ITS SEGMENT QUALIFIES (Carl's ruling).** Two
+    /// anchors in one clean segment, the sealed refusal between them: the frame renders CLEAR, as a
+    /// beneficiary — the identified person's far frames open up, which is the entire point of the
+    /// mechanism. The refusal still cannot ANCHOR anything (`rendersClearOnOwnEvidence` refuses it, and
+    /// the anchorless variant here stays blurred), so the floor's evidence discipline is intact: sub-floor
+    /// frames may be carried, never carry.
+    func test_subFloorObservation_backfillClearsIt_whenTheSegmentQualifies() {
         let track = keptTrack([obs(0, sim: 0.5, match: true, corroboration: 0.5),
-                               obs(1, sim: 0.6, match: true, corroboration: 0.6, belowSizeFloor: true),
+                               obs(1, sim: 0, belowSizeFloor: true),
                                obs(2, sim: 0.5, match: true, corroboration: 0.5)])
-        XCTAssertTrue(track.shouldObscure(onFrame: 1),
-                      "a frame Pass 1 refused to score has no evidence for anything to clear — not the "
-                      + "verdict, not its own sealed scores, and not the bridge")
-        XCTAssertFalse(track.shouldObscure(onFrame: 0), "the genuine flankers themselves stay clear")
-        XCTAssertFalse(track.shouldObscure(onFrame: 2))
+        XCTAssertFalse(shouldObscure(track, onFrame: 1),
+                       "a clean two-anchor segment backfills its sub-floor frame clear")
+        let stats = VideoTrackTimeline(tracks: [track]).clearanceStats()
+        XCTAssertEqual(stats.backfilledObservations, 1, "carried by the segment — counted as such")
+        XCTAssertEqual(stats.bridgeHeldObservations, 0, "and NOT by the bridge")
+
+        // A sub-floor observation can be a beneficiary but never an anchor: with only ONE genuine anchor,
+        // the refused frame cannot stand in as the second, and everything evidence-less stays blurred.
+        let oneAnchor = keptTrack([obs(0, sim: 0.5, match: true, corroboration: 0.5),
+                                   obs(1, sim: 0.6, belowSizeFloor: true),
+                                   obs(5, sim: 0.1, corroboration: 0.1)])
+        XCTAssertTrue(shouldObscure(oneAnchor, onFrame: 1))
+        XCTAssertTrue(shouldObscure(oneAnchor, onFrame: 5),
+                      "one anchor plus a refusal is not two anchors — the segment must not qualify")
     }
 
     /// **THE EDITORIAL REVEAL STILL CLEARS A SUB-FLOOR FRAME** (ruling R3): show-anyway is the user's
@@ -137,18 +197,20 @@ final class VideoIdentificationFloorTests: XCTestCase {
     }
 
     /// A sub-floor observation is NOT a flanker: the dip beside it stays covered (no bridge), and an
-    /// unobserved gap frame it neighbours holds obscured (a gap is cleared only by neighbours that render
-    /// clear on their OWN evidence, which a refused frame never does).
+    /// unobserved gap frame it neighbours holds obscured (a gap is cleared only by neighbours that stand
+    /// clear themselves — own evidence or a cleared segment — which a refused frame in a one-anchor
+    /// segment never does). Both fixtures hold one genuine anchor, so no segment qualifies and G12
+    /// changes nothing here.
     func test_subFloorObservation_cannotFlankABridge_orClearAGap() {
         let bridge = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6, belowSizeFloor: true),
                                 obs(1, sim: 0.1, corroboration: 0.1),
                                 obs(2, sim: 0.6, match: true, corroboration: 0.6)])
-        XCTAssertTrue(bridge.shouldObscure(onFrame: 1),
+        XCTAssertTrue(shouldObscure(bridge, onFrame: 1),
                       "no bridge across a dip whose left flanker was refused by the floor")
 
         let gap = keptTrack([obs(0, sim: 0.6, match: true, corroboration: 0.6),
                              obs(2, sim: 0.6, match: true, corroboration: 0.6, belowSizeFloor: true)])
-        XCTAssertEqual(gap.obscuringBox(onFrame: 1), rect(0),
+        XCTAssertEqual(obscuringBox(gap, onFrame: 1), rect(0),
                        "a gap flanked by a refused frame holds the previous box obscured — fail closed")
     }
 

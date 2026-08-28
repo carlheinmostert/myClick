@@ -1523,12 +1523,20 @@ final class LightTableSession: ObservableObject {
     private static func refreshedPosterFaces(_ existing: [FaceRecord],
                                              from timeline: VideoTrackTimeline) -> [FaceRecord] {
         let posterFrame = timeline.tracks.flatMap(\.observations).map(\.frameIndex).min() ?? 0
+        let backfill = timeline.continuityBackfill()
         return existing.map { face in
             guard let faceID = face.id,
                   let track = timeline.tracks.first(where: { $0.id == faceID }) else { return face }
             let editorial = track.editorialReveal == true
-            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: posterFrame)
+            let kept = (track.verdict == .keep || editorial)
+                && !track.shouldObscure(onFrame: posterFrame, backfill: backfill)
             let identified = kept && !editorial && track.verdict == .keep
+            let posterObservation = track.observations.first(where: { $0.frameIndex == posterFrame })
+            // G12 — the same backfilled reading `faces(onFrame:)` mints, at the same poster frame, so the
+            // two can only ever agree: a backfilled poster frame withholds its noise cosine and carries
+            // the flag the dev chip renders as `bf` instead.
+            let backfilled = identified && posterObservation
+                .map { track.isBackfillBeneficiary($0, backfill: backfill) } == true
             var updated = face
             updated.isHidden = !kept
             updated.isMatch = identified
@@ -1536,10 +1544,10 @@ final class LightTableSession: ObservableObject {
             updated.personID = identified ? track.personID : nil
             updated.editorialReveal = editorial ? true : nil
             // AI4 dev diagnostic: the track's cosine on the poster frame, match-gated like the name/personID,
-            // so a video marker shows the score after the name in a developer build.
-            updated.similarity = identified
-                ? track.observations.first(where: { $0.frameIndex == posterFrame })?.similarity
-                : nil
+            // so a video marker shows the score after the name in a developer build — withheld when the
+            // poster frame is backfilled (G12), exactly as `faces(onFrame:)` withholds it.
+            updated.similarity = identified && !backfilled ? posterObservation?.similarity : nil
+            updated.backfilled = backfilled ? true : nil
             return updated
         }
     }

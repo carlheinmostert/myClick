@@ -336,6 +336,58 @@ final class VideoIdentityProgressionReportTests: XCTestCase {
                       "a track that names nobody keeps the field, empty — the line's shape never varies")
     }
 
+    // MARK: - G12: the continuity columns
+
+    /// **segs= AND backfilled= RIDE THE TRACK LINE, whitespace-free, before name=.** A promoted track cut
+    /// by a gap barrier reads segs=2 with its evidence-less between-anchor frame backfilled; an unpromoted
+    /// track reads segs=0 backfilled=0 — gate 0 gives the walker's scraps nothing, and the line says so.
+    func test_report_trackLine_carriesSegsAndBackfilled() {
+        let carl = UUID()
+        let promoted = track([
+            obs(0, match: true, sim: 0.55, personID: carl, personName: "Carl"),
+            obs(1, sim: 0.10),                                   // backfilled: between the two anchors
+            obs(2, match: true, sim: 0.55, personID: carl, personName: "Carl"),
+            obs(40, sim: 0.07),                                  // gap barrier: its own anchorless segment
+        ], verdict: .keep, personID: carl, personName: "Carl")
+        let promotedLine = VideoIdentityProgressionReport.trackLine(
+            VideoIdentityProgressionReport.read(promoted))
+        XCTAssertTrue(promotedLine.contains("segs=2 backfilled=1"), "got: \(promotedLine)")
+        XCTAssertTrue(promotedLine.hasSuffix("name=\"Carl\""),
+                      "the name stays LAST — the new fields sit before it so whitespace parsing survives")
+
+        let scrap = track([obs(0, sim: 0.11), obs(1, sim: 0.12)])
+        let scrapLine = VideoIdentityProgressionReport.trackLine(
+            VideoIdentityProgressionReport.read(scrap))
+        XCTAssertTrue(scrapLine.contains("segs=0 backfilled=0"),
+                      "an unpromoted track gets nothing from backfill, and prints so; got: \(scrapLine)")
+    }
+
+    /// The build path reads each clip's tracks against the CLIP timeline's own index, so a rival track in
+    /// the same clip suppresses backfill that a track-in-isolation reading would have granted — the
+    /// cross-track fact the per-track convenience cannot see.
+    func test_report_buildReadsTracksAgainstTheClipsOwnIndex() {
+        let carl = UUID()
+        let subject = track([
+            obs(0, match: true, sim: 0.55, personID: carl, personName: "Carl"),
+            obs(1, sim: 0.10),
+            obs(2, match: true, sim: 0.55, personID: carl, personName: "Carl"),
+        ], verdict: .keep, personID: carl, personName: "Carl")
+        // A rival with two observations parked within 1.25 subject-widths (w=100, distance 110) of the
+        // subject's centre, inside the window of every pair.
+        let rival = track([obs(1, x: 210), obs(2, x: 210)])
+
+        let text = VideoIdentityProgressionReport.build(clips: [clip([subject, rival])],
+                                                        generatedAt: epoch, buildNumber: nil)
+        XCTAssertTrue(text.contains("segs=3 backfilled=0"),
+                      "the rival barrier cuts every pair, so nothing backfills — a reading that only the "
+                      + "timeline-scoped index can produce; got a report without it")
+
+        let alone = VideoIdentityProgressionReport.read(subject)
+        XCTAssertEqual(alone.backfilledObservations, 1,
+                       "the single-track convenience genuinely differs here — the guard that this test "
+                       + "is exercising the cross-track path")
+    }
+
     // MARK: - The text
 
     func test_report_carriesTotals_andTheProductionThreshold() {

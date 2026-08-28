@@ -150,7 +150,8 @@ final class VideoTrackAnalyserTests: XCTestCase {
         for track in kept {
             for obs in track.observations where obs.associationAmbiguous {
                 XCTAssertFalse(obs.isMatch, "sealed as recorded — never rewritten into a match")
-                XCTAssertTrue(track.shouldObscure(onFrame: obs.frameIndex),
+                XCTAssertTrue(track.shouldObscure(onFrame: obs.frameIndex,
+                                                  backfill: timeline.continuityBackfill()),
                               "an unresolved crossing frame stays covered whatever the verdict says")
             }
         }

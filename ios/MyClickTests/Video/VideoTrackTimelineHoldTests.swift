@@ -273,7 +273,7 @@ final class VideoTrackTimelineHoldTests: XCTestCase {
         // that have no observation of their own.
         let heldByTheRender = (0...9).filter { frame in
             track.observations.first(where: { $0.frameIndex == frame }) == nil
-                && track.obscuringBox(onFrame: frame) != nil
+                && track.obscuringBox(onFrame: frame, backfill: timeline.continuityBackfill()) != nil
         }
         XCTAssertEqual(stats.heldTrackFrames, heldByTheRender.count,
                        "the diagnostic and the render disagree about which frames are held: the render holds "

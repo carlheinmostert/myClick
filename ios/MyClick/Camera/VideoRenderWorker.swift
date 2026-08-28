@@ -426,6 +426,16 @@ final class VideoRenderWorker: @unchecked Sendable {
         /// timeline is resolved on BOTH paths, so a re-render of an already-sealed timeline (where the
         /// floor bites without Pass 1 ever running) still reports them. Instrumentation only.
         var a87FloorDemoted = 0, a87BridgeHeld = 0
+        /// G12 — WHAT THE CONTINUITY BACKFILL DID ON THIS RENDER, copied from the same
+        /// `clearanceStats()` call that fills A87 (same Pass-2 boundary, both paths). `g12Backfilled` is
+        /// evidence-less observations on kept tracks the backfill cleared; the invariant `demoted +
+        /// bridged + backfilled == evidence-less non-ambiguous observations on kept, non-editorial
+        /// tracks` holds on every line — each such observation lands in exactly one of the three.
+        /// The rest are the hold counters: segments cut / segments with too few anchors, and per-barrier
+        /// holds (ambiguous observations on qualifying tracks; jump / gap / rival pair cuts; observations
+        /// the edge cap refused inside qualifying segments). Instrumentation only.
+        var g12Backfilled = 0, g12Segments = 0, g12Anchorless = 0
+        var g12HeldAmb = 0, g12HeldJump = 0, g12HeldGap = 0, g12HeldRival = 0, g12HeldEdge = 0
         var p2Wall = 0.0, p2Obscure = 0.0, p2Write = 0.0, p2Frames = 0
         /// A69: how many Pass-2 frames the obscurer FAILED on — returned nil. This sized the fail-open that
         /// used to write those frames into the render in the CLEAR; the render now THROWS on the first nil
@@ -1611,6 +1621,17 @@ final class VideoRenderWorker: @unchecked Sendable {
         let clearance = timeline.clearanceStats()
         diag.a87FloorDemoted = clearance.floorDemotedObservations
         diag.a87BridgeHeld = clearance.bridgeHeldObservations
+        // G12 sizing — the same call, the same both-paths placement (fresh analysis AND
+        // `timelineOverride`), because the backfill, like the floor, is applied at render time and so
+        // bites on re-renders of already-sealed timelines — that is the whole reason it is render-time.
+        diag.g12Backfilled = clearance.backfilledObservations
+        diag.g12Segments = clearance.segments
+        diag.g12Anchorless = clearance.anchorlessSegments
+        diag.g12HeldAmb = clearance.ambiguityHolds
+        diag.g12HeldJump = clearance.jumpBarriers
+        diag.g12HeldGap = clearance.gapBarriers
+        diag.g12HeldRival = clearance.rivalBarriers
+        diag.g12HeldEdge = clearance.edgeCapHeldObservations
 
         // --- Pass 2: apply verdicts, write obscured movie (+ audio passthrough) ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
@@ -2472,6 +2493,8 @@ final class VideoRenderWorker: @unchecked Sendable {
     //   A82F[tracks=<n> obs1=<n> obs2to5=<n> obs6to30=<n> obs31plus=<n>
     //        handoffs=<n> zeroGap=<n> medGap=<f|-> medObs=<f|->]
     //   A87[demoted=<n> bridged=<n>]
+    //   G12[backfilled=<n> segs=<n> anchorless=<n> heldAmb=<n> heldJump=<n> heldGap=<n>
+    //       heldRival=<n> heldEdge=<n>]
     //   P2[wall=<ms> obscure=<ms> write=<ms> frames=<n> obscurePerFrame=<ms>ms]
     //   A69[obscureFailures=<n>]
     //   A70O[seg=<ms> graph=<ms> raster=<ms> boxes=<n> boxesPerFrame=<f> maxBoxW=<px> emptyBoxFrames=<n>]
@@ -2603,6 +2626,15 @@ final class VideoRenderWorker: @unchecked Sendable {
         // on every line, including OUTCOME=FAILED — a render that failed before the Pass-2 boundary simply
         // reads 0, which is the fixed-shape rule every section on this line follows.
         let clearanceSection = "A87[demoted=\(diag.a87FloorDemoted) bridged=\(diag.a87BridgeHeld)]"
+        // G12 — the continuity backfill's work, as its OWN sibling section so A87 stays byte-identical
+        // between pre- and post-G12 lines (diffing device runs is the entire use of this file). Same
+        // fixed-shape rule as every section: all eight fields on every line, zeros included, failures
+        // included. Invariant against A87: demoted + bridged + backfilled = the evidence-less
+        // non-ambiguous observations on kept, non-editorial tracks.
+        let backfillSection = "G12[backfilled=\(diag.g12Backfilled) segs=\(diag.g12Segments) "
+            + "anchorless=\(diag.g12Anchorless) heldAmb=\(diag.g12HeldAmb) "
+            + "heldJump=\(diag.g12HeldJump) heldGap=\(diag.g12HeldGap) "
+            + "heldRival=\(diag.g12HeldRival) heldEdge=\(diag.g12HeldEdge)]"
         let obscureSection = "A70O[seg=\(ms(diag.p2Segmentation)) graph=\(ms(diag.p2MaskGraph)) "
             + "raster=\(ms(diag.p2Rasterise)) boxes=\(diag.p2Boxes) "
             + "boxesPerFrame=\(mean(diag.p2Boxes, diag.p2Frames)) maxBoxW=\(px(diag.p2MaxBoxWidth)) "
@@ -2646,7 +2678,8 @@ final class VideoRenderWorker: @unchecked Sendable {
             + "\(fragmentSection) "
             // A87 — beside A82F: fragmentation says how the tracker cut people up, this says how much of a
             // kept track's clearance the corroboration floor took back at render time.
-            + "\(clearanceSection) "
+            // G12 — beside A87: what the continuity backfill gave back, and which holds kept the rest.
+            + "\(clearanceSection) \(backfillSection) "
             + "P2[wall=\(ms(diag.p2Wall)) obscure=\(ms(diag.p2Obscure)) write=\(ms(diag.p2Write)) frames=\(diag.p2Frames) obscurePerFrame=\(per(diag.p2Obscure, diag.p2Frames))ms] "
             // A69 — the obscure-failure count, in the SAME bracketed shape as A67 above so the two read alike.
             // It sits next to P2 because that is the pass it happened in. Now that the render THROWS on the

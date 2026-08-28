@@ -5784,7 +5784,10 @@ private struct StripMarkerLayer: View {
         // marks the score as tappable — the tap itself is routed by the plate's tap handler (below), which
         // hit-tests the caption band, so the glyph stays purely visual here (the whole layer is
         // `.allowsHitTesting(false)`). Shown only when a score is actually present (a match with a name).
-        let caption = RecognitionMarkerCaption.compose(name: baseCaption, score: face.similarity)
+        // G12: a backfilled video frame carries no score — the dev-build caption reads `bf` instead, and
+        // the info glyph (a score explainer) stays off because there is no score to explain.
+        let caption = RecognitionMarkerCaption.compose(name: baseCaption, score: face.similarity,
+                                                       backfilled: face.backfilled == true)
         let showsScore = !caption.isEmpty && face.similarity != nil
         ZStack(alignment: .top) {
             if isManual {

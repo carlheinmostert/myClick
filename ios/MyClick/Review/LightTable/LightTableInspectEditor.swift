@@ -2528,7 +2528,9 @@ struct LightTableInspectEditor: View {
         let base = (face.source == .detected && face.isMatch && !face.name.isEmpty) ? face.name : ""
         // AI4 dev diagnostic: in a developer build the caption also carries the cosine match score after the name
         // (e.g. "mary anne (0.46)") via the shared composer; release builds return the name alone.
-        return RecognitionMarkerCaption.compose(name: base, score: face.similarity)
+        // G12: a backfilled video frame carries no score, and the developer caption reads `bf` there.
+        return RecognitionMarkerCaption.compose(name: base, score: face.similarity,
+                                                backfilled: face.backfilled)
     }
 
     #if DEBUG

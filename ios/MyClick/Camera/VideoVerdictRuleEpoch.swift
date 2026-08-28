@@ -48,9 +48,26 @@ enum VideoVerdictRuleEpoch {
     /// cannot revisit which faces were scored, so folding the floor in here would mint a new epoch on a change
     /// no re-render can act on. A recalibrated floor reaches old clips only through a fresh Pass 1 — its own
     /// item, its own cost.
+    ///
+    /// THE SIX G12 BACKFILL DIALS ARE PRESENT, and their inclusion deliberately INVERTS the spirit of the
+    /// G11 pin above — for these constants only. The continuity backfill is a RENDER-time rule: the index
+    /// is computed from the sealed timeline at verdict-application time (`ContinuityBackfill`, consumed by
+    /// `VideoTrack.shouldObscure` / `obscuringBox`), so a re-render of an already-sealed timeline DOES
+    /// apply a changed dial — which is exactly what makes every already-developed clip, including 5ca5d508
+    /// (the clip that motivated G12), re-develop under the rule via the A89 reconcile. The line stays
+    /// where it always was: analysis dials out, render dials in; the reconcile tests pin both directions.
     static let inputs: [String] = [
         "corroborationFloor=\(Matcher.videoClearCorroborationFloor)",
         "maxHeldMisses=\(VideoTrack.maxHeldMisses)",
+        "backfillMaxJumpFaceWidths=\(ContinuityBackfill.maxJumpFaceWidths)",
+        "backfillMaxGapFrames=\(ContinuityBackfill.maxGapFrames)",
+        "backfillRivalRadiusWidths=\(ContinuityBackfill.rivalRadiusWidths)",
+        "backfillRivalWindowFrames=\(ContinuityBackfill.rivalWindowFrames)",
+        // The >=2-observations rival rule is a render dial like the six headline constants — a changed
+        // value changes which rivals can barrier a segment, so it must move the epoch with the rest.
+        "backfillRivalMinObservations=\(ContinuityBackfill.rivalMinObservations)",
+        "backfillEdgeRunCapFrames=\(ContinuityBackfill.edgeRunCapFrames)",
+        "backfillMinAnchors=\(ContinuityBackfill.minAnchors)",
     ]
 
     /// The current epoch: a stable 16-hex-character digest of `inputs`.

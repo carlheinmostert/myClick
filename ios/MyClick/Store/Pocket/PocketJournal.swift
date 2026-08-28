@@ -80,6 +80,15 @@ struct FaceRecord: Codable, Equatable {
     /// shape every optional above uses — so legacy sidecars decode cleanly via synthesized
     /// `decodeIfPresent`. Privacy-inert review-UX metadata inside the already-encrypted sidecar.
     var belowSizeFloor: Bool? = nil
+
+    /// G12 — true when this VIDEO marker's frame was cleared by the continuity backfill
+    /// (`VideoTrack.isBackfillBeneficiary`): the segment's anchors carried it, not its own score, so the
+    /// dev similarity chip prints `bf` instead of the frame's noise cosine (the misleading `Carl (0.16)`
+    /// reading beside a cleared face). `similarity` is nil whenever this is true — the two are set
+    /// together in `VideoTrackTimeline.faces(onFrame:)`. true-only-or-nil (the `isRemoved` idiom) so
+    /// legacy sidecars decode cleanly via synthesized `decodeIfPresent`. Privacy-inert review-UX
+    /// metadata inside the already-encrypted sidecar; never written into any saved photo or movie.
+    var backfilled: Bool? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

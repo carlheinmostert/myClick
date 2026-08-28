@@ -645,10 +645,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// minutes per ten-second clip and is unusable on a real strip.
     ///
     /// SO THE SELECTOR IS THE CLIP'S OWN SEALED RECORD, ASKED WITH TODAY'S RULE. `clearanceStats` walks the
-    /// sealed timeline and reports what the current floor and bridge decide on it: any demotion or any bridged
-    /// observation means the rule reaches this clip's pixels somewhere, so it must be re-developed; both zero
-    /// means the rule cannot move a single frame of it, whatever its dials say, so re-rendering it would burn
-    /// minutes to produce identical bytes. On Carl's strip that is about two clips out of ten.
+    /// sealed timeline and reports what the current floor, bridge, and continuity backfill (G12) decide on
+    /// it: any demotion, any bridged observation, or any BACKFILLED observation means the rule reaches this
+    /// clip's pixels somewhere, so it must be re-developed; all three zero means the rule cannot move a
+    /// single frame of it, whatever its dials say, so re-rendering it would burn minutes to produce
+    /// identical bytes. On Carl's strip that is about two clips out of ten.
     ///
     /// COSTS NO DECRYPTION. Every field read here is journal sidecar metadata — the timeline, the stamp, the
     /// state — so a full strip reconciles without opening one sealed blob or touching a content key.
@@ -669,7 +670,13 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 continue
             }
             let clearance = timeline.clearanceStats()
-            if clearance.floorDemotedObservations > 0 || clearance.bridgeHeldObservations > 0 {
+            // G12 — `backfilledObservations` is read EXPLICITLY: a clip whose only difference under the
+            // current rule is frames the continuity backfill now CLEARS has zero demotions and zero
+            // bridges, and the two-field selector would have re-stamped it as unchanged while its render
+            // still blurs those frames. (Before G12 the else-arm of `clearanceStats` miscounted every
+            // backfill-shaped clear as bridged, so the old selector worked only by accident.)
+            if clearance.floorDemotedObservations > 0 || clearance.bridgeHeldObservations > 0
+                || clearance.backfilledObservations > 0 {
                 // Owed. The epoch stamp is deliberately NOT advanced here — `setVideoRender` stamps it when the
                 // re-render actually lands, so a kill between this journal write and that render leaves the clip
                 // still stale and still owed rather than falsely marked current.

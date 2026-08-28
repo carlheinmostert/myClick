@@ -122,15 +122,31 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// everything that renders pixels goes through it. This stays a per-observation predicate because that
     /// is all its callers (`faces(onFrame:)`, the poster's field rules) ever ask it about — they have
     /// already established there IS an observation before they call.
-    func shouldObscure(onFrame frameIndex: Int) -> Bool {
+    /// `backfill` is REQUIRED, with no default, on purpose: the G12 continuity index is computed per
+    /// TIMELINE (`VideoTrackTimeline.continuityBackfill()` — the rival barrier reads OTHER tracks' rects,
+    /// which a lone track cannot see), and a defaulted "none" here would silently blur at a marker call
+    /// site while the render clears, breaking the marker-follows-blur law. Every caller must therefore
+    /// hold the timeline's index and thread it in — the compiler finds every call site.
+    func shouldObscure(onFrame frameIndex: Int, backfill: ContinuityBackfill) -> Bool {
         guard let obs = observations.first(where: { $0.frameIndex == frameIndex }) else { return false }
         if editorialReveal == true { return obs.associationAmbiguous }
+        // G12 — CONTINUITY-GATED BACKFILL, ahead of the sub-floor arm BY RULING (Carl, 2026-08-28): on a
+        // promoted track, an observation inside a geometrically clean, anchored continuity segment renders
+        // CLEAR even when it carries no per-frame evidence — including a sealed sub-floor frame, which is
+        // the entire point: the identified person's far frames open up ("identified at frame 600" becomes
+        // "clear from frame 26" on the device clip that motivated it, 5ca5d508). Only the editorial arm
+        // stays ahead of it (a reveal asserts no identity, so there is nothing to backfill). The index is
+        // computed only over kept, promoted, non-editorial tracks (gate 0) and never contains an ambiguous
+        // observation, so the verdict-obscure and ambiguity arms below are unreachable for a backfilled
+        // frame by construction, not by ordering luck. See `ContinuityBackfill` for the segment rules.
+        if backfill.clears(track: id, frame: frameIndex) { return false }
         // G10 — THE IDENTIFICATION FLOOR, ahead of every evidence arm (rulings R2+R3): a frame Pass 1
         // refused to score carries no identity evidence at all, so no verdict, corroboration score, or
         // bridge may render it clear — a bridge carries a dip between two genuine sightings, and a
-        // sub-floor frame is not a dip, it is a frame with no evidence by construction. The editorial
-        // reveal above stays FIRST: an explicit user reveal asserts no identity, so there is nothing for
-        // the floor to refuse. Reads the SEALED per-observation flag, never the live dial (ruling R6).
+        // sub-floor frame is not a dip, it is a frame with no evidence by construction. Sub-floor frames
+        // still cannot ANCHOR a backfill segment (`rendersClearOnOwnEvidence` refuses them); under G12
+        // they can only be beneficiaries of anchors around them. Reads the SEALED per-observation flag,
+        // never the live dial (ruling R6).
         if obs.belowSizeFloor == true { return true }
         if verdict == .obscure { return true }
         if obs.associationAmbiguous { return true }
@@ -172,8 +188,24 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// renders obscured, so it can neither flank a dip nor vouch for a gap beside it. (An analyser-sealed
     /// sub-floor observation also fails `carriesOwnEvidence` by construction — similarity 0, no
     /// corroboration — the flag makes the rule explicit rather than incidental.)
-    private func rendersClearOnOwnEvidence(_ obs: VideoTrackObservation) -> Bool {
+    /// `fileprivate` (was private) because `ContinuityBackfill.compute` — same file — reads it as the G12
+    /// ANCHOR predicate: an anchor is exactly an observation that renders clear standing alone, so the
+    /// backfill's anchors, the bridge's flankers, and the gap hold's neighbours are all the ONE predicate
+    /// and cannot drift. A bridged or backfilled observation renders clear but fails this, so it can never
+    /// anchor — clearance flows FROM evidence, never from other flowed clearance.
+    fileprivate func rendersClearOnOwnEvidence(_ obs: VideoTrackObservation) -> Bool {
         !obs.associationAmbiguous && obs.belowSizeFloor != true && carriesOwnEvidence(obs)
+    }
+
+    /// G12 — is `obs` an observation the backfill index CLEARS that would otherwise have no clearance of
+    /// its own: non-ambiguous, evidence-less, and inside a cleared segment? The ONE definition of "a
+    /// backfilled observation" — `clearanceStats` counts it, the identity-progression report prints it,
+    /// and the dev similarity chip swaps its noise cosine for `bf` off it — so the three cannot disagree
+    /// about which frames the mechanism carried. (An anchor sits in the cleared set too, but clears on its
+    /// own evidence and is deliberately NOT a beneficiary.)
+    func isBackfillBeneficiary(_ obs: VideoTrackObservation, backfill: ContinuityBackfill) -> Bool {
+        !obs.associationAmbiguous && !carriesOwnEvidence(obs)
+            && backfill.clears(track: id, frame: obs.frameIndex)
     }
 
     /// A87 — THE FAIL-CLOSED BRIDGE: an observation with no evidence of its own stays clear only when two
@@ -247,25 +279,32 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
     /// person stays clear, and an editorial reveal never holds. No face that ships clear under the floor is
     /// newly covered by a hold, and no face that was covered is newly shown. A hold does not resize,
     /// reshape or grow the box — the held rect is the previous rect verbatim.
-    func obscuringBox(onFrame frameIndex: Int) -> CGRect? {
+    /// `backfill` is REQUIRED with no default for the same reason as `shouldObscure`'s — the two sites
+    /// move together, or a marker would blur where the render clears.
+    func obscuringBox(onFrame frameIndex: Int, backfill: ContinuityBackfill) -> CGRect? {
         if let obs = observations.first(where: { $0.frameIndex == frameIndex }) {
-            return shouldObscure(onFrame: frameIndex) ? obs.rect : nil
+            return shouldObscure(onFrame: frameIndex, backfill: backfill) ? obs.rect : nil
         }
         // A87 — AN UNCORROBORATED INTERIOR GAP ON A KEPT TRACK HOLDS OBSCURED. The A67 hold below covers
         // obscure tracks; this extends the same interior hold to the stretches of a kept track whose
         // clearance the floor has withdrawn. A gap frame is the detector deciding nothing, so it can only
-        // be cleared by its neighbours' evidence: it stays clear ONLY when the nearest observation on each
-        // side renders clear on its OWN evidence (at-or-above-floor, not ambiguous). A gap inside a
-        // sub-floor stretch — or with even one uncorroborated side — holds the previous box obscured, and a
-        // gap is NEVER bridged clear: a bridged neighbour renders clear but is not evidence, so it cannot
-        // vouch for a frame that has none of its own. The recognised-person blink (a gap between two
-        // corroborated sightings) renders exactly as before: clear, no box.
+        // be cleared by its neighbours: it stays clear ONLY when the nearest observation on each side
+        // renders clear STANDING — on its own evidence, or (G12) cleared by the backfill index, so a gap
+        // inside a backfilled segment does not flicker blur between two frames the segment ships clear.
+        // A gap with even one held side holds the previous box obscured, and a gap is NEVER bridged
+        // clear: a bridged neighbour renders clear but is neither evidence nor a segment's clearance, so
+        // it cannot vouch for a frame that has none of its own. The recognised-person blink (a gap
+        // between two corroborated sightings) renders exactly as before: clear, no box.
         if verdict == .keep, editorialReveal != true {
             guard let held = observations.last(where: { $0.frameIndex < frameIndex }),
                   let next = observations.first(where: { $0.frameIndex > frameIndex })
             else { return nil }   // outside the span: no evidence anyone is there, unchanged for keep tracks
-            // The SAME predicate the floor and the bridge's flankers use — one definition of evidence.
-            return rendersClearOnOwnEvidence(held) && rendersClearOnOwnEvidence(next) ? nil : held.rect
+            // The SAME predicates the floor, the bridge's flankers, and the backfill clear use — one
+            // definition of evidence, one definition of a segment's clearance (G12: both sites together).
+            func standsClear(_ obs: VideoTrackObservation) -> Bool {
+                rendersClearOnOwnEvidence(obs) || backfill.clears(track: id, frame: obs.frameIndex)
+            }
+            return standsClear(held) && standsClear(next) ? nil : held.rect
         }
         // No observation on this frame. The A67 hold below is for a track that is obscured for the whole
         // clip — a keep track's gaps are handled above, where the neighbours' own evidence decides.
@@ -279,6 +318,283 @@ struct VideoTrack: Codable, Equatable, Identifiable, Sendable {
         if let lastSeen = observations.last?.frameIndex, frameIndex < lastSeen { return held.rect }
         // PAST THE LAST SIGHTING — the trailing bound, exactly as before.
         return frameIndex - held.frameIndex <= Self.maxHeldMisses ? held.rect : nil
+    }
+}
+
+/// G12 — CONTINUITY-GATED BACKFILL (Carl-approved, 2026-08-28). On a PROMOTED track, clearance flows from
+/// the frames that carry evidence (ANCHORS) to the evidence-less observations around them wherever the
+/// track is geometrically clean; blur holds around risk. This is what turns "identified at frame 600" into
+/// "clear from frame 26" on the device clip that motivated it (5ca5d508: one continuous 661-observation
+/// track, 96% of it blurred by the per-frame corroboration floor alone).
+///
+/// RENDER-TIME, PER-TIMELINE PRECOMPUTED INDEX — NOT SEALED AT FINALIZE, deliberately. Every input is
+/// already sealed (all tracks' rects, ambiguity flags, corroboration), and the A89 epoch/reconcile
+/// machinery re-develops already-developed clips only for RENDER-time rule changes — sealing this at
+/// finalize would make the rule invisible to every existing clip, including 5ca5d508 itself. The index is
+/// computed once per timeline (`VideoTrackTimeline.continuityBackfill()`, memoised) and threaded into
+/// `VideoTrack.shouldObscure` / `obscuringBox` as a REQUIRED parameter.
+///
+/// THE PREDICATE. Gate 0, per track: `verdict == .keep && personID != nil && editorialReveal != true`.
+/// Unpromoted tracks and editorial reveals get NOTHING from backfill — the walker's junk scraps must
+/// enable nothing. A qualifying track's observations are cut into continuity SEGMENTS at BARRIERS
+/// (ambiguity / jump / gap / rival — see `barrier(between:and:...)`); within a segment holding at least
+/// `minAnchors` anchors (`VideoTrack.rendersClearOnOwnEvidence` — the single shared evidence predicate,
+/// which already refuses sealed sub-floor observations per G10, so they can never anchor, and refuses
+/// bridged clearance, which is not evidence), every non-ambiguous observation is cleared, capped at
+/// `edgeRunCapFrames` past the segment's first and last anchor. The ambiguous observation itself belongs
+/// to no segment and always blurs, unchanged.
+struct ContinuityBackfill: Equatable, Sendable {
+
+    // MARK: - The six dials (all six are VideoVerdictRuleEpoch inputs — render-time dials)
+
+    /// J — the JUMP barrier: a barrier falls between consecutive observations whose centre-to-centre move
+    /// exceeds this many face-widths, on EXACTLY the arithmetic of
+    /// `VideoIdentityProgressionReport.maxCentroidJump` (`centroidJumpFaceWidths` below is the one shared
+    /// implementation, so the diag and the rule cannot disagree). Measured bracket: a face at 30 fps moves
+    /// a small fraction of its own width per step; the report's "probably two people" reading line sits at
+    /// 1.5. 0.75 is half that — continuity demands more than mere same-track membership.
+    static let maxJumpFaceWidths: Double = 0.75
+
+    /// G — the GAP barrier: a barrier falls between consecutive observations with more than this many
+    /// unobserved frames between them. Measured bracket: the real single-person interior gap on Carl's own
+    /// footage is 19 frames; the device-proven swap occlusion (clip 2a7c955e) went dark 39 frames — 20
+    /// sits between them, and well under `VideoTrackAnalyser.trackExpiryFrames` (45), so a swap-length
+    /// occlusion that survives on the expiry hold still cannot carry clearance across.
+    static let maxGapFrames: Int = 20
+
+    /// X — the RIVAL radius, in THIS track's face-widths: a barrier falls between consecutive observations
+    /// when, anywhere in the surrounding window, another track with at least `rivalMinObservations`
+    /// observations has a rect centre within this many subject-widths of this track's centre. Probe-verified
+    /// bracket (5ca5d508): Lauren's closest pass to Carl is 1.51w for 23 frames — 1.25 clears it with
+    /// margin — while the true swap-capture radius is ~1.08w. Computed from the SEALED rects: the ambiguity
+    /// flag alone provably cannot see occlusion handoffs (the A87 header on `shouldObscure` and
+    /// `VideoAssociationProbe`'s contested-detections doc both say so — one face simply disappears behind
+    /// the other, so association never sees a competing pair).
+    static let rivalRadiusWidths: Double = 1.25
+
+    /// W — the RIVAL window, frames each side of the pair a rival is searched in.
+    static let rivalWindowFrames: Int = 15
+
+    /// A rival must carry at least this many observations. Probe-verified: the walker's single-observation
+    /// scraps sit as close as 0.55w to Carl's track; a one-frame detection cannot be a person who could
+    /// absorb a track, so it must not barrier one.
+    static let rivalMinObservations: Int = 2
+
+    /// E — the EDGE-RUN CAP: past a segment's FIRST and LAST anchor, backfill extends at most this many
+    /// frames (inclusive). Probe-verified bracket: Carl's pre-anchor head run on 5ca5d508 is ~0–1
+    /// observations; the historical defect clip 2a7c955e's post-anchor tail is 221 frames — 60 separates
+    /// them decisively, independently of the gap barrier (the two guards are pinned independently in
+    /// `VideoClearCorroborationFloorTests`).
+    static let edgeRunCapFrames: Int = 60
+
+    /// A — a segment backfills only when it holds at least this many ANCHORS.
+    static let minAnchors: Int = 2
+
+    // MARK: - The index
+
+    /// trackID -> the frame indices of that track's observations inside cleared segments (anchors
+    /// included — they clear on their own evidence anyway; `VideoTrack.isBackfillBeneficiary` is the
+    /// "would otherwise have blurred" reading).
+    var clearedFrames: [UUID: Set<Int>] = [:]
+    /// Continuity segments per qualifying track (0 entries for tracks gate 0 excludes) — the report's
+    /// per-track `segs=` column reads this.
+    var segmentsByTrack: [UUID: Int] = [:]
+    /// Segments below `minAnchors` — nothing in them backfills.
+    var anchorlessSegments = 0
+    /// Per-barrier hold counts: why blur held. `ambiguityHolds` counts ambiguous observations on
+    /// qualifying tracks (each cuts the run and always blurs); the three barrier counters count
+    /// consecutive-pair cuts, attributed to the FIRST rule that fired in the documented order
+    /// (jump, gap, rival — cheap and geometric before expensive); `edgeCapHeldObservations` counts
+    /// observations inside a qualifying segment the edge cap refused.
+    var ambiguityHolds = 0
+    var jumpBarriers = 0
+    var gapBarriers = 0
+    var rivalBarriers = 0
+    var edgeCapHeldObservations = 0
+
+    /// Total segments across qualifying tracks.
+    var segments: Int { segmentsByTrack.values.reduce(0, +) }
+
+    /// Does the index clear this track's observation on this frame?
+    func clears(track: UUID, frame: Int) -> Bool {
+        clearedFrames[track]?.contains(frame) ?? false
+    }
+
+    // MARK: - The shared jump arithmetic
+
+    /// The centre-to-centre move between two observations in FACE WIDTHS — the raw centre distance over
+    /// the mean of the two boxes' widths. THE ONE IMPLEMENTATION, shared by the G12 jump barrier and
+    /// `VideoIdentityProgressionReport.maxCentroidJump` (the report delegates here — dependency pointing
+    /// from the dev reader to the core, never the reverse), so the diag's `maxJump` and the rule that cuts
+    /// segments cannot disagree about how a jump is measured. Nil when the mean width is zero (a
+    /// degenerate box, which the analyser cannot produce): "not measurable", not "did not move".
+    static func centroidJumpFaceWidths(_ a: VideoTrackObservation,
+                                       _ b: VideoTrackObservation) -> Double? {
+        let meanWidth = (Double(a.rect.width) + Double(b.rect.width)) / 2
+        guard meanWidth > 0 else { return nil }
+        let dx = Double(b.rect.midX) - Double(a.rect.midX)
+        let dy = Double(b.rect.midY) - Double(a.rect.midY)
+        return (dx * dx + dy * dy).squareRoot() / meanWidth
+    }
+
+    // MARK: - Computation
+
+    private enum BarrierKind { case jump, gap, rival }
+
+    /// Build the index for one sealed timeline. Pure; called through the memo below.
+    static func compute(for timeline: VideoTrackTimeline) -> ContinuityBackfill {
+        var index = ContinuityBackfill()
+        // RIVAL CANDIDATES: frame -> rect for EVERY track with >= rivalMinObservations observations,
+        // whatever its verdict — an obscured stranger is exactly the person who could absorb a track.
+        var rivalRects: [UUID: [Int: CGRect]] = [:]
+        for track in timeline.tracks where track.observations.count >= Self.rivalMinObservations {
+            var map: [Int: CGRect] = [:]
+            for obs in track.observations { map[obs.frameIndex] = obs.rect }
+            rivalRects[track.id] = map
+        }
+
+        for track in timeline.tracks {
+            // GATE 0 — only a promoted, non-editorial keep track receives anything. The walker's junk
+            // scraps (unpromoted), and every editorial reveal (asserts no identity), enable nothing.
+            guard track.verdict == .keep, track.personID != nil, track.editorialReveal != true
+            else { continue }
+
+            var ownRects: [Int: CGRect] = [:]
+            for obs in track.observations { ownRects[obs.frameIndex] = obs.rect }
+
+            var segment: [VideoTrackObservation] = []
+            var segmentCount = 0
+            func closeSegment() {
+                defer { segment = [] }
+                guard !segment.isEmpty else { return }
+                segmentCount += 1
+                let anchorFrames = segment.filter { track.rendersClearOnOwnEvidence($0) }
+                    .map(\.frameIndex)
+                guard anchorFrames.count >= Self.minAnchors,
+                      let firstAnchor = anchorFrames.min(),
+                      let lastAnchor = anchorFrames.max() else {
+                    index.anchorlessSegments += 1
+                    return
+                }
+                var cleared = index.clearedFrames[track.id, default: []]
+                for obs in segment {
+                    if obs.frameIndex >= firstAnchor - Self.edgeRunCapFrames,
+                       obs.frameIndex <= lastAnchor + Self.edgeRunCapFrames {
+                        cleared.insert(obs.frameIndex)
+                    } else {
+                        index.edgeCapHeldObservations += 1
+                    }
+                }
+                index.clearedFrames[track.id] = cleared
+            }
+
+            for obs in track.observations {
+                if obs.associationAmbiguous {
+                    // The ambiguity barrier: the ambiguous observation belongs to no segment and always
+                    // blurs, unchanged — it cuts the run on both sides.
+                    index.ambiguityHolds += 1
+                    closeSegment()
+                    continue
+                }
+                if let previous = segment.last,
+                   let kind = barrier(between: previous, and: obs, track: track,
+                                      ownRects: ownRects, rivals: rivalRects) {
+                    switch kind {
+                    case .jump: index.jumpBarriers += 1
+                    case .gap: index.gapBarriers += 1
+                    case .rival: index.rivalBarriers += 1
+                    }
+                    closeSegment()
+                }
+                segment.append(obs)
+            }
+            closeSegment()
+            index.segmentsByTrack[track.id] = segmentCount
+        }
+        return index
+    }
+
+    /// The barrier between consecutive observations `a`,`b` of a qualifying track, or nil when the pair is
+    /// continuous. Evaluated cheap-first (jump, gap) so the rival scan runs only over pairs whose window
+    /// is already bounded by the gap rule (`b - a - 1 <= maxGapFrames` whenever rival is consulted).
+    /// An unmeasurable jump (degenerate zero-width box) is a barrier — fail closed on geometry that
+    /// cannot vouch for continuity.
+    private static func barrier(between a: VideoTrackObservation, and b: VideoTrackObservation,
+                                track: VideoTrack, ownRects: [Int: CGRect],
+                                rivals: [UUID: [Int: CGRect]]) -> BarrierKind? {
+        guard let jump = centroidJumpFaceWidths(a, b) else { return .jump }
+        if jump > Self.maxJumpFaceWidths { return .jump }
+        if b.frameIndex - a.frameIndex - 1 > Self.maxGapFrames { return .gap }
+        if rivalApproaches(track: track, between: a, and: b, ownRects: ownRects, rivals: rivals) {
+            return .rival
+        }
+        return nil
+    }
+
+    /// The RIVAL test for one pair: on any frame in `[a.frame - W, b.frame + W]`, does another track with
+    /// at least `rivalMinObservations` observations put a rect centre within `rivalRadiusWidths` of THIS
+    /// track's centre, normalised by THIS track's box width? This track's reference rect on a frame it was
+    /// not observed on is the nearer of `a`/`b` by frame distance — the pair being tested is exactly the
+    /// stretch with no observation of its own. A zero-width reference is a rival — fail closed.
+    private static func rivalApproaches(track: VideoTrack,
+                                        between a: VideoTrackObservation,
+                                        and b: VideoTrackObservation,
+                                        ownRects: [Int: CGRect],
+                                        rivals: [UUID: [Int: CGRect]]) -> Bool {
+        let lo = a.frameIndex - Self.rivalWindowFrames
+        let hi = b.frameIndex + Self.rivalWindowFrames
+        guard lo <= hi else { return false }
+        for (rivalID, rectsByFrame) in rivals where rivalID != track.id {
+            for frame in lo...hi {
+                guard let rival = rectsByFrame[frame] else { continue }
+                let reference = ownRects[frame]
+                    ?? ((frame - a.frameIndex) <= (b.frameIndex - frame) ? a.rect : b.rect)
+                let width = Double(reference.width)
+                guard width > 0 else { return true }
+                let dx = Double(rival.midX) - Double(reference.midX)
+                let dy = Double(rival.midY) - Double(reference.midY)
+                if (dx * dx + dy * dy).squareRoot() / width <= Self.rivalRadiusWidths { return true }
+            }
+        }
+        return false
+    }
+
+    // MARK: - The per-timeline memo
+
+    /// Compute-once-per-timeline, as the design requires, without changing `VideoTrackTimeline`'s value
+    /// semantics: a small equality-keyed MRU memo. Pass 2 asks `blurBoxes` once per FRAME and the marker
+    /// surfaces once per playback tick, so recomputing the index per call would put an O(observations)
+    /// segmentation (plus the rival scan) on a per-frame path; the memo makes every call after the first
+    /// an O(observations) equality check. A handful of entries because the render worker and the Light
+    /// Table legitimately interleave different timelines. Thread-safe (render queue + main actor both
+    /// read); a racing double-compute of the same value is possible and harmless — `compute` is pure.
+    private static let memo = Memo()
+
+    static func index(for timeline: VideoTrackTimeline) -> ContinuityBackfill {
+        memo.index(for: timeline)
+    }
+
+    private final class Memo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [(timeline: VideoTrackTimeline, index: ContinuityBackfill)] = []
+        private static let capacity = 4
+
+        func index(for timeline: VideoTrackTimeline) -> ContinuityBackfill {
+            lock.lock()
+            if let hit = entries.firstIndex(where: { $0.timeline == timeline }) {
+                let entry = entries.remove(at: hit)
+                entries.insert(entry, at: 0)
+                lock.unlock()
+                return entry.index
+            }
+            lock.unlock()
+            let computed = ContinuityBackfill.compute(for: timeline)
+            lock.lock()
+            entries.insert((timeline, computed), at: 0)
+            if entries.count > Self.capacity { entries.removeLast() }
+            lock.unlock()
+            return computed
+        }
     }
 }
 
@@ -345,7 +661,16 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// 90-degree mismatch on every portrait clip.
     /// Includes boxes HELD across a frame the detector missed (A67) — see `VideoTrack.obscuringBox`.
     func blurBoxes(onFrame frameIndex: Int) -> [CGRect] {
-        tracks.compactMap { $0.obscuringBox(onFrame: frameIndex) }
+        let backfill = continuityBackfill()
+        return tracks.compactMap { $0.obscuringBox(onFrame: frameIndex, backfill: backfill) }
+    }
+
+    /// G12 — the continuity-backfill index for THIS timeline (memoised; see `ContinuityBackfill`). Every
+    /// timeline-level reader below computes it here and threads it into `VideoTrack.shouldObscure` /
+    /// `obscuringBox`, whose `backfill` parameter is required; an external caller holding a bare
+    /// `VideoTrack` gets the index from the timeline the track came from.
+    func continuityBackfill() -> ContinuityBackfill {
+        ContinuityBackfill.index(for: self)
     }
 
     /// Highest Pass-1 frame index across all tracks (nil when the timeline has no observations).
@@ -540,28 +865,61 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         return stats
     }
 
-    /// A87 — HOW HARD THE CORROBORATION FLOOR IS BITING ON THIS TIMELINE. Diagnostic only: nothing renders
-    /// off these numbers, and both are derived by asking `shouldObscure` itself, so the count and the
-    /// render cannot disagree about which observations the floor demoted.
+    /// A87 + G12 — HOW HARD THE CORROBORATION FLOOR IS BITING ON THIS TIMELINE, and what the continuity
+    /// backfill carried. Diagnostic only: nothing renders off these numbers, and every observation count
+    /// is derived by asking `shouldObscure` / `isBackfillBeneficiary` themselves, so the counts and the
+    /// render cannot disagree about which observations went which way.
+    ///
+    /// THE INVARIANT (pinned in tests): `floorDemotedObservations + bridgeHeldObservations +
+    /// backfilledObservations` equals the evidence-less, non-ambiguous observations on kept,
+    /// non-editorial tracks — each such observation is counted in exactly one bucket, backfill first
+    /// (a backfilled observation MUST NOT count as bridged: it would report a 2-frame bridge mechanism
+    /// as carrying hundreds of frames, and leave the A89 reconcile selector working by accident).
     struct ClearanceStats: Equatable, Sendable {
         /// Observations on kept, non-editorial tracks that render OBSCURED purely because they carry no
-        /// evidence of their own (`VideoTrack.carriesOwnEvidence`) and no bridge spans them — the frames
-        /// A87 takes back from the whole-track verdict. Ambiguous observations are not counted: they were
-        /// obscured before the floor existed.
+        /// evidence of their own (`VideoTrack.carriesOwnEvidence`), no bridge spans them, and no
+        /// continuity segment clears them — the frames A87 takes back from the whole-track verdict.
+        /// Ambiguous observations are not counted: they were obscured before the floor existed.
         var floorDemotedObservations = 0
         /// Evidence-less observations on kept, non-editorial tracks the fail-closed bridge held CLEAR —
-        /// the 1–2 frame dips absorbed. Read against `floorDemotedObservations`: demotions high with this
-        /// at zero says the floor is withdrawing whole stretches, not absorbing blinks.
+        /// the 1–2 frame dips absorbed OUTSIDE any cleared segment. Read against
+        /// `floorDemotedObservations`: demotions high with this at zero says the floor is withdrawing
+        /// whole stretches, not absorbing blinks.
         var bridgeHeldObservations = 0
+        /// G12 — evidence-less observations the continuity backfill cleared
+        /// (`VideoTrack.isBackfillBeneficiary`). The A89 reconcile selector reads this EXPLICITLY.
+        var backfilledObservations = 0
+        /// G12 — continuity segments cut across qualifying tracks, and how many held fewer than
+        /// `ContinuityBackfill.minAnchors` anchors (nothing in those backfills).
+        var segments = 0
+        var anchorlessSegments = 0
+        /// G12 — the per-barrier hold counts, copied from the index (see the fields on
+        /// `ContinuityBackfill` for exactly what each one counts).
+        var ambiguityHolds = 0
+        var jumpBarriers = 0
+        var gapBarriers = 0
+        var rivalBarriers = 0
+        var edgeCapHeldObservations = 0
     }
 
-    /// Walk the sealed timeline and count what the A87 floor decided (see `ClearanceStats`).
+    /// Walk the sealed timeline and count what the A87 floor and the G12 backfill decided
+    /// (see `ClearanceStats`).
     func clearanceStats() -> ClearanceStats {
+        let backfill = continuityBackfill()
         var stats = ClearanceStats()
+        stats.segments = backfill.segments
+        stats.anchorlessSegments = backfill.anchorlessSegments
+        stats.ambiguityHolds = backfill.ambiguityHolds
+        stats.jumpBarriers = backfill.jumpBarriers
+        stats.gapBarriers = backfill.gapBarriers
+        stats.rivalBarriers = backfill.rivalBarriers
+        stats.edgeCapHeldObservations = backfill.edgeCapHeldObservations
         for track in tracks where track.verdict == .keep && track.editorialReveal != true {
             for obs in track.observations
             where !obs.associationAmbiguous && !track.carriesOwnEvidence(obs) {
-                if track.shouldObscure(onFrame: obs.frameIndex) {
+                if track.isBackfillBeneficiary(obs, backfill: backfill) {
+                    stats.backfilledObservations += 1
+                } else if track.shouldObscure(onFrame: obs.frameIndex, backfill: backfill) {
                     stats.floorDemotedObservations += 1
                 } else {
                     stats.bridgeHeldObservations += 1
@@ -638,13 +996,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// it exactly as on an observed one.
     func faces(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
         let mapping = Self.displayMapping(nativeSize: nativeSize, transform: transform)
+        let backfill = continuityBackfill()
         return tracks.compactMap { track -> FaceRecord? in
             guard let obs = track.observations.first(where: { $0.frameIndex == frameIndex }) else {
                 // THE HELD ARM. `obscuringBox` returns a rect on exactly the un-observed frames the render
                 // blurs (A67/A87 holds); a marker there is hidden by construction — the box exists because
                 // something is being obscured — and carries no identity, score, or reveal state, because the
                 // frame carries no observation to read them from.
-                guard let held = track.obscuringBox(onFrame: frameIndex) else { return nil }
+                guard let held = track.obscuringBox(onFrame: frameIndex, backfill: backfill) else { return nil }
                 return FaceRecord(
                     id: track.id,
                     rect: held.applying(mapping),
@@ -658,8 +1017,14 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
             }
             let mapped = obs.rect.applying(mapping)
             let editorial = track.editorialReveal == true
-            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: frameIndex)
+            let kept = (track.verdict == .keep || editorial)
+                && !track.shouldObscure(onFrame: frameIndex, backfill: backfill)
             let identified = kept && !editorial && track.verdict == .keep
+            // G12 — a backfilled frame is cleared by its segment's anchors, not by its own score, so the
+            // dev similarity chip must not print this frame's noise cosine next to a cleared face (the
+            // exact `Carl (0.16)` reading that opened this investigation): the score is withheld and the
+            // flag rides instead, which the caption composer renders as `bf` on the developer surface.
+            let backfilled = identified && track.isBackfillBeneficiary(obs, backfill: backfill)
             return FaceRecord(
                 id: track.id,
                 rect: mapped,
@@ -671,13 +1036,15 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 personID: identified ? track.personID : nil,
                 editorialReveal: editorial ? true : nil,
                 // AI4 dev diagnostic: the track observation's cosine on this frame, match-gated like the name,
-                // so a video marker shows the score after the name in a developer build.
-                similarity: identified ? obs.similarity : nil,
+                // so a video marker shows the score after the name in a developer build — withheld on a
+                // backfilled frame (G12), whose own cosine describes nothing about why it is clear.
+                similarity: identified && !backfilled ? obs.similarity : nil,
                 // G10 — the TRACK-LEVEL sub-floor flag (see `VideoTrack.belowSizeFloor`), NOT this one
                 // frame's: the menus worded from these records ask a whole-person question, and a person
                 // who is scoreable anywhere in the clip must not read "too far away" on the one frame
                 // they drifted back. true-or-nil, the same persistence idiom as `editorialReveal`.
-                belowSizeFloor: track.belowSizeFloor ? true : nil)
+                belowSizeFloor: track.belowSizeFloor ? true : nil,
+                backfilled: backfilled ? true : nil)
         }
     }
 
@@ -705,7 +1072,8 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
     /// anyway rather than to rely on that.
     func blurBoxes(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [CGRect] {
         let mapping = Self.displayMapping(nativeSize: nativeSize, transform: transform)
-        return tracks.compactMap { $0.obscuringBox(onFrame: frameIndex)?.applying(mapping) }
+        let backfill = continuityBackfill()
+        return tracks.compactMap { $0.obscuringBox(onFrame: frameIndex, backfill: backfill)?.applying(mapping) }
     }
 
     /// The one native -> upright-display mapping this type speaks: `transform`, then the translation that puts

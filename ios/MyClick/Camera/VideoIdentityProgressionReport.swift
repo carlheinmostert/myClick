@@ -164,6 +164,13 @@ enum VideoIdentityProgressionReport {
         /// first and two runs print identically.
         let qualifyingTally: [PersonTally]
 
+        /// G12 — how many continuity segments the backfill index cut this track into (0 for a track
+        /// gate 0 excludes: unpromoted, or an editorial reveal), and how many evidence-less observations
+        /// the backfill cleared on it (`VideoTrack.isBackfillBeneficiary` — the same definition
+        /// `clearanceStats` counts and the render clears by, so the line and the pixels cannot disagree).
+        let continuitySegments: Int
+        let backfilledObservations: Int
+
         /// Whether Pass 1 gave this track an identity. `finalize` writes `personID` onto a track exactly
         /// when it decided `keep` (since A87 at least `minPromotionMatches` matches; since G11
         /// person-scoped — that many QUALIFYING matches of one person, the unique argmax), so a non-nil id
@@ -179,8 +186,10 @@ enum VideoIdentityProgressionReport {
     }
 
     /// Derive everything this report says about one track. Pure; no ordering assumption beyond the frame
-    /// indices the observations carry.
-    static func read(_ track: VideoTrack) -> TrackReading {
+    /// indices the observations carry. `backfill` is the enclosing TIMELINE's continuity index (the G12
+    /// rival barrier reads other tracks' rects, so a lone track cannot compute its own); the
+    /// single-argument convenience below serves the track-in-isolation tests with a single-track index.
+    static func read(_ track: VideoTrack, backfill: ContinuityBackfill) -> TrackReading {
         let observations = track.observations
         let best = observations.map(\.similarity).max()
         return TrackReading(
@@ -200,7 +209,17 @@ enum VideoIdentityProgressionReport {
             // itself and carries none of the usual floating-point-equality hazard.
             observationsAtBestSimilarity: best.map { b in observations.filter { $0.similarity == b }.count } ?? 0,
             maxCentroidJump: maxCentroidJump(observations),
-            qualifyingTally: qualifyingTally(track))
+            qualifyingTally: qualifyingTally(track),
+            continuitySegments: backfill.segmentsByTrack[track.id] ?? 0,
+            backfilledObservations: observations
+                .filter { track.isBackfillBeneficiary($0, backfill: backfill) }.count)
+    }
+
+    /// One track read against a SINGLE-TRACK index — correct wherever the track genuinely stands alone
+    /// (no rival can exist), and the shape every track-level unit test uses. `build` reads whole clips
+    /// through the timeline's own index instead, never through this.
+    static func read(_ track: VideoTrack) -> TrackReading {
+        read(track, backfill: VideoTrackTimeline(tracks: [track]).continuityBackfill())
     }
 
     /// G11 — the per-person qualifying tally (see `TrackReading.qualifyingTally` for what it means and why
@@ -241,11 +260,12 @@ enum VideoIdentityProgressionReport {
     static func maxCentroidJump(_ observations: [VideoTrackObservation]) -> CentroidJump? {
         var best: CentroidJump?
         for (a, b) in zip(observations, observations.dropFirst()) {
-            let meanWidth = (Double(a.rect.width) + Double(b.rect.width)) / 2
-            guard meanWidth > 0 else { continue }
-            let dx = Double(b.rect.midX) - Double(a.rect.midX)
-            let dy = Double(b.rect.midY) - Double(a.rect.midY)
-            let jump = (dx * dx + dy * dy).squareRoot() / meanWidth
+            // THE ONE JUMP ARITHMETIC — `ContinuityBackfill.centroidJumpFaceWidths`, the same function
+            // the G12 jump barrier cuts segments on, so this diag and that rule cannot disagree about how
+            // a jump is measured. It lives on the CORE type and this reader delegates to it (a core model
+            // reaching into a dev report would invert the dependency — the same rule `MissedFrameStats`
+            // states about its median).
+            guard let jump = ContinuityBackfill.centroidJumpFaceWidths(a, b) else { continue }
             if jump > (best?.faceWidths ?? -.infinity) {
                 best = CentroidJump(faceWidths: jump, fromFrame: a.frameIndex, toFrame: b.frameIndex)
             }
@@ -269,7 +289,12 @@ enum VideoIdentityProgressionReport {
         out.append("")
 
         let ordered = clips.sorted { $0.createdAt < $1.createdAt }
-        let readings = ordered.map { clip in clip.timeline.tracks.map(read) }
+        // Each clip's tracks are read against the CLIP TIMELINE's own continuity index (G12) — the rival
+        // barrier is a cross-track fact, so per-track indices would under-report the holds.
+        let readings = ordered.map { clip -> [TrackReading] in
+            let backfill = clip.timeline.continuityBackfill()
+            return clip.timeline.tracks.map { read($0, backfill: backfill) }
+        }
 
         out.append(contentsOf: totalsBlock(clips: ordered, readings: readings))
         out.append("")
@@ -369,6 +394,15 @@ enum VideoIdentityProgressionReport {
         "  its promoted person first, and on a clip sealed BEFORE the person-scoped rule the tally shows",
         "  what that rule WOULD decide: a kept track whose top entry is under the floor, tied, or another",
         "  person's is one the rule takes back.",
+        "",
+        "  segs= AND backfilled= ARE THE G12 CONTINUITY READOUT. A promoted track is cut into continuity",
+        "  segments at barriers (an ambiguous observation, a jump of more than 0.75 face widths — the same",
+        "  arithmetic as maxJump —, a gap of more than 20 frames, a rival track within 1.25 widths); inside",
+        "  a segment holding two or more anchors, evidence-less observations render CLEAR, capped 60 frames",
+        "  past the outermost anchors. segs= is how many segments the track was cut into (0 = unpromoted or",
+        "  editorial: backfill gives such a track nothing) and backfilled= how many evidence-less",
+        "  observations that cleared. A marker over a backfilled frame shows `bf` instead of a score in a",
+        "  developer build: the frame's own cosine describes nothing about why it is clear.",
         "",
         "  A SCORE OF -1.00 IS NOT A SCORE. It is the no-score sentinel Pass 1 writes when the DETECTOR",
         "  returned nothing at all for a frame and the whole picture was obscured fail-closed: one",
@@ -510,6 +544,9 @@ enum VideoIdentityProgressionReport {
             + " atBest=\(r.observationsAtBestSimilarity)"
             + " qual=[\(qual)]"
             + " maxJump=\(jump)"
+            // G12 — whitespace-free like every field before the name: segments the backfill cut this
+            // track into (0 = gate 0 excluded it), and the evidence-less observations it cleared.
+            + " segs=\(r.continuitySegments) backfilled=\(r.backfilledObservations)"
             + " name=\"\(r.personName ?? "")\""
     }
 

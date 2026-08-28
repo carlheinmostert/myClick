@@ -161,7 +161,10 @@ enum FaceBridge {
                    // G10 — persist the identification-floor refusal (true only, nil otherwise — the isRemoved
                    // idiom) so a reopened frame's menus withhold names and word the "Too far away" line
                    // exactly as the live capture did. Sealed, never re-derived from the rect (ruling R6).
-                   belowSizeFloor: f.belowSizeFloor ? true : nil)
+                   belowSizeFloor: f.belowSizeFloor ? true : nil,
+                   // G12 — persist the backfilled-frame flag (true only, same idiom) so a reopened video
+                   // marker's dev caption still reads `bf` rather than resurrecting a noise cosine.
+                   backfilled: f.backfilled ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -184,7 +187,10 @@ enum FaceBridge {
                    similarity: r.similarity,
                    // G10 — restore the sealed identification-floor flag (legacy nil -> false: a record sealed
                    // before the floor existed was scored under the old rule and words its menus as before).
-                   belowSizeFloor: r.belowSizeFloor == true)
+                   belowSizeFloor: r.belowSizeFloor == true,
+                   // G12 — restore the backfilled-frame flag (legacy nil -> false) so the dev caption's `bf`
+                   // survives persist + reopen exactly as the score it stands in for would have.
+                   backfilled: r.backfilled == true)
     }
 }
 
@@ -214,8 +220,18 @@ enum RecognitionStrength {
 /// into the saved photo. A face with no stored score (a stranger, a manual blur, a video / legacy face) draws
 /// the name alone — graceful absence, never a "(nil)".
 enum RecognitionMarkerCaption {
-    static func compose(name: String, score: Double?) -> String {
-        guard !name.isEmpty, let score else { return name }
+    /// `backfilled` (G12): true for a video marker whose frame the continuity backfill cleared — such a
+    /// frame carries NO score (`FaceRecord.similarity` is nil there by construction), and in a developer
+    /// build the caption says `bf` where the score would sit, so the surface states WHY the face is clear
+    /// instead of printing the frame's own noise cosine beside it (the misleading `Carl (0.16)` reading
+    /// that opened the G-series investigation). MYCLICK_DEVELOPER surface only: a release build draws the
+    /// name alone on a backfilled frame — graceful absence, exactly as for any other score-less face.
+    static func compose(name: String, score: Double?, backfilled: Bool = false) -> String {
+        guard !name.isEmpty else { return name }
+        #if MYCLICK_DEVELOPER
+        if backfilled { return "\(name) (bf)" }
+        #endif
+        guard let score else { return name }
         return "\(name) (\(String(format: "%.2f", score))) · \(RecognitionStrength.word(forCosine: score))"
     }
 }

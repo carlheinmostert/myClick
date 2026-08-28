@@ -75,10 +75,14 @@ final class RenderAgainSessionTests: XCTestCase {
     /// The A-T91 fixture: a KEPT track whose head frames carry genuine matches and whose tail sits cleanly
     /// under the corroboration floor — the handoff-defect shape the crossing clip proved on device. The old
     /// whole-track rule shipped every one of these frames clear; the current rule demotes the tail.
+    /// (G12 restatement: the tail sits behind a GAP barrier — 28 frames of daylight, over
+    /// `ContinuityBackfill.maxGapFrames` — mirroring the real device record's 39-frame occlusion, so the
+    /// continuity backfill cannot reach it and the demotion this suite's law 5 needs still happens;
+    /// contiguous, the two anchors would now legitimately clear the tail.)
     private func handoffTimeline() -> VideoTrackTimeline {
         let track = VideoTrack(id: UUID(),
                                observations: [obs(0, sim: 0.5, match: true), obs(1, sim: 0.5, match: true),
-                                              obs(2, sim: 0.07), obs(3, sim: 0.07), obs(4, sim: 0.07)],
+                                              obs(30, sim: 0.07), obs(31, sim: 0.07), obs(32, sim: 0.07)],
                                personID: personA, personName: "Carl", verdict: .keep)
         return VideoTrackTimeline(tracks: [track])
     }
@@ -371,7 +375,7 @@ final class RenderAgainSessionTests: XCTestCase {
             XCTAssertTrue(sealed.blurBoxes(onFrame: frame).isEmpty,
                           "frame \(frame) carries its own evidence and must render exactly as the old pass did")
         }
-        for frame in 2...4 {
+        for frame in 30...32 {
             XCTAssertEqual(sealed.blurBoxes(onFrame: frame), [rect(frame)],
                            "frame \(frame) is demoted — the re-render must now cover what the old render "
                            + "shipped clear")

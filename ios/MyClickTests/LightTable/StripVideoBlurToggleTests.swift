@@ -168,12 +168,16 @@ final class StripVideoBlurToggleTests: XCTestCase {
         let posterRect = faces[0].rect
 
         XCTAssertTrue(session.setDetectedFaceHidden(false, faceRect: posterRect, faceID: a.id, on: id))
-        XCTAssertFalse(try timeline(of: session, id).tracks[0].shouldObscure(onFrame: 0))   // revealed
+        let revealedTL = try timeline(of: session, id)
+        XCTAssertFalse(revealedTL.tracks[0].shouldObscure(onFrame: 0,
+                                                          backfill: revealedTL.continuityBackfill()))   // revealed
         XCTAssertFalse(try XCTUnwrap(session.visibleFrames.first { $0.id == id }?.faces.first).isHidden)
 
         XCTAssertTrue(session.setDetectedFaceHidden(true, faceRect: posterRect, faceID: a.id, on: id))
-        let back = try timeline(of: session, id).tracks[0]
-        XCTAssertTrue(back.shouldObscure(onFrame: 0))        // blurred again — what Pass 2 reads
+        let backTL = try timeline(of: session, id)
+        let back = backTL.tracks[0]
+        XCTAssertTrue(back.shouldObscure(onFrame: 0,
+                                         backfill: backTL.continuityBackfill()))        // blurred again — what Pass 2 reads
         XCTAssertEqual(back.verdict, .obscure)
         XCTAssertNotEqual(back.editorialReveal, true)
         XCTAssertNil(back.personID)                          // AH33 parity: re-blurring drops identity
@@ -183,7 +187,9 @@ final class StripVideoBlurToggleTests: XCTestCase {
 
         let reopened = LightTableSession(store: s, obscurer: StripVideoPassthroughObscurer())
         try reopened.load()
-        XCTAssertTrue(try XCTUnwrap(timeline(of: reopened, id).tracks.first).shouldObscure(onFrame: 0))
+        let reopenedTL = try timeline(of: reopened, id)
+        XCTAssertTrue(try XCTUnwrap(reopenedTL.tracks.first)
+            .shouldObscure(onFrame: 0, backfill: reopenedTL.continuityBackfill()))
     }
 
     /// AH33 parity on a RECOGNISED track: re-blurring a kept, named person clears the identity outright rather
