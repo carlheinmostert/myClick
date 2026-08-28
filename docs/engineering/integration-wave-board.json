@@ -4114,6 +4114,11 @@
               "id": "G-T7",
               "text": "The package on YOUR clip. On build 2599, open the Light Table and wait - clip 5ca5d508 should re-develop BY ITSELF (the rule change re-stamps it stale). PASS = the tile's poster redraws with Carl's face CLEAR (today it is blurred - he is 19px wide there), and playing the clip shows Carl clear END TO END, no flicker. The walker (Lauren's mis-tracked fragments) stays fully blurred every frame - if any scrap of an unnamed person shows clear, FAIL and stop. [G12]",
               "status": "Pending"
+            },
+            {
+              "id": "G-T8",
+              "text": "The old swap clip must not regress. Find the old crossing clip (2a7c955e, the one where one person walks behind the other) and let it re-develop. PASS = the second person is STILL blurred for the frames after the handoff, exactly as today. If they come out clear, the backfill has reinstated the defect the corroboration floor was built to close - FAIL and stop. [G12]",
+              "status": "Pending"
             }
           ],
           "stack": {
@@ -4776,7 +4781,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "21839583",
+      "tip": "5574c0f1",
       "deviceBuild": null
     }
   ],
