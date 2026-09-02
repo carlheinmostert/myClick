@@ -559,7 +559,7 @@ struct GroupKeyService {
             guard let ct = input.oldNameCiphertext, !ct.isEmpty else { return nil } // no name set → nothing to carry
             guard let plaintext = try? BlobCrypto.open(ct, with: oldGroupKey.symmetricKey),
                   let resealed = try? BlobCrypto.seal(plaintext, with: newKey.symmetricKey) else {
-                Self.log.error("Rotation: a member name failed to re-seal under new version; skipping (fail-closed).")
+                Self.log.error("Rotation: member \(input.accountID, privacy: .public) name failed to re-seal under new version; skipping (fail-closed).")
                 return nil
             }
             return MemberNameReSealEntry(
