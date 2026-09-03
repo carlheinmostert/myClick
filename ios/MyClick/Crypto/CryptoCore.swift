@@ -530,7 +530,7 @@ final class CryptoCore {
         guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy Click → caller uses cached name
         // Recover the newest held group-key version; a non-member holds none → fail-closed (nil).
         // `try?` flattens the throw to nil; the function's own optional gives "held a version?".
-        guard let versionRef = (try? await heldGroupKeyVersion(forClick: clickID)) ?? nil else { return nil }
+        guard let versionRef = try? await heldGroupKeyVersion(forClick: clickID) else { return nil }
         let groupKey = versionRef.key
         // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
         guard let plaintext = try? groupKeyService().openField(ciphertext, underGroupKey: groupKey),
