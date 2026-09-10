@@ -103,7 +103,7 @@ export function toByteaHex(bytes: Uint8Array): string {
 export function fromByteaHex(hex: string): Uint8Array {
   const h = hex.startsWith("\\x") ? hex.slice(2) : hex;
   const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
   return out;
 }
 
@@ -112,7 +112,7 @@ export function fromByteaHex(hex: string): Uint8Array {
 export function uuidToBytes(uuid: string): Uint8Array {
   const hex = uuid.replace(/-/g, "");
   const bytes = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  for (let i = 0; i < 16; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   return bytes;
 }
 
@@ -155,8 +155,13 @@ export async function clearChallenges(
   accountId: string,
   kind: "registration" | "authentication",
 ): Promise<void> {
-  await svc.from("webauthn_challenge").delete().eq("account_id", accountId).eq(
-    "kind",
-    kind,
-  );
+  const { error } = await svc
+    .from("webauthn_challenge")
+    .delete()
+    .eq("account_id", accountId)
+    .eq("kind", kind);
+  // A failed delete leaves the old challenge live, which means a replayed
+  // ceremony could succeed against the stale row. Fail loud so the caller
+  // can surface a 500 rather than silently allowing a replay window.
+  if (error) throw new Error(`passkey: clearChallenges failed: ${error.message}`);
 }
