@@ -21,8 +21,10 @@ import {
   CORS_HEADERS,
   EXPECTED_ORIGIN,
   json,
+  loadChallenge,
   RP_ID,
   serviceClient,
+  type SupabaseClient,
   toByteaHex,
   userFromAuthHeader,
 } from "../_shared/passkey.ts";
@@ -44,19 +46,8 @@ Deno.serve(async (req) => {
   if (!body.attestation) return json({ error: "missing attestation" }, 400);
 
   // Load the live registration challenge for this account.
-  const { data: ch, error: chErr } = await svc
-    .from("webauthn_challenge")
-    .select("challenge, expires_at")
-    .eq("account_id", user.id)
-    .eq("kind", "registration")
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (chErr || !ch) return json({ error: "no registration challenge" }, 400);
-  if (new Date(ch.expires_at).getTime() < Date.now()) {
-    await clearChallenges(svc, user.id, "registration");
-    return json({ error: "challenge expired" }, 400);
-  }
+  const ch = await loadChallenge(svc, user.id, "registration");
+  if (ch instanceof Response) return ch;
 
   let verification;
   try {
@@ -119,8 +110,7 @@ Deno.serve(async (req) => {
 // state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
 // account, since a passkey now exists (this is the finish of either a normal enrolment or an
 // elapsed-cooldown recovery). Both steps are idempotent.
-// deno-lint-ignore no-explicit-any
-async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
+async function settleAccountStateOnSuccess(svc: SupabaseClient, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
   await svc
