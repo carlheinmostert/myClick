@@ -42,6 +42,7 @@ import {
   EXPECTED_ORIGIN,
   fromByteaHex,
   json,
+  loadChallenge,
   RP_ID,
   serviceClient,
 } from "../_shared/passkey.ts";
@@ -72,19 +73,8 @@ Deno.serve(async (req) => {
   if (credErr || !cred) return json({ error: "unknown credential" }, 400);
 
   // Load the live authentication challenge bound to this account at login-begin.
-  const { data: ch, error: chErr } = await svc
-    .from("webauthn_challenge")
-    .select("challenge, expires_at")
-    .eq("account_id", cred.account_id)
-    .eq("kind", "authentication")
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (chErr || !ch) return json({ error: "no authentication challenge" }, 400);
-  if (new Date(ch.expires_at).getTime() < Date.now()) {
-    await clearChallenges(svc, cred.account_id, "authentication");
-    return json({ error: "challenge expired" }, 400);
-  }
+  const ch = await loadChallenge(svc, cred.account_id as string, "authentication");
+  if (ch instanceof Response) return ch;
 
   let verification;
   try {

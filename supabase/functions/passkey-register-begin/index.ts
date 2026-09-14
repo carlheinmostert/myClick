@@ -42,6 +42,7 @@ import {
   RP_ID,
   RP_NAME,
   serviceClient,
+  type SupabaseClient,
   userFromAuthHeader,
   uuidToBytes,
 } from "../_shared/passkey.ts";
@@ -105,15 +106,11 @@ Deno.serve(async (req) => {
         // recovery row on success. (A canceled+expired row falls through to a fresh ARM below.)
       } else {
         // Canceled + expired: treat as no active recovery -> arm a fresh one.
-        await armRecovery(svc, user.id, now);
-        const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
-        return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
+        return await armAndReturnCooldown(svc, user.id, now);
       }
     } else {
       // No recovery row yet — ARM one and make the caller wait out the cooldown.
-      await armRecovery(svc, user.id, now);
-      const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
-      return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
+      return await armAndReturnCooldown(svc, user.id, now);
     }
   }
   // else NORMAL: current > 0 (adding another passkey) OR !everBootstrapped (first-ever
@@ -158,11 +155,22 @@ Deno.serve(async (req) => {
   return json(options);
 });
 
+// Arm a recovery cooldown and immediately return the 425 response. Extracted to eliminate the
+// two call-sites that were identical: arm + compute availableAt + return 425.
+async function armAndReturnCooldown(
+  svc: SupabaseClient,
+  accountId: string,
+  nowMs: number,
+): Promise<Response> {
+  await armRecovery(svc, accountId, nowMs);
+  const availableAt = new Date(nowMs + recoveryCooldownSeconds() * 1000).toISOString();
+  return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
+}
+
 // Arm a fresh recovery cooldown for an account (spec §5.4). Clears any prior rows (one active
 // record per account) and inserts a new one with a fresh unguessable cancel_token, expiring
 // after RECOVERY_COOLDOWN_SECONDS. The notify-all-devices email/push is DEFERRED.
-// deno-lint-ignore no-explicit-any
-async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<void> {
+async function armRecovery(svc: SupabaseClient, accountId: string, nowMs: number): Promise<void> {
   // One active record per account: drop any earlier recovery rows before arming a new one.
   await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
 
