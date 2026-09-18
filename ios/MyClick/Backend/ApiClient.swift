@@ -414,10 +414,10 @@ final class ApiClient {
     /// server short-circuits the no-op). Idempotent: a repeated ask returns the existing pending request.
     @discardableResult
     func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
-        try await client.rpc(
+        try await callReturning(
             "request_guardianship",
             params: RequestGuardianshipParams(personID: personID, clickID: clickID)
-        ).execute().value
+        )
     }
 
     /// The canonical guardian's inbox: the pending co-guardianship requests for children they guard
@@ -721,10 +721,10 @@ final class ApiClient {
     /// opaque wrap bytes, or `nil` when the person has no vault wrap (an unconverted/foreign row).
     /// Guardian-gated server-side: only the owner / a guardian may read back their own person's wrap.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
-        try await client.rpc(
+        try await callReturning(
             "fetch_my_person_vault_wrap",
             params: FetchMyPersonVaultWrapParams(personID: personID)
-        ).execute().value
+        )
     }
 
     // MARK: - Family 7: licences and billing (data-model.md §7.8)
