@@ -52,8 +52,7 @@ enum SimRig {
     private static var isInteractiveSimulator: Bool {
         let env = ProcessInfo.processInfo.environment
         let onSimulator = env["SIMULATOR_UDID"] != nil || env["SIMULATOR_DEVICE_NAME"] != nil
-        let underXCTest = NSClassFromString("XCTestCase") != nil
-        return onSimulator && !underXCTest
+        return onSimulator && !TestEnvironment.isRunningUnderXCTest
     }
 
     /// Force the gate on for the shutter-feedback rig. Called from `ShutterFeedbackRig.init` so the model's

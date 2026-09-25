@@ -178,7 +178,7 @@ final class CryptoCore {
     /// goes up as ciphertext, never a plaintext enum.
     func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
-        let contentKey = try vault.newPersonContentKey()
+        let contentKey = vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
         let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
@@ -530,7 +530,7 @@ final class CryptoCore {
         guard let ciphertext, !ciphertext.isEmpty else { return nil }   // unconverted legacy Click → caller uses cached name
         // Recover the newest held group-key version; a non-member holds none → fail-closed (nil).
         // `try?` flattens the throw to nil; the function's own optional gives "held a version?".
-        guard let versionRef = (try? await heldGroupKeyVersion(forClick: clickID)) ?? nil else { return nil }
+        guard let versionRef = try? await heldGroupKeyVersion(forClick: clickID) else { return nil }
         let groupKey = versionRef.key
         // AES-GCM is authenticated: a wrong key / tampered ciphertext throws → fail-closed (nil).
         guard let plaintext = try? groupKeyService().openField(ciphertext, underGroupKey: groupKey),
