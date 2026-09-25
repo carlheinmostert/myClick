@@ -52,7 +52,7 @@ enum CaptureBurstProbe {
     /// True when the burst-memory probe is requested AND we are not inside an XCTest run. Launch-arg gated so
     /// it stays off in every normal launch and the suite.
     static var enabled: Bool {
-        guard NSClassFromString("XCTestCase") == nil else { return false }
+        guard !TestEnvironment.isRunningUnderXCTest else { return false }
         return ProcessInfo.processInfo.arguments.contains("-CaptureBurstProbe")
     }
 

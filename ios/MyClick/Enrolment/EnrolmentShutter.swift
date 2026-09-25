@@ -50,7 +50,7 @@ final class EnrolmentShutter {
     /// `AVAudioSession`: a unit test can't sound the click anyway, and activating a real audio session across
     /// 100+ parallel tests is slow and pollutes shared AV state (it flaked the enrolment model suite). The
     /// pure WAV synthesis (`makeShutterWAV`) is still exercised directly by `RecentreGateTests`.
-    static let isHostedTest: Bool = NSClassFromString("XCTestCase") != nil
+    static let isHostedTest: Bool = TestEnvironment.isRunningUnderXCTest
 
     init() {
         // No AV under the test host: leave `player` nil so `play()` is a quiet no-op.

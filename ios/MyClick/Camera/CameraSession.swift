@@ -48,7 +48,7 @@ extension CameraSessionDelegate {
 /// must NOT happen under test is the *developer* `assertionFailure` trap — it would crash the host app
 /// during test bootstrap and take the whole suite down. This flag suppresses ONLY that debug trap when
 /// running tests; the delegate fail-loud path is untouched, so behaviour on real devices is unchanged.
-private let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
+private let isRunningUnderXCTest = TestEnvironment.isRunningUnderXCTest
 
 /// THE PROVEN BUILD-412 CAMERA TOPOLOGY (issue #153 item 55 REVERT). This file was reverted to the pre-item-55
 /// reference (commit 481976a) because the item-55 "silent shutter" rework WEDGED the camera on a real iPhone 17
@@ -81,7 +81,7 @@ final class CameraSession: NSObject {
     /// byte-identical — the branch is simply never taken outside a test run. Checked AFTER `SimRig.active`
     /// so rig harnesses (which may also run under XCTest) keep their seeded path. (Refs #270: the CI
     /// un-quarantine assumed these tests were fully headless; the camera session was the last hardware leak.)
-    static let isHostedTest: Bool = NSClassFromString("XCTestCase") != nil
+    static let isHostedTest: Bool = TestEnvironment.isRunningUnderXCTest
 
     weak var delegate: CameraSessionDelegate?
     let session = AVCaptureSession()
