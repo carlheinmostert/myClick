@@ -101,7 +101,8 @@ Deno.serve(async (req) => {
         counter: Number(cred.sign_count),
       },
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("passkey-login-finish: assertion verification failed", e);
     return json({ error: "assertion verification failed" }, 400);
   }
 
@@ -119,10 +120,16 @@ Deno.serve(async (req) => {
   }
 
   // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  const { error: counterErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (counterErr) {
+    // If the counter update fails, clone-detection is broken for this credential.
+    // Reject: the session must not be minted against a stale counter state.
+    console.error("passkey-login-finish: failed to advance sign_count", counterErr);
+    return json({ error: "could not update credential state" }, 500);
+  }
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).

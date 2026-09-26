@@ -149,14 +149,24 @@ export async function userFromAuthHeader(
 
 /** Delete every challenge row for an account of a given kind. Called at begin time (to
  *  drop a stale challenge before writing a fresh one) and at finish time (to make the
- *  consumed challenge strictly one-shot). */
+ *  consumed challenge strictly one-shot). Returns the Postgrest error if the delete
+ *  fails so callers can decide whether to surface a 500. */
 export async function clearChallenges(
   svc: SupabaseClient,
   accountId: string,
   kind: "registration" | "authentication",
-): Promise<void> {
-  await svc.from("webauthn_challenge").delete().eq("account_id", accountId).eq(
-    "kind",
-    kind,
-  );
+): Promise<{ error: unknown | null }> {
+  const { error } = await svc
+    .from("webauthn_challenge")
+    .delete()
+    .eq("account_id", accountId)
+    .eq("kind", kind);
+  if (error) {
+    console.error("clearChallenges: failed to delete challenge rows", {
+      accountId,
+      kind,
+      error,
+    });
+  }
+  return { error: error ?? null };
 }
