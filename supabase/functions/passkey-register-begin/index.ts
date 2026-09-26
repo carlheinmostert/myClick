@@ -178,8 +178,8 @@ async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<
   // TODO(notify): deliver recovery alert (email/APNs) with cancel link
   // <FUNCTIONS_URL>/passkey-recovery-cancel?token=<cancel_token> once a provider is wired
   // (Carl gate). Cooldown + cancel endpoint are already in place.
-  const functionsUrl = Deno.env.get("SUPABASE_URL") ?? "<FUNCTIONS_URL>";
+  // NOTE: cancelToken intentionally omitted from this log — it is a secret credential.
   console.log(
-    `passkey-recovery armed for account ${accountId}; cancel link: ${functionsUrl}/functions/v1/passkey-recovery-cancel?token=${cancelToken} (DEFERRED: no email/push sent — TODO(notify))`,
+    `passkey-recovery armed for account ${accountId} (cancel link deferred — TODO(notify))`,
   );
 }

@@ -49,10 +49,14 @@ Deno.serve(async (req) => {
   // Build allowCredentials from the account's stored credentials (empty for an unknown email).
   let allow: { id: string; transports?: string[] }[] = [];
   if (accountId) {
-    const { data: creds } = await svc
+    const { data: creds, error: credsErr } = await svc
       .from("webauthn_credential")
       .select("credential_id, transports")
       .eq("account_id", accountId);
+    if (credsErr) {
+      console.error("passkey-login-begin: failed to load credentials", credsErr);
+      return json({ error: "could not load credentials" }, 500);
+    }
     allow = (creds ?? []).map((c) => ({
       id: c.credential_id,
       transports: c.transports ?? undefined,
