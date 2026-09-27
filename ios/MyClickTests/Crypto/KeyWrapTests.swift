@@ -32,7 +32,7 @@ final class KeyWrapTests: XCTestCase {
         let wrapped = try KeyWrap.wrap(secret, under: identity.publicKey)
 
         // The wrap must not contain the raw key bytes anywhere (it is sealed, not encoded).
-        XCTAssertFalse(wrapped.range(of: secret.rawBytes) != nil)
+        XCTAssertNil(wrapped.range(of: secret.rawBytes), "the wrap must not contain the raw key bytes anywhere")
         // And it carries the ephemeral public key + GCM box, so it is materially larger.
         XCTAssertGreaterThan(wrapped.count, secret.rawBytes.count)
     }

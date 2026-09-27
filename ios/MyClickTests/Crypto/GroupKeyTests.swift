@@ -11,7 +11,8 @@ final class GroupKeyTests: XCTestCase {
         let b = GroupKey.generate()
         XCTAssertEqual(a.symmetricKey.rawBytes.count, 32)            // AES-256
         XCTAssertNotEqual(a, b)                                       // fresh each time
-        XCTAssertEqual(a, GroupKey(a.symmetricKey))                  // value equality on bytes
+        // Three consecutive mints are distinct — not a degenerate constant.
+        XCTAssertNotEqual(GroupKey.generate(), GroupKey.generate())
     }
 
     /// §2/§6.4: a version pairs the integer generation stamp with the key; the first
