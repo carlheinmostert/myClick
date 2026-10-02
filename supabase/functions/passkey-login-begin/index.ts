@@ -17,6 +17,7 @@
 // RESPONSE 400: { error } missing/invalid email.
 
 import { generateAuthenticationOptions } from "npm:@simplewebauthn/server@^11";
+import type { SupabaseClient } from "../_shared/passkey.ts";
 import {
   CHALLENGE_TTL_MS,
   clearChallenges,
@@ -44,15 +45,21 @@ Deno.serve(async (req) => {
   // Resolve email -> account id server-side. We page admin.listUsers and match by email;
   // GoTrue has no public get-by-email admin call, so this is the supported route. (Account
   // counts are tiny pre-launch; revisit with a server-side filter if it ever grows.)
-  const accountId = await resolveAccountIdByEmail(svc, email);
+  let accountId: string | null;
+  try {
+    accountId = await resolveAccountIdByEmail(svc, email);
+  } catch (_e) {
+    return json({ error: "lookup failed" }, 500);
+  }
 
   // Build allowCredentials from the account's stored credentials (empty for an unknown email).
   let allow: { id: string; transports?: string[] }[] = [];
   if (accountId) {
-    const { data: creds } = await svc
+    const { data: creds, error: credsErr } = await svc
       .from("webauthn_credential")
       .select("credential_id, transports")
       .eq("account_id", accountId);
+    if (credsErr) return json({ error: "lookup failed" }, 500);
     allow = (creds ?? []).map((c) => ({
       id: c.credential_id,
       transports: c.transports ?? undefined,
@@ -83,12 +90,13 @@ Deno.serve(async (req) => {
 });
 
 // Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
+// Throws on API error so the caller can distinguish "not found" from "lookup failed".
+async function resolveAccountIdByEmail(svc: SupabaseClient, email: string): Promise<string | null> {
   const perPage = 200;
   for (let page = 1; page <= 50; page++) {
     const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
-    if (error || !data?.users?.length) return null;
+    if (error) throw new Error(`listUsers page ${page} failed: ${error.message}`);
+    if (!data?.users?.length) return null;
     const hit = data.users.find((u: { email?: string | null }) =>
       (u.email ?? "").toLowerCase() === email
     );

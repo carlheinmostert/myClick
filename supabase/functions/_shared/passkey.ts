@@ -10,6 +10,7 @@
 // domain points at.
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+export type { SupabaseClient };
 
 // --- Relying-party configuration (spec §4, locked 2026-06-26) -------------------------
 
@@ -149,14 +150,15 @@ export async function userFromAuthHeader(
 
 /** Delete every challenge row for an account of a given kind. Called at begin time (to
  *  drop a stale challenge before writing a fresh one) and at finish time (to make the
- *  consumed challenge strictly one-shot). */
+ *  consumed challenge strictly one-shot). Throws on DB error so callers can propagate
+ *  the failure rather than silently leaving stale challenges in place. */
 export async function clearChallenges(
   svc: SupabaseClient,
   accountId: string,
   kind: "registration" | "authentication",
 ): Promise<void> {
-  await svc.from("webauthn_challenge").delete().eq("account_id", accountId).eq(
-    "kind",
-    kind,
-  );
+  const { error } = await svc.from("webauthn_challenge").delete()
+    .eq("account_id", accountId)
+    .eq("kind", kind);
+  if (error) throw new Error(`clearChallenges(${kind}) failed: ${error.message}`);
 }

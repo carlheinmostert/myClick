@@ -536,8 +536,7 @@ struct RingNavShell: View {
 // H = 3.2R tall, rounded (radius `cornerRadius` = 14pt) ONLY on the VISIBLE (inner) corners; the screen-edge
 // corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with translucent
 // neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's EdgeHandle: ~black
-// 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is retained for comparison but
-// no longer mounted.
+// 0.34 fill + white 0.28 hairline, white glyph).
 //
 // CONTENTS:
 //   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "square.stack",
@@ -590,9 +589,9 @@ struct PeanutHandle: View {
     // MARK: Tunable geometry (Carl tunes on glass)
     //
     // The mockup basis the founder tuned against: W = 2·R (peanut width), H = 3.2·R (height), the TOP lobe
-    // centre at 0.3125·H from the top and the BOTTOM lobe centre at 0.6875·H. The existing PeanutShape already
-    // realises exactly this — with `lobeGapFactor = 1.2`, shapeHeight = 2R + 1.2R = 3.2R, the top lobe centre
-    // sits at R = 0.3125·H and the bottom at 2.2R = 0.6875·H — so the smoothed Shape geometry is UNCHANGED and
+    // centre at 0.3125·H from the top and the BOTTOM lobe centre at 0.6875·H. With `lobeGapFactor = 1.2`,
+    // shapeHeight = 2R + 1.2R = 3.2R, the top lobe centre sits at R = 0.3125·H and the bottom at 2.2R = 0.6875·H
+    // — so the handle geometry is UNCHANGED and
     // the tuned values below map straight onto it.
 
     /// Lobe radius. Everything else scales off this. R = 20 gives the handle W = 2R ≈ 40pt (size 100%).
@@ -600,9 +599,6 @@ struct PeanutHandle: View {
     /// Vertical centre-to-centre distance between the two lobes, as a multiple of R (gives H = 3.2·R and the
     /// 0.3125·H / 0.6875·H lobe centres).
     static let lobeGapFactor: CGFloat = 1.2
-    /// Waist fillet (concave smoothing) radius, as a multiple of R. ~0.5·R is a soft pinch, not a cusp.
-    /// (Retained for the legacy `PeanutShape`; the live handle is now the half-rounded tab below.)
-    static let waistFilletFactor: CGFloat = 0.5
     /// Corner radius of the half-rounded TAB (founder's pick, replacing the peanut). Only the VISIBLE (inner)
     /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge.
     static let cornerRadius: CGFloat = 14
@@ -628,10 +624,9 @@ struct PeanutHandle: View {
     static let glyphPointSize: CGFloat = 13
     static let countPointSize: CGFloat = 13
 
-    private var R: CGFloat { Self.R }
     /// Full peanut width (W = one lobe diameter = 2R) and height (H = two lobes + the gap = 3.2R).
-    private var shapeWidth: CGFloat { R * 2 }
-    private var shapeHeight: CGFloat { R * 2 + R * Self.lobeGapFactor }
+    private var shapeWidth: CGFloat { Self.R * 2 }
+    private var shapeHeight: CGFloat { Self.R * 2 + Self.R * Self.lobeGapFactor }
 
     // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
 
@@ -682,10 +677,11 @@ struct PeanutHandle: View {
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
-                tabShape()
+                let tab = tabShape()
+                tab
                     .fill(Color.black.opacity(Self.fillOpacity))
                     .overlay(
-                        tabShape()
+                        tab
                             .stroke(Color.white.opacity(Self.hairlineOpacity), lineWidth: Self.hairlineWidth)
                     )
                     .frame(width: shapeWidth, height: shapeHeight)
@@ -720,85 +716,5 @@ struct PeanutHandle: View {
     }
 }
 
-// MARK: - PeanutShape — the continuous two-lobe outline with a smoothed concave waist
-//
-// Built in the rect (width = 2R, height = 2R + gap), origin top-left, lobes centred horizontally. The outline is
-// one continuous path: top lobe arc (open at the bottom) -> right concave fillet arc into the waist -> bottom
-// lobe arc -> left concave fillet arc back up. The concave fillets (radius `waistFillet`) replace the sharp cusp
-// where two tangent circles would meet, pinching the waist to ~0.85 of the lobe width with a soft fillet.
-private struct PeanutShape: Shape {
-    let lobeRadius: CGFloat   // R
-    let lobeGap: CGFloat      // centre-to-centre vertical distance
-    let waistFillet: CGFloat  // concave smoothing radius at the waist
-
-    func path(in rect: CGRect) -> Path {
-        let r = lobeRadius
-        let cx = rect.midX
-        let topC = CGPoint(x: cx, y: rect.minY + r)            // top lobe centre
-        let botC = CGPoint(x: cx, y: rect.minY + r + lobeGap)  // bottom lobe centre
-        let halfGap = lobeGap / 2                              // each lobe centre is halfGap from the waist line
-        let waistY = (topC.y + botC.y) / 2
-
-        // The concave waist fillet, computed by EXTERNAL TANGENCY so the outline is one smooth curve — no cusp,
-        // no crossing. Each side has a fillet circle of radius `f` whose centre sits OUT to the side at the waist
-        // line; the fillet bulges INWARD (concave), externally tangent to both lobes. External tangency means the
-        // fillet centre is `r + f` from each lobe centre. By symmetry the fillet centre is on the waist line, so
-        // its horizontal distance from the axis is dx = sqrt((r+f)² - halfGap²). `f` is clamped so a real
-        // (non-NaN) dx exists and the pinch stays inside the lobe width.
-        let f = max(0, min(waistFillet, r - 0.5))
-        let need = (r + f) * (r + f) - halfGap * halfGap
-        // If the gap is too wide for the chosen fillet to reach (or f≈0), fall back to two plain tangent circles
-        // (a soft cusp) rather than draw a broken curve — fail to the simplest correct shape, never a glitch.
-        guard need > 0 else { return twoLobeFallback(topC: topC, botC: botC, r: r) }
-        let dx = need.squareRoot()
-        let rightFilletC = CGPoint(x: cx + dx, y: waistY)
-        let leftFilletC  = CGPoint(x: cx - dx, y: waistY)
-
-        // The tangent point between a lobe and a fillet lies ON the line joining their centres, `r` out from the
-        // lobe centre. The angle (measured at the lobe centre, screen coords with +y DOWN) toward the right
-        // fillet from the TOP lobe:
-        let aTopRight = atan2(rightFilletC.y - topC.y, rightFilletC.x - topC.x)   // points down-right
-        let aBotRight = atan2(rightFilletC.y - botC.y, rightFilletC.x - botC.x)   // points up-right
-        // The angle at the fillet centre toward each lobe's tangent point (the fillet arc sweeps BETWEEN these).
-        let fTopRight = atan2(topC.y - rightFilletC.y, topC.x - rightFilletC.x)   // up-left
-        let fBotRight = atan2(botC.y - rightFilletC.y, botC.x - rightFilletC.x)   // down-left
-        let aTopLeft = atan2(leftFilletC.y - topC.y, leftFilletC.x - topC.x)      // down-left
-        let aBotLeft = atan2(leftFilletC.y - botC.y, leftFilletC.x - botC.x)      // up-left
-        let fTopLeft = atan2(topC.y - leftFilletC.y, topC.x - leftFilletC.x)      // up-right
-        let fBotLeft = atan2(botC.y - leftFilletC.y, botC.x - leftFilletC.x)      // down-right
-
-        var p = Path()
-        // Top lobe: sweep clockwise from the TOP (-90°) around the RIGHT down to the right-waist tangent.
-        p.addArc(center: topC, radius: r,
-                 startAngle: .radians(-Double.pi / 2), endAngle: .radians(aTopRight), clockwise: false)
-        // Right fillet: concave arc from the top-lobe tangent down to the bottom-lobe tangent (sweep the SHORT
-        // way, which is clockwise:true here — the fillet bulges inward toward the axis).
-        p.addArc(center: rightFilletC, radius: f,
-                 startAngle: .radians(fTopRight), endAngle: .radians(fBotRight), clockwise: true)
-        // Bottom lobe: clockwise from the right-waist tangent around the BOTTOM to the left-waist tangent.
-        p.addArc(center: botC, radius: r,
-                 startAngle: .radians(aBotRight), endAngle: .radians(aBotLeft), clockwise: false)
-        // Left fillet: concave arc from the bottom-lobe tangent up to the top-lobe tangent.
-        p.addArc(center: leftFilletC, radius: f,
-                 startAngle: .radians(fBotLeft), endAngle: .radians(fTopLeft), clockwise: true)
-        // Top lobe: from the left-waist tangent back up to the top, closing the outline.
-        p.addArc(center: topC, radius: r,
-                 startAngle: .radians(aTopLeft), endAngle: .radians(Double.pi * 1.5), clockwise: false)
-        p.closeSubpath()
-        return p
-    }
-
-    /// Degenerate fallback: two plain tangent lobe circles (a soft cusp at the waist) when the chosen fillet
-    /// can't span the gap. Correct and continuous, just without the smoothed pinch — never a broken curve.
-    private func twoLobeFallback(topC: CGPoint, botC: CGPoint, r: CGFloat) -> Path {
-        var p = Path()
-        p.addArc(center: topC, radius: r, startAngle: .radians(-Double.pi / 2),
-                 endAngle: .radians(Double.pi / 2), clockwise: false)
-        p.addArc(center: botC, radius: r, startAngle: .radians(Double.pi / 2),
-                 endAngle: .radians(Double.pi * 1.5), clockwise: false)
-        p.closeSubpath()
-        return p
-    }
-}
 
 #endif
