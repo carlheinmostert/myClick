@@ -82,7 +82,8 @@ Deno.serve(async (req) => {
     .maybeSingle();
   if (chErr || !ch) return json({ error: "no authentication challenge" }, 400);
   if (new Date(ch.expires_at).getTime() < Date.now()) {
-    await clearChallenges(svc, cred.account_id, "authentication");
+    // Best-effort cleanup of the expired challenge — don't block the 400 response if it fails.
+    try { await clearChallenges(svc, cred.account_id, "authentication"); } catch { /* ignore */ }
     return json({ error: "challenge expired" }, 400);
   }
 
@@ -119,10 +120,13 @@ Deno.serve(async (req) => {
   }
 
   // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  // Both must succeed before we mint a session: a failed counter update or a failed
+  // challenge clear would leave the credential in a replayable state.
+  const { error: updErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (updErr) return json({ error: "could not update credential" }, 500);
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).

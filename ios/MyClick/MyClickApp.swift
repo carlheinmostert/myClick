@@ -44,16 +44,6 @@ struct MyClickApp: App {
     /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
-    #if DEBUG
-    /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
-    /// NavigationStack, with `.ignoresSafeArea()` applied BEFORE the read) and injected into `RingNavShell`.
-    /// The shell uses it for ONE thing — parking the Stream / Light Table overlays one screen off each edge.
-    /// The camera is the untouched full-screen root and does not depend on it. Measured the SAME way
-    /// ViewfinderView captures `deviceScreenSize`. Re-measured on interface-size change (rotation), so it is
-    /// correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
-    @State private var ringNavGlassWidth: CGFloat = 0
-    #endif
-
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
     /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
     /// out-of-band; they never touch our server), so the join preview can name both in English. Both
@@ -227,15 +217,9 @@ struct MyClickApp: App {
                 // app's own icon badge. On entering the background we load the latest social counts then set the
                 // badge; on returning to active we re-fetch and refresh it (so it tracks anything that changed).
                 .onChange(of: scenePhase) { _, phase in
-                    switch phase {
-                    case .background:
-                        Task { await refreshAppIconBadge() }
-                    case .active:
-                        // Coming back: recompute so the badge reflects what the user has since resolved.
-                        Task { await refreshAppIconBadge() }
-                    default:
-                        break
-                    }
+                    // Refresh on background (pre-suspend snapshot) and active (post-resume refresh).
+                    guard phase == .background || phase == .active else { return }
+                    Task { await refreshAppIconBadge() }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
                 // arrives (set by the `onOpenURL` guard above). Attached on the root so it overlays
