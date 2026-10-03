@@ -186,7 +186,7 @@ public struct Matcher {
         func consider(_ score: Double?, occludesEyes: Bool, isCorrection: Bool) {
             guard let s = score,
                   s >= effectiveBar(occludesEyes: occludesEyes, isCorrection: isCorrection) else { return }
-            if best == nil || s > best! { best = s }
+            if s > (best ?? -.infinity) { best = s }
         }
         consider(bests.bare, occludesEyes: false, isCorrection: false)
         consider(bests.occluded, occludesEyes: true, isCorrection: false)

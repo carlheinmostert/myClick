@@ -499,6 +499,7 @@ actor EnrolmentBackendWriter {
         defer {
             for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
             templates.removeAll(keepingCapacity: false)
+            onTemplatesZeroed?(templates)
         }
 
         do {
