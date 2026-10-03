@@ -361,9 +361,13 @@ public struct RecognitionEngine {
                                     orientation: CGImagePropertyOrientation) -> CGImage {
         guard orientation != .up else { return image }
         let oriented = CIImage(cgImage: image).oriented(orientation)
-        // Fall back to the raw image if rendering somehow fails; a failed orient is never worth
-        // dropping the frame, and downstream detection still runs on real pixels.
-        return uprightContext.createCGImage(oriented, from: oriented.extent) ?? image
+        guard let result = uprightContext.createCGImage(oriented, from: oriented.extent) else {
+            // Rendering failed — fall back to the raw image. Detection still runs on real pixels;
+            // the orientation miss is logged so we can diagnose if it becomes systematic.
+            log.warning("makeUpright: CIContext.createCGImage failed for orientation \(orientation.rawValue, privacy: .public); using raw image")
+            return image
+        }
+        return result
     }
 
     /// One CIContext for orientation baking, reused across calls to avoid re-allocating GPU/CPU state.

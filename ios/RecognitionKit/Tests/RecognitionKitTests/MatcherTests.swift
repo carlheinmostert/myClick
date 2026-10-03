@@ -245,8 +245,9 @@ final class MatcherTests: XCTestCase {
         let bests = roster.map { Matcher.classBests(of: probe, for: $0) }
         let viaDecide = m.decide(bests)
         XCTAssertEqual(viaDecide?.index, 1, "decide picks B, same as match")
-        XCTAssertEqual(roster[viaDecide!.index].name, viaMatch.person?.name)
-        XCTAssertEqual(viaDecide!.qualifyingBest, viaMatch.similarity, accuracy: 1e-9,
+        let decision = try XCTUnwrap(viaDecide, "decide must return a result when a match exists")
+        XCTAssertEqual(roster[decision.index].name, viaMatch.person?.name)
+        XCTAssertEqual(decision.qualifyingBest, viaMatch.similarity, accuracy: 1e-9,
                        "the replayed qualifying score IS the reported similarity")
 
         // Raise the base bar past everyone: both folds must agree on "no match".

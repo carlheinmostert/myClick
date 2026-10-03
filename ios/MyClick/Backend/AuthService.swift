@@ -33,7 +33,12 @@ final class AuthService {
     /// `signIn` passes this by default, so the magic link always comes back to the
     /// scheme the app actually catches in `onOpenURL`. This is the single place the
     /// callback URL is spelled out in the app.
-    static let callbackURL = URL(string: "myclick://login-callback")!
+    static let callbackURL: URL = {
+        guard let url = URL(string: "myclick://login-callback") else {
+            preconditionFailure("myclick://login-callback is a compile-time constant and must be a valid URL")
+        }
+        return url
+    }()
 
     private let client: SupabaseClient
 
