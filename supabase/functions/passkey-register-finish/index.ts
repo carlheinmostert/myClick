@@ -23,6 +23,7 @@ import {
   json,
   RP_ID,
   serviceClient,
+  type SupabaseClient,
   toByteaHex,
   userFromAuthHeader,
 } from "../_shared/passkey.ts";
@@ -82,12 +83,9 @@ Deno.serve(async (req) => {
   const credentialIdB64url = cred.id; // base64url string
   const publicKeyBytes = cred.publicKey as Uint8Array;
   const counter = cred.counter ?? 0;
-  const transports = body.attestation &&
-      typeof body.attestation === "object" &&
-      "response" in (body.attestation as Record<string, unknown>)
-    ? ((body.attestation as { response?: { transports?: string[] } }).response
-      ?.transports ?? null)
-    : null;
+  // Use the transports already parsed and validated by simplewebauthn rather than
+  // re-extracting them from the raw attestation object.
+  const transports = cred.transports ?? null;
 
   const { error: insErr } = await svc.from("webauthn_credential").insert({
     account_id: user.id,
@@ -119,14 +117,22 @@ Deno.serve(async (req) => {
 // state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
 // account, since a passkey now exists (this is the finish of either a normal enrolment or an
 // elapsed-cooldown recovery). Both steps are idempotent.
-// deno-lint-ignore no-explicit-any
-async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
+async function settleAccountStateOnSuccess(svc: SupabaseClient, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
-  await svc
+  const { error: upsertErr } = await svc
     .from("webauthn_account_state")
     .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+  if (upsertErr) {
+    throw new Error(`settleAccountStateOnSuccess: upsert failed: ${upsertErr.message}`);
+  }
 
   // Any recovery cooldown is now resolved — the account has a passkey again.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: delErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (delErr) {
+    throw new Error(`settleAccountStateOnSuccess: delete failed: ${delErr.message}`);
+  }
 }

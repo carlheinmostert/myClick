@@ -16,7 +16,7 @@
 // RESPONSE GET  200: text/html confirmation page.       400: text/html error page.
 // RESPONSE POST 200: { ok: true }.                        400: { error }.
 
-import { CORS_HEADERS, json, serviceClient } from "../_shared/passkey.ts";
+import { CORS_HEADERS, json, serviceClient, type SupabaseClient } from "../_shared/passkey.ts";
 
 /** A minimal, self-contained HTML page in myClick's plain, warm voice. No external assets. */
 function htmlPage(title: string, body: string, status = 200): Response {
@@ -54,8 +54,8 @@ function htmlPage(title: string, body: string, status = 200): Response {
 
 // Cancel the recovery matching this token. Returns true if a (not-yet-canceled) row was found.
 // Idempotent: an already-canceled match still returns true (the recovery is, in fact, canceled).
-// deno-lint-ignore no-explicit-any
-async function cancelByToken(svc: any, token: string): Promise<boolean> {
+// Throws on DB error so the caller gets a real 5xx rather than a false-success response.
+async function cancelByToken(svc: SupabaseClient, token: string): Promise<boolean> {
   const { data: rec } = await svc
     .from("webauthn_recovery")
     .select("id, canceled_at")
@@ -63,10 +63,11 @@ async function cancelByToken(svc: any, token: string): Promise<boolean> {
     .maybeSingle();
   if (!rec) return false;
   if (!rec.canceled_at) {
-    await svc
+    const { error: updErr } = await svc
       .from("webauthn_recovery")
       .update({ canceled_at: new Date().toISOString() })
       .eq("id", rec.id);
+    if (updErr) throw new Error(`cancelByToken: update failed: ${updErr.message}`);
   }
   return true;
 }
