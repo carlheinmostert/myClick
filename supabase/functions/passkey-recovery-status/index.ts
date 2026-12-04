@@ -28,7 +28,14 @@ import {
 } from "../_shared/passkey.ts";
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
+  if (req.method === "OPTIONS") {
+    // This endpoint accepts both GET and POST — override the shared CORS headers which only
+    // list POST so that cross-origin GET preflights (e.g. from the set-up-passkey screen
+    // checking recovery state) are not rejected by the browser.
+    return new Response("ok", {
+      headers: { ...CORS_HEADERS, "Access-Control-Allow-Methods": "GET, POST, OPTIONS" },
+    });
+  }
 
   const svc = serviceClient();
   const user = await userFromAuthHeader(req, svc);

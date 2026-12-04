@@ -110,19 +110,29 @@ Deno.serve(async (req) => {
   }
 
   // Clone detection: the new counter must move strictly forward UNLESS the authenticator
-  // doesn't use counters (both old and new are 0, common for platform passkeys). A regression
-  // means a cloned credential — reject.
+  // doesn't use counters (BOTH old and new are 0, common for platform passkeys). Reject if:
+  //   • newCounter < oldCounter        (counter regressed — classic clone)
+  //   • newCounter === 0, oldCounter > 0 (counter was reset to zero — clone that wiped state)
+  // Combined: reject when counters are not both-zero AND newCounter <= oldCounter.
   const newCounter = verification.authenticationInfo.newCounter;
   const oldCounter = Number(cred.sign_count);
-  if (newCounter !== 0 && newCounter <= oldCounter) {
+  if ((newCounter !== 0 || oldCounter !== 0) && newCounter <= oldCounter) {
     return json({ error: "sign counter regressed" }, 400);
   }
 
   // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  const { error: updateErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (updateErr) {
+    // Non-fatal: the assertion is verified. A stale counter weakens clone detection on the
+    // next login (a clone at the same counter level would pass) but does not invalidate this
+    // session. Log loudly so ops can diagnose and retry the update manually if needed.
+    console.error(
+      `passkey-login-finish: could not advance sign_count for credential ${cred.id}: ${updateErr.message}`,
+    );
+  }
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).
