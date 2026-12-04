@@ -154,7 +154,7 @@ final class AppSettings: ObservableObject {
     /// INDEPENDENTLY — moving the strip pill never touches the loupe pill. Absent / un-decodable -> an empty
     /// dictionary, and `pillRest(for:)` then falls back to `PillRest.defaultRest(for:)` (no nil / zero leak).
     @Published var pillRests: [String: PillRest] {
-        didSet { defaults.set(try? JSONEncoder().encode(pillRests), forKey: Self.pillRestsKey) }
+        didSet { Self.saveJSON(pillRests, forKey: Self.pillRestsKey, to: defaults) }
     }
 
     /// Spoken pose prompts during guided enrolment. When TRUE (the default), the on-device voice reads each
@@ -376,7 +376,20 @@ final class AppSettings: ObservableObject {
             map = decoded
         }
         map[PillRestKey.make(surface: surface, orientation: orientation)] = rest
-        defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
+        saveJSON(map, forKey: pillRestsKey, to: defaults)
+    }
+
+    // MARK: - JSON persistence helpers
+
+    /// Encode `value` and write it under `key`. An encode failure triggers an assertion in debug builds
+    /// (encoding a simple value-type should be infallible; a failure signals a programming error, not a
+    /// runtime condition) and silently no-ops in release so the stored value is simply left unchanged.
+    private static func saveJSON<T: Encodable>(_ value: T, forKey key: String, to defaults: UserDefaults) {
+        guard let data = try? JSONEncoder().encode(value) else {
+            assertionFailure("AppSettings: failed to encode \(T.self) for key \(key)")
+            return
+        }
+        defaults.set(data, forKey: key)
     }
 
     // MARK: - Stream filters (direction / zoom / hidden Clicks) — survive full app relaunch (Task C)
@@ -426,7 +439,7 @@ final class AppSettings: ObservableObject {
     }
     static func storeStreamHiddenClicks(_ clicks: Set<ClickID>, defaults: UserDefaults = .standard) {
         let raw = clicks.map { $0.uuidString }
-        defaults.set(try? JSONEncoder().encode(raw), forKey: streamHiddenClicksKey)
+        saveJSON(raw, forKey: streamHiddenClicksKey, to: defaults)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp
@@ -463,7 +476,7 @@ final class AppSettings: ObservableObject {
     static func storeHomeClickID(_ clickID: UUID, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
         var map = decodeHomeClickMap(defaults) ?? [:]
         map[accountID.uuidString] = clickID.uuidString
-        defaults.set(try? JSONEncoder().encode(map), forKey: homeClickIDsKey)
+        saveJSON(map, forKey: homeClickIDsKey, to: defaults)
     }
 
     private static func decodeHomeClickMap(_ defaults: UserDefaults) -> [String: String]? {
@@ -496,7 +509,7 @@ final class AppSettings: ObservableObject {
     static func storeDisplayName(_ name: String, forAccount accountID: UUID, defaults: UserDefaults = .standard) {
         var map = decodeDisplayNameMap(defaults) ?? [:]
         map[accountID.uuidString] = name
-        defaults.set(try? JSONEncoder().encode(map), forKey: displayNamesKey)
+        saveJSON(map, forKey: displayNamesKey, to: defaults)
     }
 
     private static func decodeDisplayNameMap(_ defaults: UserDefaults) -> [String: String]? {
@@ -539,7 +552,7 @@ final class AppSettings: ObservableObject {
         guard !trimmed.isEmpty else { return }
         var map = decodePendingClickNameMap(defaults) ?? [:]
         map[clickID.uuidString] = trimmed
-        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+        saveJSON(map, forKey: pendingClickNamesKey, to: defaults)
     }
 
     /// Drop the stashed pending name for a Click — called once the Click resolves a real decrypted name
@@ -548,7 +561,7 @@ final class AppSettings: ObservableObject {
     static func clearPendingClickName(forClick clickID: UUID, defaults: UserDefaults = .standard) {
         guard var map = decodePendingClickNameMap(defaults), map[clickID.uuidString] != nil else { return }
         map[clickID.uuidString] = nil
-        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+        saveJSON(map, forKey: pendingClickNamesKey, to: defaults)
     }
 
     private static func decodePendingClickNameMap(_ defaults: UserDefaults) -> [String: String]? {
@@ -584,7 +597,7 @@ final class AppSettings: ObservableObject {
     static func markLocalRosterImported(forAccount accountID: UUID, defaults: UserDefaults = .standard) {
         var accounts = decodeImportedAccounts(defaults)
         accounts.insert(accountID.uuidString)
-        defaults.set(try? JSONEncoder().encode(Array(accounts)), forKey: importedLocalRosterAccountsKey)
+        saveJSON(Array(accounts), forKey: importedLocalRosterAccountsKey, to: defaults)
     }
 
     private static func decodeImportedAccounts(_ defaults: UserDefaults) -> Set<String> {
