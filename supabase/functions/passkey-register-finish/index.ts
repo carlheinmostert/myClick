@@ -68,7 +68,8 @@ Deno.serve(async (req) => {
       expectedRPID: RP_ID,
       requireUserVerification: true,
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("attestation verification error:", e);
     return json({ error: "attestation verification failed" }, 400);
   }
 
@@ -123,10 +124,15 @@ Deno.serve(async (req) => {
 async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
-  await svc
+  const { error: upsertErr } = await svc
     .from("webauthn_account_state")
     .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+  if (upsertErr) console.error("failed to set account state marker:", upsertErr);
 
   // Any recovery cooldown is now resolved — the account has a passkey again.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: delErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (delErr) console.error("failed to clear recovery row:", delErr);
 }

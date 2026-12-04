@@ -28,24 +28,32 @@ import {
 } from "../_shared/passkey.ts";
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS_HEADERS });
+  if (req.method === "OPTIONS") {
+    return new Response("ok", {
+      headers: { ...CORS_HEADERS, "Access-Control-Allow-Methods": "GET, POST, OPTIONS" },
+    });
+  }
 
   const svc = serviceClient();
   const user = await userFromAuthHeader(req, svc);
   if (!user) return json({ error: "not authenticated" }, 401);
 
-  // The latest recovery row for the account (most recent arm).
-  async function latestRecovery() {
-    const { data } = await svc
+  // The latest recovery row for the account (most recent arm). Returns null on DB error.
+  async function latestRecovery(): Promise<
+    { id: string; expires_at: string; canceled_at: string | null } | null
+  > {
+    const { data, error } = await svc
       .from("webauthn_recovery")
       .select("id, expires_at, canceled_at")
       .eq("account_id", user!.id)
       .order("armed_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    return data as
-      | { id: string; expires_at: string; canceled_at: string | null }
-      | null;
+    if (error) {
+      console.error("latestRecovery lookup failed:", error);
+      return null;
+    }
+    return data as { id: string; expires_at: string; canceled_at: string | null } | null;
   }
 
   if (req.method === "GET") {
@@ -73,10 +81,14 @@ Deno.serve(async (req) => {
     const rec = await latestRecovery();
     // Idempotent: with no active row (or one already canceled) there is simply nothing to do.
     if (rec && !rec.canceled_at) {
-      await svc
+      const { error: updErr } = await svc
         .from("webauthn_recovery")
         .update({ canceled_at: new Date().toISOString() })
         .eq("id", rec.id);
+      if (updErr) {
+        console.error("failed to cancel recovery:", updErr);
+        return json({ error: "could not cancel recovery" }, 500);
+      }
     }
     return json({ ok: true });
   }

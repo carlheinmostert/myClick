@@ -105,13 +105,21 @@ Deno.serve(async (req) => {
         // recovery row on success. (A canceled+expired row falls through to a fresh ARM below.)
       } else {
         // Canceled + expired: treat as no active recovery -> arm a fresh one.
-        await armRecovery(svc, user.id, now);
+        try {
+          await armRecovery(svc, user.id, now);
+        } catch (_e) {
+          return json({ error: "could not arm recovery" }, 500);
+        }
         const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
         return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
       }
     } else {
       // No recovery row yet — ARM one and make the caller wait out the cooldown.
-      await armRecovery(svc, user.id, now);
+      try {
+        await armRecovery(svc, user.id, now);
+      } catch (_e) {
+        return json({ error: "could not arm recovery" }, 500);
+      }
       const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
       return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
     }
@@ -168,18 +176,18 @@ async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<
 
   const cancelToken = randomCancelToken();
   const expiresAt = new Date(nowMs + recoveryCooldownSeconds() * 1000).toISOString();
-  await svc.from("webauthn_recovery").insert({
+  const { error: insErr } = await svc.from("webauthn_recovery").insert({
     account_id: accountId,
     armed_at: new Date(nowMs).toISOString(),
     expires_at: expiresAt,
     cancel_token: cancelToken,
   });
+  if (insErr) throw new Error(`failed to arm recovery: ${insErr.message}`);
 
   // TODO(notify): deliver recovery alert (email/APNs) with cancel link
   // <FUNCTIONS_URL>/passkey-recovery-cancel?token=<cancel_token> once a provider is wired
   // (Carl gate). Cooldown + cancel endpoint are already in place.
-  const functionsUrl = Deno.env.get("SUPABASE_URL") ?? "<FUNCTIONS_URL>";
   console.log(
-    `passkey-recovery armed for account ${accountId}; cancel link: ${functionsUrl}/functions/v1/passkey-recovery-cancel?token=${cancelToken} (DEFERRED: no email/push sent — TODO(notify))`,
+    `passkey-recovery armed for account ${accountId} (DEFERRED: no email/push sent — TODO(notify))`,
   );
 }
