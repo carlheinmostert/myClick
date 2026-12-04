@@ -119,14 +119,35 @@ Deno.serve(async (req) => {
 // state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
 // account, since a passkey now exists (this is the finish of either a normal enrolment or an
 // elapsed-cooldown recovery). Both steps are idempotent.
+//
+// These writes happen AFTER the credential INSERT succeeds. Errors are logged rather than thrown
+// so a DB hiccup in post-commit settlement does not force the client to retry a registration
+// that already succeeded. A follow-up migration to wrap these in a SECURITY DEFINER RPC (making
+// the whole operation transactional) is tracked separately.
 // deno-lint-ignore no-explicit-any
 async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
-  await svc
+  const { error: upsertErr } = await svc
     .from("webauthn_account_state")
     .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+  if (upsertErr) {
+    // Log but don't throw: a missing account_state row means future recovery-gate checks
+    // will wrongly treat this account as brand-new (bypass cooldown). Log so it surfaces
+    // in function logs for alerting.
+    console.error(
+      `passkey-register-finish: failed to upsert account_state for ${accountId}: ${upsertErr.message}`,
+    );
+  }
 
   // Any recovery cooldown is now resolved — the account has a passkey again.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: delErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (delErr) {
+    console.error(
+      `passkey-register-finish: failed to clear recovery row for ${accountId}: ${delErr.message}`,
+    );
+  }
 }

@@ -295,14 +295,27 @@ final class PasskeyService: NSObject {
         }
     }
 
-    /// Parse an ISO-8601 timestamp (with fractional seconds, as Postgres emits) from the server.
+    // MARK: - ISO 8601 date parsing
+
+    /// Shared formatter for Postgres-style timestamps with fractional seconds
+    /// (e.g. "2026-08-20T14:32:00.123Z"). Static so the expensive ICU calendar
+    /// initialisation happens once per process, not once per call.
+    private static let _isoWithFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    /// Shared formatter for plain Internet date-times without fractional seconds.
+    private static let _isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    /// Parse an ISO-8601 timestamp (with or without fractional seconds, as Postgres emits).
     private static func parseISODate(_ s: String) -> Date? {
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = withFraction.date(from: s) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: s)
+        _isoWithFraction.date(from: s) ?? _isoPlain.date(from: s)
     }
 
     // MARK: - ASAuthorization plumbing

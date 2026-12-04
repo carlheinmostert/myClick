@@ -119,10 +119,14 @@ Deno.serve(async (req) => {
   }
 
   // Advance the counter + stamp last_used_at. Consume the challenge (one-shot).
-  await svc.from("webauthn_credential").update({
+  // Failing to persist the new counter would leave clone-detection in a broken state for
+  // this credential — fail loud rather than issuing a token with a stale counter.
+  const { error: updateErr } = await svc.from("webauthn_credential").update({
     sign_count: newCounter,
     last_used_at: new Date().toISOString(),
   }).eq("id", cred.id);
+  if (updateErr) return json({ error: "could not update credential" }, 500);
+
   await clearChallenges(svc, cred.account_id, "authentication");
 
   // Resolve the account email (needed to generate the magiclink token).
