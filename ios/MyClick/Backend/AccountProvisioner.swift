@@ -448,7 +448,7 @@ actor AccountProvisioner {
                     let delay = serverReadRetryBaseDelayNanos << attempt
                     Self.log.error(
                         "list_my_clicks idempotency read failed (attempt \(attempt + 1, privacy: .public)/\(Self.serverReadRetryAttempts + 1, privacy: .public)); retrying after backoff: \(String(describing: error), privacy: .public)")
-                    try? await Task.sleep(nanoseconds: delay)
+                    try await Task.sleep(nanoseconds: delay)
                     attempt += 1
                     continue
                 }

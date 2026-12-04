@@ -178,7 +178,7 @@ final class CryptoCore {
     /// goes up as ciphertext, never a plaintext enum.
     func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
-        let contentKey = try vault.newPersonContentKey()
+        let contentKey = vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
         let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
@@ -940,7 +940,7 @@ final class CryptoCore {
         clearStaleSlots: () async throws -> Void
     ) async throws -> ReusedEnrolment {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        _ = identityKey   // bootstrap gate; recovery + the group path use the held key
+        _ = identityKey   // bootstrap gate only; identityKey is consumed inside groupKeyService() helpers
 
         // 0. EMPTY-TEMPLATE GUARD (F2, #496/#507): `clearStaleSlots` (reenroll_person) UNCONDITIONALLY
         //    DELETEs every server embedding before the re-store. An empty supplied set would delete the
@@ -1130,7 +1130,7 @@ final class CryptoCore {
         personID: UUID, homeClick homeClickID: UUID, contentKey: SymmetricKey
     ) async throws {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        _ = identityKey
+        _ = identityKey   // bootstrap gate only; identityKey is consumed inside heldGroupKeyVersion
 
         // 1. Enumerate the person's Clicks from the SERVER (guardianship-gated; excludes family). The home
         //    Click is added explicitly so the family wrap is rebuilt in the same atomic call.
@@ -1237,7 +1237,8 @@ final class CryptoCore {
         // The admin recovers the version it currently holds (the live, newest one) and hands it to
         // the new member. No held key → the admin cannot distribute; fail loud (it must never
         // silently admit a member it can't actually key).
-        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        let gks = groupKeyService()
+        let held = try await gks.fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
         guard let current = held.values.max(by: { $0.version < $1.version }) else {
             throw NoCurrentGroupKeyError(clickID: clickID)
         }
@@ -1271,7 +1272,7 @@ final class CryptoCore {
             throw DivergentGroupKeyError(clickID: clickID, version: current.version)
         }
 
-        try await groupKeyService().distributeCurrentKey(
+        try await gks.distributeCurrentKey(
             toNewMember: newMemberID, currentVersion: current, inClick: clickID)
 
         // ADR-0019 Option B (site 2 — admit-as-admin): the admin holds the current key; escrow it
@@ -1314,7 +1315,8 @@ final class CryptoCore {
 
         // 2. Gather the re-seal inputs (admin-gated read): the Click name + each ACTIVE member's
         //    account_id, identity pubkey, and member-name ciphertext/version under the OLD key.
-        let inputs = try await groupKeyService().reSealInputs(clickID: clickID)
+        let gks = groupKeyService()
+        let inputs = try await gks.reSealInputs(clickID: clickID)
 
         // 3. The REMAINING members = the active members minus the removed account. A member with no
         //    published / malformed pubkey is skipped from the new-key distribution (they could not
@@ -1335,12 +1337,12 @@ final class CryptoCore {
         }
 
         // 4. Recover every opted-in person's content key (under the held keys) to carry over.
-        let contentKeyMap = try await groupKeyService().recoverAllContentKeys(clickID: clickID, identity: identityKey)
+        let contentKeyMap = try await gks.recoverAllContentKeys(clickID: clickID, identity: identityKey)
         let rosterContentKeys = contentKeyMap.map { (personID: $0.key, contentKey: $0.value) }
 
         // 5. Rotate: mint + wrap + re-wrap + re-seal, atomically server-side. The removed member's
         //    old wraps are deleted server-side via removedAccountID.
-        let rotated = try await groupKeyService().rotate(
+        let rotated = try await gks.rotate(
             clickID: clickID,
             expectedVersion: current.version,
             oldGroupKey: current.key,
