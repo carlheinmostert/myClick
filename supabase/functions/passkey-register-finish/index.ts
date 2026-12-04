@@ -15,6 +15,7 @@
 // RESPONSE 400: { error } verification failed / no live challenge.
 // RESPONSE 401: { error } not authenticated.
 
+import { type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { verifyRegistrationResponse } from "npm:@simplewebauthn/server@^11";
 import {
   clearChallenges,
@@ -68,7 +69,8 @@ Deno.serve(async (req) => {
       expectedRPID: RP_ID,
       requireUserVerification: true,
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("passkey-register-finish: attestation verification failed", e);
     return json({ error: "attestation verification failed" }, 400);
   }
 
@@ -119,14 +121,22 @@ Deno.serve(async (req) => {
 // state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
 // account, since a passkey now exists (this is the finish of either a normal enrolment or an
 // elapsed-cooldown recovery). Both steps are idempotent.
-// deno-lint-ignore no-explicit-any
-async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
+async function settleAccountStateOnSuccess(svc: SupabaseClient, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
-  await svc
+  const { error: stateErr } = await svc
     .from("webauthn_account_state")
     .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+  if (stateErr) {
+    console.error("passkey-register-finish: failed to settle account state", stateErr);
+  }
 
   // Any recovery cooldown is now resolved — the account has a passkey again.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: recoveryErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (recoveryErr) {
+    console.error("passkey-register-finish: failed to clear recovery record", recoveryErr);
+  }
 }

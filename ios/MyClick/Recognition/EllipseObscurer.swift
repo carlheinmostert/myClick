@@ -1,22 +1,6 @@
 import CoreImage
 import CoreGraphics
 
-/// Small helpers for building mask CIImages. `CIImage(color:)` has infinite extent and interacts
-/// badly with blend filters (zero-extent results), so masks are accumulated over a concrete opaque
-/// black base image instead.
-enum MaskCanvas {
-    /// An opaque black CIImage at the given extent, or nil if the bitmap context can't be created.
-    static func black(extent: CGRect) -> CIImage? {
-        let w = Int(extent.width.rounded()), h = Int(extent.height.rounded())
-        guard let ctx = makeBitmapContext(width: w, height: h, space: CGColorSpaceCreateDeviceRGB())
-        else { return nil }
-        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        guard let cg = ctx.makeImage() else { return nil }
-        return CIImage(cgImage: cg)
-    }
-}
-
 /// Live-path obscurer: blurs the original within a feathered ellipse around each face box,
 /// so the masked region follows the head rather than a hard rectangle. No per-frame ML.
 ///
