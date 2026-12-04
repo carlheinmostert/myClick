@@ -118,6 +118,72 @@ final class StreamCryptoTests: XCTestCase {
         _ = v1
     }
 
+    // MARK: - open falls back to newest-held group key when the exact version is not in the keystore
+
+    /// When the blob names a version the account no longer holds (pruned, migration edge) but the account
+    /// holds a newer version whose symmetric key is the same material (pre-rotation blob, same ratchet step),
+    /// `open()` falls back to the newest held version and succeeds — the exact-miss → newest fallback path
+    /// in `StreamCrypto.open()` (lines 142–148 of StreamCrypto.swift). This path is currently untested.
+    func test_open_exactVersionMissing_fallsBackToNewest() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        let (core, pub, service, idStore, vaultStore) = try makeCore(accountID: accountID, api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+
+        let groupKey = GroupKey.generate()
+        _ = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(accountID, pub)])
+
+        let jpeg = Data("test frame for fallback path".utf8)
+        let sc = StreamCrypto()
+        let sealed = try await sc.seal(jpeg: jpeg, faceRegions: Data("[]".utf8), clickID: clickID, crypto: core)
+
+        // Open with a DIFFERENT (random) version ID — the exact-version lookup returns nil, so open()
+        // falls back to the newest held version (the one just distributed). The key material is the same
+        // group key, so the content key unwrap + AES-GCM open succeeds.
+        let opened = try await sc.open(
+            ciphertext: sealed.ciphertext,
+            wrappedBlobKeyB64: sealed.wrappedBlobKeyB64,
+            clickID: clickID,
+            groupKeyVersionID: UUID(),   // deliberate mismatch — triggers fallback branch
+            crypto: core)
+        XCTAssertEqual(opened, jpeg, "fallback to newest held version must recover the same plaintext")
+    }
+
+    // MARK: - open throws malformedWrappedBlobKey for invalid base64
+
+    /// `open()` must throw `malformedWrappedBlobKey` — not `cannotDecrypt`, not a crash — when the
+    /// `wrappedBlobKeyB64` field cannot be decoded from base64. This is the `guard let wrapped = Data(...)
+    /// else { throw ... }` guard at line 149 of StreamCrypto.swift, previously untested.
+    func test_open_malformedBase64_throwsMalformedWrappedBlobKey() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        let (core, pub, service, idStore, vaultStore) = try makeCore(accountID: accountID, api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+
+        let groupKey = GroupKey.generate()
+        _ = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(accountID, pub)])
+
+        let jpeg = Data("frame for malformed-key test".utf8)
+        let sc = StreamCrypto()
+        let sealed = try await sc.seal(jpeg: jpeg, faceRegions: Data("[]".utf8), clickID: clickID, crypto: core)
+
+        do {
+            _ = try await sc.open(
+                ciphertext: sealed.ciphertext,
+                wrappedBlobKeyB64: "!!!not-valid-base64!!!",   // deliberately malformed
+                clickID: clickID,
+                groupKeyVersionID: sealed.groupKeyVersionID,
+                crypto: core)
+            XCTFail("expected malformedWrappedBlobKey — invalid base64 must never silently skip")
+        } catch StreamCrypto.StreamCryptoError.malformedWrappedBlobKey {
+            // correct — fail-loud on a malformed key
+        }
+    }
+
     // MARK: - seal fails LOUD when the account holds no group key for the Click (not a member)
 
     func test_seal_noHeldGroupKey_failsLoud() async throws {

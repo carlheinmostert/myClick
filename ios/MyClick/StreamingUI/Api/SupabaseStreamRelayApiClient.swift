@@ -491,10 +491,16 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // A reblur with no version id: fall back to MAX (the open() seam already does this when the
             // exact version isn't separately held). Use the newest held version's id as the selector.
             let gkvID = (try? await crypto.heldGroupKeyVersion(forClick: clickID))??.versionID ?? UUID()
-            if let jpeg = try? await streamCrypto.open(
-                ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
-                clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto) {
+            do {
+                let jpeg = try await streamCrypto.open(
+                    ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
+                    clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto)
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
+            } catch {
+                // Fail-CLOSED + LOUD (PROTOCOL.md §11.3): an undecryptable reblur blob must never silently
+                // produce a stub — the guardian's withdrawn-face path MUST see a hard error, not a no-op.
+                Self.log.error("fetchForReblur: decrypt failed for blob \(blobID, privacy: .public): \(String(describing: error), privacy: .public)")
+                throw StreamRelayError.cannotDecrypt
             }
         }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
