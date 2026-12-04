@@ -42,6 +42,7 @@ import {
   RP_ID,
   RP_NAME,
   serviceClient,
+  type SupabaseClient,
   userFromAuthHeader,
   uuidToBytes,
 } from "../_shared/passkey.ts";
@@ -102,16 +103,18 @@ Deno.serve(async (req) => {
       }
       if (!rec.canceled_at && !isFresh) {
         // Armed and ELAPSED — fall through to issue the passkey. register-finish deletes the
-        // recovery row on success. (A canceled+expired row falls through to a fresh ARM below.)
+        // recovery row on success.
       } else {
         // Canceled + expired: treat as no active recovery -> arm a fresh one.
-        await armRecovery(svc, user.id, now);
+        const armErr = await armRecovery(svc, user.id, now);
+        if (armErr) return json({ error: "could not arm recovery" }, 500);
         const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
         return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
       }
     } else {
       // No recovery row yet — ARM one and make the caller wait out the cooldown.
-      await armRecovery(svc, user.id, now);
+      const armErr = await armRecovery(svc, user.id, now);
+      if (armErr) return json({ error: "could not arm recovery" }, 500);
       const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
       return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
     }
@@ -160,20 +163,35 @@ Deno.serve(async (req) => {
 
 // Arm a fresh recovery cooldown for an account (spec §5.4). Clears any prior rows (one active
 // record per account) and inserts a new one with a fresh unguessable cancel_token, expiring
-// after RECOVERY_COOLDOWN_SECONDS. The notify-all-devices email/push is DEFERRED.
-// deno-lint-ignore no-explicit-any
-async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<void> {
+// after RECOVERY_COOLDOWN_SECONDS. Returns null on success or an Error on DB failure.
+// The notify-all-devices email/push is DEFERRED.
+async function armRecovery(
+  svc: SupabaseClient,
+  accountId: string,
+  nowMs: number,
+): Promise<Error | null> {
   // One active record per account: drop any earlier recovery rows before arming a new one.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  const { error: delErr } = await svc
+    .from("webauthn_recovery")
+    .delete()
+    .eq("account_id", accountId);
+  if (delErr) {
+    console.error("passkey-recovery arm: delete failed", delErr);
+    return new Error(delErr.message);
+  }
 
   const cancelToken = randomCancelToken();
   const expiresAt = new Date(nowMs + recoveryCooldownSeconds() * 1000).toISOString();
-  await svc.from("webauthn_recovery").insert({
+  const { error: insErr } = await svc.from("webauthn_recovery").insert({
     account_id: accountId,
     armed_at: new Date(nowMs).toISOString(),
     expires_at: expiresAt,
     cancel_token: cancelToken,
   });
+  if (insErr) {
+    console.error("passkey-recovery arm: insert failed", insErr);
+    return new Error(insErr.message);
+  }
 
   // TODO(notify): deliver recovery alert (email/APNs) with cancel link
   // <FUNCTIONS_URL>/passkey-recovery-cancel?token=<cancel_token> once a provider is wired
@@ -182,4 +200,5 @@ async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<
   console.log(
     `passkey-recovery armed for account ${accountId}; cancel link: ${functionsUrl}/functions/v1/passkey-recovery-cancel?token=${cancelToken} (DEFERRED: no email/push sent — TODO(notify))`,
   );
+  return null;
 }

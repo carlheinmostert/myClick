@@ -11,6 +11,8 @@
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 
+export type { SupabaseClient };
+
 // --- Relying-party configuration (spec §4, locked 2026-06-26) -------------------------
 
 /** The WebAuthn relying-party id — the forever passkey domain. NEVER change this: it is
@@ -103,7 +105,7 @@ export function toByteaHex(bytes: Uint8Array): string {
 export function fromByteaHex(hex: string): Uint8Array {
   const h = hex.startsWith("\\x") ? hex.slice(2) : hex;
   const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substring(i * 2, i * 2 + 2), 16);
   return out;
 }
 
@@ -112,7 +114,7 @@ export function fromByteaHex(hex: string): Uint8Array {
 export function uuidToBytes(uuid: string): Uint8Array {
   const hex = uuid.replace(/-/g, "");
   const bytes = new Uint8Array(16);
-  for (let i = 0; i < 16; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  for (let i = 0; i < 16; i++) bytes[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16);
   return bytes;
 }
 

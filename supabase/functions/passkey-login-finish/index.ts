@@ -86,6 +86,12 @@ Deno.serve(async (req) => {
     return json({ error: "challenge expired" }, 400);
   }
 
+  const storedCounter = parseInt(String(cred.sign_count ?? "0"), 10);
+  if (!Number.isFinite(storedCounter)) {
+    console.error("passkey-login-finish: sign_count is not a finite integer for credential", cred.id);
+    return json({ error: "credential state invalid" }, 500);
+  }
+
   let verification;
   try {
     verification = await verifyAuthenticationResponse({
@@ -98,10 +104,11 @@ Deno.serve(async (req) => {
       credential: {
         id: assertion.id,
         publicKey: fromByteaHex(cred.public_key as string),
-        counter: Number(cred.sign_count),
+        counter: storedCounter,
       },
     });
-  } catch (_e) {
+  } catch (e) {
+    console.error("passkey-login-finish: assertion verification threw", e);
     return json({ error: "assertion verification failed" }, 400);
   }
 
@@ -113,8 +120,7 @@ Deno.serve(async (req) => {
   // doesn't use counters (both old and new are 0, common for platform passkeys). A regression
   // means a cloned credential — reject.
   const newCounter = verification.authenticationInfo.newCounter;
-  const oldCounter = Number(cred.sign_count);
-  if (newCounter !== 0 && newCounter <= oldCounter) {
+  if (newCounter !== 0 && newCounter <= storedCounter) {
     return json({ error: "sign counter regressed" }, 400);
   }
 

@@ -24,6 +24,7 @@ import {
   json,
   RP_ID,
   serviceClient,
+  type SupabaseClient,
 } from "../_shared/passkey.ts";
 
 Deno.serve(async (req) => {
@@ -83,12 +84,18 @@ Deno.serve(async (req) => {
 });
 
 // Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
+// NOTE: This paginates up to 50 pages × 200 users = 10,000 accounts. Beyond that limit the
+// function returns null (user not found). See GitHub issue for the recommended fix using a
+// server-side email-filter when GoTrue exposes one, or an indexed `auth.users` lookup via RPC.
+async function resolveAccountIdByEmail(svc: SupabaseClient, email: string): Promise<string | null> {
   const perPage = 200;
   for (let page = 1; page <= 50; page++) {
     const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
-    if (error || !data?.users?.length) return null;
+    if (error) {
+      console.error("resolveAccountIdByEmail: listUsers failed on page", page, error);
+      return null;
+    }
+    if (!data?.users?.length) return null;
     const hit = data.users.find((u: { email?: string | null }) =>
       (u.email ?? "").toLowerCase() === email
     );
