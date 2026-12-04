@@ -344,4 +344,20 @@ final class ApiClientTests: XCTestCase {
         XCTAssertNil(row.groupKeyVersionID, "a malformed partial opt-in (no .group wrap) decodes to nil, fail-closed")
         XCTAssertNil(row.wrappedContentKeyBase64)
     }
+
+    // =====================================================================================
+    // MARK: - Family 6 remainder: fetch_my_person_vault_wrap params
+    // =====================================================================================
+
+    /// `fetch_my_person_vault_wrap` returns an optional `String?` and was previously the only
+    /// optional-returning RPC that bypassed `wrappingRpcErrors`. Verify its params encode correctly
+    /// so a fix regression is caught (it must reach the wire with the `p_person_id` key the RPC
+    /// declares, not a default camelCase key that PostgREST would silently reject).
+    func test_fetchMyPersonVaultWrapParams_encodesPersonId() throws {
+        let personID = UUID()
+        let obj = try jsonObject(FetchMyPersonVaultWrapParams(personID: personID))
+        XCTAssertEqual(obj["p_person_id"] as? String, personID.uuidString,
+                       "the person id must be sent under the p_person_id RPC param — camelCase would silently 404")
+        XCTAssertEqual(obj.count, 1, "no extra keys cross the wire")
+    }
 }

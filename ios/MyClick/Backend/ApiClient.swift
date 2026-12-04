@@ -414,10 +414,10 @@ final class ApiClient {
     /// server short-circuits the no-op). Idempotent: a repeated ask returns the existing pending request.
     @discardableResult
     func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
-        try await client.rpc(
+        try await callReturningOptional(
             "request_guardianship",
             params: RequestGuardianshipParams(personID: personID, clickID: clickID)
-        ).execute().value
+        )
     }
 
     /// The canonical guardian's inbox: the pending co-guardianship requests for children they guard
@@ -721,10 +721,10 @@ final class ApiClient {
     /// opaque wrap bytes, or `nil` when the person has no vault wrap (an unconverted/foreign row).
     /// Guardian-gated server-side: only the owner / a guardian may read back their own person's wrap.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
-        try await client.rpc(
+        try await callReturningOptional(
             "fetch_my_person_vault_wrap",
             params: FetchMyPersonVaultWrapParams(personID: personID)
-        ).execute().value
+        )
     }
 
     // MARK: - Family 7: licences and billing (data-model.md §7.8)
@@ -883,6 +883,19 @@ final class ApiClient {
     private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
         try await wrappingRpcErrors(name) {
             try await client.rpc(name).execute().value
+        }
+    }
+
+    /// Call an RPC that returns an OPTIONAL scalar — `nil` when the server short-circuits and returns
+    /// no row (e.g. `request_guardianship` when the caller is already a guardian, or
+    /// `fetch_my_person_vault_wrap` when the person has no vault wrap). Errors are still wrapped in
+    /// `RpcError` so the caller knows WHICH RPC failed; the nil-vs-error distinction is preserved.
+    private func callReturningOptional<P: Encodable & Sendable, R: Decodable & Sendable>(
+        _ name: String,
+        params: P
+    ) async throws -> R? {
+        try await wrappingRpcErrors(name) {
+            try await client.rpc(name, params: params).execute().value
         }
     }
 }
