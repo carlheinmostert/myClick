@@ -10,6 +10,7 @@
 // domain points at.
 
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+export type { SupabaseClient };
 
 // --- Relying-party configuration (spec §4, locked 2026-06-26) -------------------------
 

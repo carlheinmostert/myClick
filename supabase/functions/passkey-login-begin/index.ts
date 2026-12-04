@@ -24,6 +24,7 @@ import {
   json,
   RP_ID,
   serviceClient,
+  type SupabaseClient,
 } from "../_shared/passkey.ts";
 
 Deno.serve(async (req) => {
@@ -47,7 +48,10 @@ Deno.serve(async (req) => {
   const accountId = await resolveAccountIdByEmail(svc, email);
 
   // Build allowCredentials from the account's stored credentials (empty for an unknown email).
-  let allow: { id: string; transports?: string[] }[] = [];
+  let allow: {
+    id: string;
+    transports?: ("internal" | "hybrid" | "usb" | "nfc" | "ble")[];
+  }[] = [];
   if (accountId) {
     const { data: creds } = await svc
       .from("webauthn_credential")
@@ -55,15 +59,16 @@ Deno.serve(async (req) => {
       .eq("account_id", accountId);
     allow = (creds ?? []).map((c) => ({
       id: c.credential_id,
-      transports: c.transports ?? undefined,
+      transports: (c.transports ?? undefined) as
+        | ("internal" | "hybrid" | "usb" | "nfc" | "ble")[]
+        | undefined,
     }));
   }
 
   const options = await generateAuthenticationOptions({
     rpID: RP_ID,
     userVerification: "required",
-    // deno-lint-ignore no-explicit-any
-    allowCredentials: allow as any,
+    allowCredentials: allow,
   });
 
   // Store the challenge only when we have a real account to bind it to. An unknown email
@@ -83,8 +88,7 @@ Deno.serve(async (req) => {
 });
 
 // Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
+async function resolveAccountIdByEmail(svc: SupabaseClient, email: string): Promise<string | null> {
   const perPage = 200;
   for (let page = 1; page <= 50; page++) {
     const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
